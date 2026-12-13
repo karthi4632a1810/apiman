@@ -62,7 +62,7 @@ APIMAN Control Plane
   +-- Pricing configuration
           |
           +---- PostgreSQL
-          +---- Redis (distributed counters/cache)
+          +---- DragonflyDB (distributed counters/cache)
 ```
 
 ### 2.2 Control plane vs data plane
@@ -80,7 +80,7 @@ The initial deployment runs these as separate Rust/Axum services and containers 
 3. Resolve application, environment, key status, expiry, and scopes.
 4. Resolve requested provider/route from server-side route configuration.
 5. Authorize provider, endpoint, model, and HTTP method.
-6. Atomically enforce rate and quota policies using Redis.
+6. Atomically enforce rate and quota policies using DragonflyDB.
 7. Resolve active provider connection and decrypt its credential only inside the trusted gateway/adapter boundary.
 8. Apply provider-specific authentication and forward to upstream.
 9. Forward status, safe headers, body, and streaming chunks to the client.
@@ -340,7 +340,7 @@ Provider URLs, authentication schemes, endpoint paths, and payload formats must 
 
 ## 5. Database schema
 
-PostgreSQL is the system of record for configuration and transactional usage. Redis holds distributed counters and short-lived runtime cache. ClickHouse is the long-term high-volume analytics store. Do not store every raw payload in analytics.
+PostgreSQL is the system of record for configuration and transactional usage. DragonflyDB holds distributed counters and short-lived runtime cache; PostgreSQL remains the durable source of truth. ClickHouse is the long-term high-volume analytics store. Do not store every raw payload in analytics.
 
 ### 5.1 Core tables
 
@@ -398,7 +398,7 @@ Track separate dimensions:
 
 A request is not automatically a billable unit. WATI API calls and delivered WhatsApp messages must be separate metrics. Token counts may be absent on errors or some streaming responses. Cost calculations must include pricing version/effective date and must be labeled estimated when not authoritative.
 
-Rate limiting should use atomic Redis operations (for example, Lua scripts) and documented algorithms such as token bucket or sliding window. Define whether a rejected request counts toward a request quota. For spend caps, reserve estimated maximum cost before dispatch where possible, then reconcile actual usage. Unknown upstream outcomes need an explicit reservation expiry/reconciliation policy.
+Rate limiting should use atomic DragonflyDB operations (for example, Lua scripts) and documented algorithms such as token bucket or sliding window. Define whether a rejected request counts toward a request quota. For spend caps, reserve estimated maximum cost before dispatch where possible, then reconcile actual usage. Unknown upstream outcomes need an explicit reservation expiry/reconciliation policy.
 
 ## 7. Phase 1 development plan
 
@@ -408,7 +408,7 @@ Phase 1 objective: a secure, usable internal gateway that lets registered applic
 - Monorepo or clearly separated workspace layout.
 - Rust workspace using Axum/Tokio, shared crates, linting, formatting, and unit/integration test setup.
 - React + TypeScript + Vite dashboard.
-- Docker Compose for gateway, management API, usage worker, PostgreSQL, Redis, RabbitMQ, and ClickHouse.
+- Docker Compose for gateway, management API, usage worker, PostgreSQL, DragonflyDB, RabbitMQ, and ClickHouse.
 - Environment validation and secret handling.
 - Health/readiness endpoints and structured redacted logging.
 - CI checks for lint, typecheck, and tests.
@@ -431,7 +431,7 @@ Phase 1 objective: a secure, usable internal gateway that lets registered applic
 - Initial OpenRouter transparent adapter.
 
 ### Milestone 3 — Policies and metering
-- Redis-backed per-key and per-application rate limits.
+- DragonflyDB-backed per-key and per-application rate limits.
 - Daily/monthly request quotas.
 - Provider connection and model allowlists.
 - Async usage event publishing and consumer.
