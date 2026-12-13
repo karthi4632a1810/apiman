@@ -6,11 +6,12 @@ services:
     ports: ["5432:5432"]
     volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck: { test: ["CMD-SHELL","pg_isready -U apiman -d apiman"], interval: 5s, timeout: 3s, retries: 10 }
-  redis:
-    image: redis:7-alpine
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    command: ["--logtostderr"]
+    ulimits:
+      memlock: -1
     ports: ["6379:6379"]
-    volumes: [redis_data:/data]
-    healthcheck: { test: ["CMD","redis-cli","ping"], interval: 5s, timeout: 3s, retries: 10 }
   rabbitmq:
     image: rabbitmq:4-management-alpine
     environment: { RABBITMQ_DEFAULT_USER: apiman, RABBITMQ_DEFAULT_PASS: change_me_local_only }
@@ -26,7 +27,7 @@ services:
     env_file: .env
     environment: { GATEWAY_HOST: 0.0.0.0, GATEWAY_PORT: 8080 }
     ports: ["8080:8080"]
-    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy }, dragonfly: { condition: service_started } }
   management-api:
     build: { context: ., dockerfile: deploy/docker/rust-service.Dockerfile, args: { PACKAGE: apiman-management-api, BINARY: apiman-management-api } }
     env_file: .env
@@ -45,6 +46,5 @@ services:
     ports: ["5173:5173"]
 volumes:
   postgres_data:
-  redis_data:
   rabbitmq_data:
   clickhouse_data:
