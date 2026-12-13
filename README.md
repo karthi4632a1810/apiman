@@ -50,7 +50,7 @@ Phase 1 foundation scaffold:
 - Rust workspace with separate gateway, management API and usage worker packages.
 - Axum health endpoints and tracing.
 - React + TypeScript dashboard shell.
-- Local Docker Compose infrastructure for PostgreSQL, Redis, RabbitMQ and ClickHouse.
+- Local Docker Compose infrastructure for PostgreSQL, DragonflyDB, RabbitMQ and ClickHouse.
 
 Not implemented yet: provider proxying, API-key authentication, credential encryption, database migrations, policy enforcement, rate limiting, usage ingestion, and production observability. These are subsequent implementation milestones.
 
