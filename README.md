@@ -1,165 +1,111 @@
 # APIMAN
 
-**Unified API Management & Intelligence Platform**
+**Unified API Management, Gateway & Intelligence Platform**
 
-APIMAN is an API management platform for registering, securing, routing, observing, and governing APIs from one place. It is designed around a clear separation between the **control plane** (configuration and administration) and the **data plane** (request processing).
+APIMAN is a centralized API access layer for external providers such as WATI, OpenRouter, Sarvam AI, Gemini, and custom REST APIs. Applications call APIMAN instead of holding vendor credentials directly. APIMAN authenticates each application, enforces policies, forwards requests through provider adapters, and records usage.
 
-> **Project status:** Initial project setup. The architecture and roadmap below describe the intended product; implementation status will be updated as features are built.
+## Product model
 
-## Vision
+APIMAN supports **both API styles**:
 
-Provide engineering teams with one platform to manage API services, gateway routes, consumers, credentials, access policies, traffic limits, documentation, and operational insights.
+1. **Transparent provider proxy** — preserve a provider's URL structure, request format, response format, and streaming behavior while routing through APIMAN.
+2. **Unified API** — expose a stable APIMAN contract across compatible providers, initially focused on AI chat and model operations.
 
-## Planned capabilities
+Both styles use the same application identity, APIMAN API keys, provider credential vault, policy engine, metering pipeline, and analytics.
 
-- **API registry:** Organize API services, endpoints, environments, and versions.
-- **Gateway routing:** Route requests by host, path, method, and configured rules.
-- **Authentication:** Support API keys and JWT first, with OAuth 2.0 planned.
-- **Traffic policies:** Configure rate limits, quotas, timeouts, and request-size limits.
-- **Access management:** Organizations, teams, roles, permissions, and audit history.
-- **Observability:** Request volume, status codes, latency percentiles, error rates, and service health.
-- **Developer portal:** Publish OpenAPI documentation and let consumers discover and subscribe to APIs.
-- **Webhooks:** Manage event subscriptions, delivery attempts, and retry history.
-- **AI assistance:** Help explain API failures, summarize traffic patterns, and recommend operational improvements.
+## Example endpoints
+
+### Transparent provider proxy
+
+```http
+POST https://apiman.mapims.edu.in/api/wati/{provider-path}
+Authorization: Bearer <APIMAN_APPLICATION_KEY>
+Content-Type: application/json
+```
+
+```http
+POST https://apiman.mapims.edu.in/api/openrouter/api/v1/chat/completions
+Authorization: Bearer <APIMAN_APPLICATION_KEY>
+Content-Type: application/json
+```
+
+The provider-specific adapter maps the incoming path and forwards the request to the configured upstream base URL. Provider credentials are injected server-side and are never returned to client applications.
+
+### Unified API
+
+```http
+POST https://apiman.mapims.edu.in/api/ai/v1/chat/completions
+Authorization: Bearer <APIMAN_APPLICATION_KEY>
+Content-Type: application/json
+```
+
+Example request:
+
+```json
+{
+  "provider": "openrouter",
+  "model": "provider/model-name",
+  "messages": [
+    { "role": "user", "content": "Hello" }
+  ],
+  "stream": false
+}
+```
+
+The unified endpoint normalizes supported request fields and maps them to the selected provider adapter. Provider-specific capabilities remain available through the transparent proxy. Unsupported features must return an explicit compatibility error, not be silently discarded.
+
+## Core capabilities
+
+- Provider connections and encrypted credential management
+- Application registration and scoped APIMAN API keys
+- Transparent provider proxy and unified API routing
+- Per-application, per-provider, per-model, and per-route access policies
+- Rate limits, daily/monthly quotas, and spending caps
+- Request metering, token usage, provider cost estimates, and analytics
+- Streaming proxy support where the upstream provider supports it
+- Audit logs, health checks, and operational monitoring
 
 ## Architecture
 
-APIMAN is intended to use three main parts:
+APIMAN is separated into:
 
-1. **Control plane** — management API and dashboard for services, routes, credentials, users, and policies.
-2. **Data plane** — gateway instances that validate requests, apply policies, and proxy traffic to upstream services.
-3. **Analytics pipeline** — asynchronous collection and aggregation of gateway telemetry.
+- **Control plane:** dashboard and management API for providers, credentials, applications, keys, routes, policies, and pricing.
+- **Data plane:** gateway that authenticates APIMAN keys, authorizes access, applies limits, routes requests, and proxies upstream traffic.
+- **Metering pipeline:** asynchronous events and aggregates for usage, tokens, latency, status, and estimated costs.
 
-```text
-Clients
-  |
-  v
-API Gateway (Data Plane)
-  |-- Authentication and authorization
-  |-- Rate limiting and traffic policies
-  |-- Routing and upstream proxying
-  |
-  v
-Upstream API Services
-
-Management Dashboard
-  |
-  v
-Control Plane API
-  |-- API Registry and Route Configuration
-  |-- Organizations, Teams, Roles
-  |-- Consumers, Keys, Subscriptions
-  |-- Policy and Gateway Management
-  |
-  +---- PostgreSQL
-  +---- Redis
-
-Gateway Telemetry
-  |
-  v
-Message Queue / Analytics Pipeline
-  |
-  v
-ClickHouse / Monitoring
-```
-
-The control plane and data plane should be independently deployable. Gateway instances should consume versioned configuration and continue serving safely during temporary control-plane outages.
+See [Architecture and Phase 1 specification](docs/architecture-and-phase-1.md) for routing rules, adapter contracts, database design, security requirements, and implementation milestones.
 
 ## Proposed technology stack
 
-| Layer | Initial choice |
+| Layer | Technology |
 |---|---|
 | Frontend | React + Vite |
-| UI styling | Tailwind CSS |
-| Backend API | Node.js + Fastify |
+| Management API and initial gateway | Node.js + Fastify |
 | Primary database | PostgreSQL |
-| Cache and distributed counters | Redis |
-| Event transport | RabbitMQ |
+| Distributed counters and cache | Redis |
+| Async event transport | RabbitMQ |
 | Analytics store | ClickHouse |
-| API specification | OpenAPI |
-| Telemetry | OpenTelemetry |
-| Monitoring | SigNoz |
-| Packaging and deployment | Docker / Docker Compose |
-| Edge reverse proxy | Nginx |
+| API contracts | OpenAPI |
+| Telemetry | OpenTelemetry + SigNoz |
+| Deployment | Docker Compose initially; containerized production deployment |
 
-These are proposed choices, not a claim that all components are already implemented. The gateway runtime will be evaluated separately for performance, isolation, and operational safety.
+The gateway runtime is an initial implementation choice. Performance testing will determine whether high-throughput data-plane components should later move to a separate runtime.
 
-## Initial data domains
+## Security principles
 
-The first database design is expected to cover:
+- Never expose upstream provider keys to client applications.
+- Encrypt provider credentials at rest using a managed key or envelope-encryption design.
+- Store only hashes of APIMAN application keys; show the plaintext key once at creation.
+- Enforce application, provider, model, route, and environment scopes server-side.
+- Apply tenant isolation to every management and usage query.
+- Do not log authorization headers, secrets, or sensitive request/response bodies.
+- Make credential rotation, key revocation, policy changes, and administrative actions auditable.
+- Treat quotas and spending limits as server-side enforcement, not dashboard-only warnings.
 
-- Organizations and users
-- Teams, roles, and permissions
-- API services, routes, and versions
-- Consumers and API credentials
-- Rate-limit and access policies
-- Gateway instances and configuration revisions
-- API subscriptions
-- Webhook subscriptions and delivery attempts
-- Audit events
+## Project status
 
-High-volume request telemetry should be stored separately from transactional management data.
-
-## Roadmap
-
-### Phase 1 — Core management
-- Project foundation and local development environment
-- Authentication and role-based access control
-- Organization and team management
-- API service and route registry
-- Initial gateway routing and reverse proxy
-- API key creation, rotation, and revocation
-- Basic rate limiting
-- Docker Compose development setup
-
-### Phase 2 — Gateway security and resilience
-- JWT validation and OAuth 2.0 integration
-- IP allowlists and denylists
-- Request and response transformation
-- Timeouts, retries, and circuit breakers
-- Load balancing and gateway health
-- Configuration versioning and gateway synchronization
-
-### Phase 3 — Analytics and monitoring
-- Gateway telemetry collection
-- ClickHouse analytics pipeline
-- Traffic and latency dashboards
-- Error analysis and alerting
-- Service health monitoring
-
-### Phase 4 — Developer portal
-- OpenAPI import and publishing
-- Interactive API documentation
-- Consumer registration and subscriptions
-- Usage plans and quotas
-- API version lifecycle management
-
-### Phase 5 — AI intelligence
-- API failure explanation and debugging assistance
-- Traffic anomaly detection
-- Usage summaries and trend analysis
-- Policy and security recommendations
-
-## Development principles
-
-- Keep control-plane and data-plane responsibilities separate.
-- Enforce tenant isolation at every applicable data-access boundary.
-- Store secrets securely; never commit credentials or tokens.
-- Hash API keys at rest and show plaintext credentials only at creation time.
-- Make policy changes auditable and configuration changes versioned.
-- Apply rate limits using distributed, well-defined semantics.
-- Keep request logging asynchronous and avoid logging sensitive payloads by default.
-- Test authorization, tenant isolation, and gateway failure modes.
-- Document operational limits and security assumptions.
-
-## Getting started
-
-The implementation setup is not yet available. Setup instructions, environment variables, database migrations, and Docker commands will be added with Phase 1.
-
-## Security
-
-Do not commit API keys, passwords, private certificates, production environment files, or customer data. Use environment variables or a secrets manager for sensitive configuration. Report security issues privately to the repository maintainers rather than publishing exploit details.
+**Current stage:** Product specification and Phase 1 planning. The README and architecture document describe intended behavior; they do not imply that gateway or provider integrations have already been implemented.
 
 ## License
 
-No license has been selected yet. Until a license is added, the repository should be treated as all rights reserved.
+No license has been selected. Until one is added, all rights are reserved.
