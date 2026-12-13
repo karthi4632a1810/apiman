@@ -71,7 +71,7 @@ APIMAN Control Plane
 
 **Data plane** handles runtime requests. It must not trust client-supplied provider identity or credential fields. It authenticates the APIMAN key, resolves its application and scopes, evaluates policy, selects the adapter, injects the server-side provider credential, forwards the request, and emits a usage event.
 
-The initial deployment may run these as separate Fastify processes/containers in one Docker Compose environment. Keep their modules and interfaces separate so they can scale independently.
+The initial deployment runs these as separate Rust/Axum services and containers in one Docker Compose environment. Keep their crates and interfaces separate so they can scale independently.
 
 ### 2.3 Request lifecycle
 
@@ -406,8 +406,9 @@ Phase 1 objective: a secure, usable internal gateway that lets registered applic
 
 ### Milestone 0 — Foundation
 - Monorepo or clearly separated workspace layout.
-- TypeScript, linting, formatting, unit/integration test setup.
-- Docker Compose for API, gateway, PostgreSQL, Redis, RabbitMQ.
+- Rust workspace using Axum/Tokio, shared crates, linting, formatting, and unit/integration test setup.
+- React + TypeScript + Vite dashboard.
+- Docker Compose for gateway, management API, usage worker, PostgreSQL, Redis, RabbitMQ, and ClickHouse.
 - Environment validation and secret handling.
 - Health/readiness endpoints and structured redacted logging.
 - CI checks for lint, typecheck, and tests.
