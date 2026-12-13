@@ -7,7 +7,7 @@ APIMAN centralizes upstream provider credentials and exposes governed APIs to in
 ## Technology stack
 - **Backend:** Rust, Axum, Tokio, Tower, Reqwest, SQLx
 - **Frontend:** React, TypeScript, Vite
-- **Data:** PostgreSQL, Redis, ClickHouse
+- **Data:** PostgreSQL (transactional), DragonflyDB (in-memory), ClickHouse (analytics)
 - **Messaging:** RabbitMQ
 - **Deployment:** Docker Compose
 - **Observability:** OpenTelemetry and SigNoz (integration milestone)
