@@ -10,6 +10,10 @@ Run the [local verification commands](../development/local-setup.md). CI runs th
 - The dashboard type-checks and bundles. Browser interaction tests remain pending.
 - `database/tests/run.sh` starts PostgreSQL 17 on temporary storage with networking disabled and applies every migration in order, one transaction per file. It checks a valid route, rejects a foreign connection on insert and update, and rejects moving a referenced connection. A separate database starts at 0001 with a mismatched route. The test requires SQLSTATE 23503 from the new foreign key, checks rollback, corrects the fixture and retries successfully.
 
+## Phase 1 PostgreSQL verification
+
+On 14 December 2026 the local Rust 1.85.1 release build, formatting, Clippy, five Rust tests, four management integration tests and the SQL migration suite passed. The OpenAPI document validated and the dashboard built on Node 22. An isolated eight-service Compose run used temporary database storage and ephemeral loopback ports. The management API became ready, restarted against the same database and still had exactly two successful migration records. These checks did not exercise hosted CI, persistent-volume restoration or production infrastructure.
+
 ## Product acceptance plan
 
 All scenarios below are pending. Use two isolated organizations, two environments, a local mock provider, generated test credentials and a clean test stack. Capture request IDs and safe metadata only. Implement these as automated integration and browser tests as each feature lands. The numbers refer to the product acceptance criteria.

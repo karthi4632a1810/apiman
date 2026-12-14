@@ -2,6 +2,8 @@
 
 14 December 2026 · Local baseline `b4a0596` · 24 tracked files reviewed. The existing `origin/main` commit `0886cb6` supplies the missing shared dependency. The working branch was fast-forwarded to use it.
 
+This audit records the Phase 0 snapshot. The subsequent [SQLx and readiness decision](architecture/decision-records/0002-management-migrations.md) and [test strategy](testing/test-strategy.md) cover the first Phase 1 changes.
+
 ## What runs at the baseline
 
 | Location | Implemented | Missing or unsafe |
