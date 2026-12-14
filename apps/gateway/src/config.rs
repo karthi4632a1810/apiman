@@ -1,3 +1,4 @@
+use crate::dragonfly::DragonflyConfig;
 use anyhow::{Result, anyhow, bail, ensure};
 use apiman_shared::crypto::{EnvelopeVault, derive_api_key_pepper, resolve_master_key};
 use std::{env, fmt, sync::Arc, time::Duration};
@@ -15,9 +16,10 @@ pub struct GatewayConfig {
     pub max_request_body_bytes: usize,
     pub max_concurrent_requests: usize,
     pub max_concurrent_per_org: usize,
+    pub dragonfly: Option<DragonflyConfig>,
 }
 
-// Never expose key pepper or vault KEK in Debug output.
+// Never expose key pepper, vault KEK, or Dragonfly credentials in Debug output.
 impl fmt::Debug for GatewayConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GatewayConfig")
@@ -31,6 +33,7 @@ impl fmt::Debug for GatewayConfig {
             .field("max_request_body_bytes", &self.max_request_body_bytes)
             .field("max_concurrent_requests", &self.max_concurrent_requests)
             .field("max_concurrent_per_org", &self.max_concurrent_per_org)
+            .field("dragonfly", &self.dragonfly)
             .finish()
     }
 }
@@ -57,8 +60,10 @@ impl GatewayConfig {
             apiman_shared::env_or_default("GATEWAY_MAX_CONCURRENT_REQUESTS", "256")?;
         let max_concurrent_per_org =
             apiman_shared::env_or_default("GATEWAY_MAX_CONCURRENT_PER_ORG", "64")?;
+        let dragonfly_url = optional_var("DRAGONFLY_URL")?.map(Zeroizing::new);
+        let dragonfly_timeout_ms = apiman_shared::env_or_default("DRAGONFLY_TIMEOUT_MS", "500")?;
 
-        Self::parse_full(
+        let mut cfg = Self::parse_full(
             is_production,
             master_key_raw.as_deref().map(|s| s.as_str()),
             &key_version,
@@ -70,7 +75,17 @@ impl GatewayConfig {
             &max_request_body_bytes,
             &max_concurrent_requests,
             &max_concurrent_per_org,
-        )
+        )?;
+
+        if let Some(raw_df) = dragonfly_url
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.dragonfly = Some(DragonflyConfig::parse(raw_df, &dragonfly_timeout_ms)?);
+        }
+
+        Ok(cfg)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -161,6 +176,7 @@ impl GatewayConfig {
             max_request_body_bytes,
             max_concurrent_requests,
             max_concurrent_per_org,
+            dragonfly: None,
         })
     }
 }

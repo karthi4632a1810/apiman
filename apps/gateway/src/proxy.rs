@@ -1,4 +1,13 @@
-use crate::{config::GatewayConfig, database::Database};
+use crate::{
+    config::GatewayConfig,
+    database::Database,
+    dragonfly::DragonflyClient,
+    policy::{
+        BudgetOutcome, BudgetReservationHandle, enforce_dragonfly_limits, evaluate_access_policy,
+        extract_transparent_model, load_applicable_usage_policies, reconcile_budgets,
+        reserve_budgets,
+    },
+};
 use apiman_shared::{
     crypto::{CredentialAad, hash_api_key},
     http::{ApiError, RequestIds},
@@ -41,6 +50,7 @@ pub struct GatewayState {
     pub db: Database,
     pub config: Arc<GatewayConfig>,
     pub limiter: Arc<ConcurrencyLimiter>,
+    pub dragonfly: Option<Arc<DragonflyClient>>,
 }
 
 pub struct ConcurrencyLimiter {
@@ -264,18 +274,81 @@ async fn handle_transparent_proxy(
         Err(_) => return ApiError::PayloadTooLarge.response(ids),
     };
 
+    let transparent_model = extract_transparent_model(&body_bytes);
+    if let Err(err) = evaluate_access_policy(
+        state.db.pool(),
+        key_ctx.organization_id,
+        key_ctx.application_id,
+        selected.connection_id,
+        "transparent",
+        &method,
+        &suffix_path,
+        transparent_model.as_deref(),
+    )
+    .await
+    {
+        return err.response(ids);
+    }
+
+    let usage_policies = match load_applicable_usage_policies(
+        state.db.pool(),
+        key_ctx.organization_id,
+        key_ctx.key_id,
+        key_ctx.application_id,
+        selected.connection_id,
+    )
+    .await
+    {
+        Ok(list) => list,
+        Err(err) => return err.response(ids),
+    };
+
+    if let Err(err) = enforce_dragonfly_limits(
+        state.dragonfly.as_deref(),
+        &usage_policies,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    {
+        return err.response(ids);
+    }
+
+    let reservations = match reserve_budgets(
+        state.db.pool(),
+        &usage_policies,
+        key_ctx.organization_id,
+        ids.request_id,
+        key_ctx.application_id,
+        key_ctx.key_id,
+        selected.connection_id,
+        body_bytes.len(),
+        None,
+    )
+    .await
+    {
+        Ok(handles) => handles,
+        Err(err) => return err.response(ids),
+    };
+
     let client = match build_pinned_client(&state, ids, &upstream_url, allow_loopback).await {
         Ok(client) => client,
-        Err(response) => return response,
+        Err(response) => {
+            reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            return response;
+        }
     };
 
     let secret = match decrypt_connection_secret(&state, ids, &key_ctx, &selected).await {
         Ok(secret) => secret,
-        Err(response) => return response,
+        Err(response) => {
+            reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            return response;
+        }
     };
 
     let Ok(req_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
         drop(secret);
+        reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
         return ApiError::MethodNotAllowed.response(ids);
     };
 
@@ -299,6 +372,7 @@ async fn handle_transparent_proxy(
         Ok(builder) => builder,
         Err(err) => {
             drop(secret);
+            reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
             return err.response(ids);
         }
     };
@@ -312,8 +386,19 @@ async fn handle_transparent_proxy(
     let upstream_response =
         match timeout(state.config.upstream_header_timeout, req_builder.send()).await {
             Ok(Ok(resp)) => resp,
-            Ok(Err(_)) => return ApiError::UpstreamUnavailable.response(ids),
-            Err(_) => return ApiError::UpstreamTimeout.response(ids),
+            Ok(Err(_)) => {
+                reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+                return ApiError::UpstreamUnavailable.response(ids);
+            }
+            Err(_) => {
+                reconcile_budgets(
+                    state.db.pool(),
+                    &reservations,
+                    BudgetOutcome::SettledEstimated,
+                )
+                .await;
+                return ApiError::UpstreamTimeout.response(ids);
+            }
         };
     let header_latency_ms = started.elapsed().as_secs_f64() * 1000.0;
 
@@ -343,6 +428,7 @@ async fn handle_transparent_proxy(
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(STREAM_CHANNEL_CAPACITY);
     let stream_idle_timeout = state.config.stream_idle_timeout;
     let max_stream_duration = state.config.max_stream_duration;
+    let pool_for_budget = state.db.pool().clone();
     tokio::spawn(async move {
         pump_upstream_body(
             upstream_response,
@@ -351,6 +437,8 @@ async fn handle_transparent_proxy(
             org_permit,
             stream_idle_timeout,
             max_stream_duration,
+            pool_for_budget,
+            reservations,
         )
         .await;
     });
@@ -361,6 +449,7 @@ async fn handle_transparent_proxy(
     response
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn pump_upstream_body(
     mut upstream_response: reqwest::Response,
     tx: mpsc::Sender<Result<Bytes, std::io::Error>>,
@@ -368,6 +457,8 @@ async fn pump_upstream_body(
     _org_permit: OwnedSemaphorePermit,
     stream_idle_timeout: Duration,
     max_stream_duration: Duration,
+    pool: sqlx::PgPool,
+    reservations: Vec<BudgetReservationHandle>,
 ) {
     let deadline = tokio::time::Instant::now() + max_stream_duration;
     loop {
@@ -403,6 +494,7 @@ async fn pump_upstream_body(
             }
         }
     }
+    reconcile_budgets(&pool, &reservations, BudgetOutcome::SettledEstimated).await;
 }
 
 pub(crate) async fn authenticate_api_key(

@@ -1,6 +1,8 @@
 mod adapters;
 mod config;
 mod database;
+mod dragonfly;
+mod policy;
 mod proxy;
 mod unified;
 
@@ -12,6 +14,7 @@ use axum::{
 };
 use config::GatewayConfig;
 use database::{Database, DatabaseConfig};
+use dragonfly::DragonflyClient;
 use proxy::{ConcurrencyLimiter, GatewayState, transparent_proxy_path, transparent_proxy_root};
 use serde::Serialize;
 use std::sync::Arc;
@@ -28,7 +31,14 @@ async fn live() -> StatusCode {
 }
 
 async fn ready(State(state): State<GatewayState>) -> (StatusCode, Json<HealthResponse>) {
-    let ok = state.db.ready().await;
+    let df_fut = async {
+        match state.dragonfly.as_ref() {
+            Some(df) => df.ping().await,
+            None => true,
+        }
+    };
+    let (db_ok, df_ok) = tokio::join!(state.db.ready(), df_fut);
+    let ok = db_ok && df_ok;
     let status = if ok {
         StatusCode::OK
     } else {
@@ -74,6 +84,10 @@ async fn serve(
     config: GatewayConfig,
 ) -> anyhow::Result<()> {
     let db = Database::start(db_config).await?;
+    let dragonfly = config
+        .dragonfly
+        .clone()
+        .map(|cfg| Arc::new(DragonflyClient::new(cfg)));
     let limiter = Arc::new(ConcurrencyLimiter::new(
         config.max_concurrent_requests,
         config.max_concurrent_per_org,
@@ -83,6 +97,7 @@ async fn serve(
         db: db.clone(),
         config: Arc::new(config),
         limiter,
+        dragonfly,
     };
 
     let address = runtime.address;
@@ -142,6 +157,7 @@ mod tests {
                 config.max_concurrent_requests,
                 config.max_concurrent_per_org,
             )),
+            dragonfly: None,
         };
         let app = router(state);
         let get = |uri| Request::get(uri).body(Body::empty()).unwrap();

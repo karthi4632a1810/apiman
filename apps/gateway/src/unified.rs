@@ -3,6 +3,10 @@ use crate::{
         AssistantDelta, FinishReason, NormalizedUsage, SseParsedChunk, UnifiedAdapter,
         UnifiedChatRequest, UnifiedStreamDelta, UnifiedStreamDone,
     },
+    policy::{
+        self, BudgetOutcome, BudgetReservationHandle, evaluate_access_policy,
+        load_applicable_usage_policies, reconcile_budgets, reserve_budgets,
+    },
     proxy::{
         GatewayState, ReceiverBodyStream, STREAM_CHANNEL_CAPACITY, apply_provider_auth,
         authenticate_api_key, build_pinned_client, capability_enabled, check_content_length,
@@ -23,7 +27,9 @@ use axum::{
 };
 use bytes::Bytes;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use std::time::{Duration, Instant};
+use time::OffsetDateTime;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -117,31 +123,97 @@ pub async fn chat_completions(
         return response;
     }
 
+    if let Err(err) = evaluate_access_policy(
+        state.db.pool(),
+        key_ctx.organization_id,
+        key_ctx.application_id,
+        selected.connection_id,
+        "unified",
+        &Method::POST,
+        "/v1/chat/completions",
+        Some(&req.model),
+    )
+    .await
+    {
+        return err.response(ids);
+    }
+
+    let usage_policies = match load_applicable_usage_policies(
+        state.db.pool(),
+        key_ctx.organization_id,
+        key_ctx.key_id,
+        key_ctx.application_id,
+        selected.connection_id,
+    )
+    .await
+    {
+        Ok(policies) => policies,
+        Err(err) => return err.response(ids),
+    };
+
+    if let Err(err) = policy::enforce_dragonfly_limits(
+        state.dragonfly.as_deref(),
+        &usage_policies,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    {
+        return err.response(ids);
+    }
+
+    let reservations = match reserve_budgets(
+        state.db.pool(),
+        &usage_policies,
+        key_ctx.organization_id,
+        ids.request_id,
+        key_ctx.application_id,
+        key_ctx.key_id,
+        selected.connection_id,
+        body_bytes.len(),
+        req.max_tokens,
+    )
+    .await
+    {
+        Ok(reservations) => reservations,
+        Err(err) => return err.response(ids),
+    };
+
     let Some(raw_base) = selected
         .base_url
         .as_deref()
         .or(selected.default_base_url.as_deref())
     else {
+        reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
         return ApiError::ProviderDisabled.response(ids);
     };
     let allow_loopback = state.config.allow_loopback_upstreams;
     let Ok(base_url) = validate_base_url(raw_base, allow_loopback) else {
+        reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
         return ApiError::ProviderDisabled.response(ids);
     };
 
     let (upstream_url, upstream_payload) = match adapter.build_upstream_request(&base_url, &req) {
         Ok(built) => built,
-        Err(err) => return err.response(ids),
+        Err(err) => {
+            reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            return err.response(ids);
+        }
     };
 
     let client = match build_pinned_client(&state, ids, &upstream_url, allow_loopback).await {
         Ok(client) => client,
-        Err(response) => return response,
+        Err(response) => {
+            reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            return response;
+        }
     };
 
     let secret = match decrypt_connection_secret(&state, ids, &key_ctx, &selected).await {
         Ok(secret) => secret,
-        Err(response) => return response,
+        Err(response) => {
+            reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            return response;
+        }
     };
 
     let mut req_builder = client
@@ -154,12 +226,14 @@ pub async fn chat_completions(
         Ok(builder) => builder,
         Err(err) => {
             drop(secret);
+            reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
             return err.response(ids);
         }
     };
     drop(secret);
 
     let Ok(payload_bytes) = serde_json::to_vec(&upstream_payload) else {
+        reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
         return ApiError::Internal.response(ids);
     };
     req_builder = req_builder.body(payload_bytes);
@@ -168,8 +242,19 @@ pub async fn chat_completions(
     let upstream_response =
         match timeout(state.config.upstream_header_timeout, req_builder.send()).await {
             Ok(Ok(resp)) => resp,
-            Ok(Err(_)) => return ApiError::UpstreamUnavailable.response(ids),
-            Err(_) => return ApiError::UpstreamTimeout.response(ids),
+            Ok(Err(_)) => {
+                reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+                return ApiError::UpstreamUnavailable.response(ids);
+            }
+            Err(_) => {
+                reconcile_budgets(
+                    state.db.pool(),
+                    &reservations,
+                    BudgetOutcome::SettledEstimated,
+                )
+                .await;
+                return ApiError::UpstreamTimeout.response(ids);
+            }
         };
     let header_latency_ms = started.elapsed().as_secs_f64() * 1000.0;
 
@@ -193,6 +278,7 @@ pub async fn chat_completions(
             header_latency_ms,
             "unified_chat_upstream_error"
         );
+        reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
         return err.response(ids);
     }
 
@@ -206,14 +292,38 @@ pub async fn chat_completions(
         .await
         {
             Ok(Ok(bytes)) => bytes,
-            Ok(Err(err)) => return err.response(ids),
-            Err(_) => return ApiError::UpstreamTimeout.response(ids),
+            Ok(Err(err)) => {
+                reconcile_budgets(
+                    state.db.pool(),
+                    &reservations,
+                    BudgetOutcome::SettledEstimated,
+                )
+                .await;
+                return err.response(ids);
+            }
+            Err(_) => {
+                reconcile_budgets(
+                    state.db.pool(),
+                    &reservations,
+                    BudgetOutcome::SettledEstimated,
+                )
+                .await;
+                return ApiError::UpstreamTimeout.response(ids);
+            }
         };
         drop((global_permit, org_permit));
 
         let upstream_json: Value = match serde_json::from_slice(&resp_bytes) {
             Ok(v) => v,
-            Err(_) => return ApiError::UpstreamUnavailable.response(ids),
+            Err(_) => {
+                reconcile_budgets(
+                    state.db.pool(),
+                    &reservations,
+                    BudgetOutcome::SettledEstimated,
+                )
+                .await;
+                return ApiError::UpstreamUnavailable.response(ids);
+            }
         };
         let normalized = match adapter.normalize_response(
             ids,
@@ -223,8 +333,25 @@ pub async fn chat_completions(
             &upstream_json,
         ) {
             Ok(resp) => resp,
-            Err(err) => return err.response(ids),
+            Err(err) => {
+                reconcile_budgets(
+                    state.db.pool(),
+                    &reservations,
+                    BudgetOutcome::SettledEstimated,
+                )
+                .await;
+                return err.response(ids);
+            }
         };
+
+        let outcome = match normalized.usage.as_ref() {
+            Some(usage) => BudgetOutcome::SettledExact {
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+            },
+            None => BudgetOutcome::SettledEstimated,
+        };
+        reconcile_budgets(state.db.pool(), &reservations, outcome).await;
 
         tracing::info!(
             service = "gateway",
@@ -263,6 +390,8 @@ pub async fn chat_completions(
         upstream_status,
         stream_idle_timeout,
         max_stream_duration,
+        pool: state.db.pool().clone(),
+        reservations,
     };
     tokio::spawn(async move {
         pump_unified_sse(upstream_response, tx, global_permit, org_permit, ctx).await;
@@ -293,6 +422,8 @@ struct StreamPumpContext {
     upstream_status: u16,
     stream_idle_timeout: Duration,
     max_stream_duration: Duration,
+    pool: PgPool,
+    reservations: Vec<BudgetReservationHandle>,
 }
 
 async fn pump_unified_sse(
@@ -311,6 +442,7 @@ async fn pump_unified_sse(
     let mut latest_finish: Option<FinishReason> = None;
     let mut latest_usage: Option<NormalizedUsage> = None;
     let mut sent_done = false;
+    let mut stream_completed = false;
 
     loop {
         let now = tokio::time::Instant::now();
@@ -344,7 +476,8 @@ async fn pump_unified_sse(
                             "UPSTREAM_UNAVAILABLE",
                             "Upstream stream contained invalid UTF-8.",
                         )));
-                        return;
+                        sent_done = true;
+                        break;
                     };
                     if process_sse_line(
                         &line,
@@ -361,14 +494,18 @@ async fn pump_unified_sse(
                     .is_err()
                     {
                         if sent_done {
-                            log_stream_completion(&ctx, latest_usage.as_ref());
+                            stream_completed = true;
                         }
-                        return;
+                        sent_done = true;
+                        break;
                     }
                     if sent_done {
-                        log_stream_completion(&ctx, latest_usage.as_ref());
-                        return;
+                        stream_completed = true;
+                        break;
                     }
+                }
+                if sent_done {
+                    break;
                 }
             }
             Ok(Ok(None)) => {
@@ -389,7 +526,10 @@ async fn pump_unified_sse(
                         .await
                         .is_err()
                         {
-                            return;
+                            if sent_done {
+                                stream_completed = true;
+                            }
+                            break;
                         }
                     }
                 }
@@ -409,7 +549,10 @@ async fn pump_unified_sse(
                     .await
                     .is_err()
                     {
-                        return;
+                        if sent_done {
+                            stream_completed = true;
+                        }
+                        break;
                     }
                 }
                 if !sent_done {
@@ -422,7 +565,7 @@ async fn pump_unified_sse(
                     });
                     let _ = tx.send(Ok(done_frame)).await;
                 }
-                log_stream_completion(&ctx, latest_usage.as_ref());
+                stream_completed = true;
                 break;
             }
             Ok(Err(_)) => {
@@ -440,6 +583,18 @@ async fn pump_unified_sse(
                 break;
             }
         }
+    }
+
+    let outcome = match latest_usage.as_ref() {
+        Some(usage) => BudgetOutcome::SettledExact {
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+        },
+        None => BudgetOutcome::SettledEstimated,
+    };
+    reconcile_budgets(&ctx.pool, &ctx.reservations, outcome).await;
+    if stream_completed {
+        log_stream_completion(&ctx, latest_usage.as_ref());
     }
 }
 

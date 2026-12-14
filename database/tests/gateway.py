@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -80,6 +81,31 @@ class GatewayTest(unittest.TestCase):
             raise RuntimeError("PostgreSQL did not become ready")
         host = docker("port", cls.container, "5432/tcp")
         cls.url = f"postgres://postgres:{cls.password}@{host}/postgres?sslmode=disable"
+
+        cls.dragonfly_container = docker(
+            "run",
+            "-d",
+            "--rm",
+            "-p",
+            "127.0.0.1::6379",
+            "docker.dragonflydb.io/dragonflydb/dragonfly:latest",
+            "--logtostderr",
+        )
+        cls.addClassCleanup(docker, "stop", cls.dragonfly_container)
+        df_host = docker("port", cls.dragonfly_container, "6379/tcp")
+        df_addr, df_port = df_host.rsplit(":", 1)
+        for _ in range(60):
+            try:
+                with socket.create_connection((df_addr, int(df_port)), timeout=1) as df_sock:
+                    df_sock.sendall(b"*1\r\n$4\r\nPING\r\n")
+                    if df_sock.recv(32).startswith(b"+PONG"):
+                        break
+            except OSError:
+                pass
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("DragonflyDB did not become ready")
+        cls.dragonfly_url = f"redis://127.0.0.1:{df_port}"
 
     def sql(self, statement, database="postgres"):
         return docker(
@@ -179,6 +205,7 @@ class GatewayTest(unittest.TestCase):
             "APIMAN_ENV": "test",
             "DATABASE_URL": database_url,
             "GATEWAY_DB_MAX_CONNECTIONS": "4",
+            "DRAGONFLY_URL": self.dragonfly_url,
             "APIMAN_MASTER_KEY": self.master_key,
             "APIMAN_MASTER_KEY_VERSION": "v1",
             "GATEWAY_ALLOW_LOOPBACK_UPSTREAMS": "true",
@@ -808,6 +835,18 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(json.loads(ready_down)["status"], "not_ready")
             finally:
                 docker("unpause", self.container)
+
+            self.wait_gateway_ready(gw_port)
+
+            docker("pause", self.dragonfly_container)
+            try:
+                c, _, _ = http_call(gw_port, "/health/live")
+                self.assertEqual(c, 204)
+                c, _, ready_df_down = http_call(gw_port, "/health/ready")
+                self.assertEqual(c, 503)
+                self.assertEqual(json.loads(ready_df_down)["status"], "not_ready")
+            finally:
+                docker("unpause", self.dragonfly_container)
 
             self.wait_gateway_ready(gw_port)
 
@@ -1505,6 +1544,306 @@ class GatewayTest(unittest.TestCase):
             msg_names = {ev.get("message") for ev in self.gateway_events}
             self.assertIn("unified_chat_response", msg_names)
             self.assertIn("unified_chat_stream_completed", msg_names)
+
+    def test_policies_rate_limits_quotas_budgets_multi_instance_and_cache_outage(self):
+        with self.mock_upstream() as mock:
+            fx = self.provision_fixture("gw_phase6_db", mock["base_url"])
+            sentinels = [
+                fx["key_a_all"],
+                fx["key_a_chat"],
+                *fx["secrets"].values(),
+            ]
+
+            with self.management_service(fx["db_url"]) as mgmt_port:
+                conn = HTTPConnection("127.0.0.1", mgmt_port, timeout=6)
+                conn.request(
+                    "POST",
+                    "/api/v1/auth/login",
+                    body=json.dumps({"email": "alpha-admin@apiman.test", "password": fx["admin_pw"]}),
+                    headers={"Content-Type": "application/json", "Origin": "http://localhost:1008"},
+                )
+                r = conn.getresponse()
+                csrf = json.loads(r.read())["csrf_token"]
+                cookie = extract_cookie(r.headers)
+                conn.close()
+
+                def mgmt_api(path, method="GET", body=None):
+                    hdrs = {
+                        "Origin": "http://localhost:1008",
+                        "Cookie": f"apiman_session={cookie}",
+                    }
+                    if method != "GET":
+                        hdrs["X-CSRF-Token"] = csrf
+                    if body is not None:
+                        hdrs["Content-Type"] = "application/json"
+                    c, _, b = http_call(
+                        mgmt_port,
+                        path,
+                        method=method,
+                        body=json.dumps(body) if body is not None else None,
+                        headers=hdrs,
+                    )
+                    return c, json.loads(b) if b else None
+
+                access_path = (
+                    f"/api/v1/organizations/{fx['org_a']}/applications/{fx['app_a_id']}"
+                    f"/provider-connections/{fx['conns']['or1']}/access-policy"
+                )
+                key_all_pol_path = f"/api/v1/organizations/{fx['org_a']}/usage-policies/api_key/{fx['key_a_all_id']}"
+                key_chat_pol_path = f"/api/v1/organizations/{fx['org_a']}/usage-policies/api_key/{fx['key_a_chat_id']}"
+                app_pol_path = f"/api/v1/organizations/{fx['org_a']}/usage-policies/application/{fx['app_a_id']}"
+
+                with (
+                    self.gateway_service(fx["db_url"], secret_sentinels=sentinels) as gw1,
+                    self.gateway_service(fx["db_url"], secret_sentinels=sentinels) as gw2,
+                ):
+                    self.wait_gateway_ready(gw1)
+                    self.wait_gateway_ready(gw2)
+
+                    # 1. Route deny > allow (transparent), 0 upstream mock calls on deny.
+                    c, _ = mgmt_api(
+                        access_path,
+                        "PUT",
+                        {
+                            "allowed_modes": ["transparent", "unified"],
+                            "allowed_methods": ["POST"],
+                            "allowed_routes": ["/v1/chat/*", "/chat/completions"],
+                            "denied_routes": ["/chat/completions"],
+                        },
+                    )
+                    self.assertEqual(c, 200)
+                    before = len(mock["observed"])
+                    c, _, body = http_call(
+                        gw1,
+                        "/api/openrouter/chat/completions",
+                        "POST",
+                        json.dumps({"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]}),
+                        {"Authorization": f"Bearer {fx['key_a_all']}", "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(c, 403)
+                    self.assertEqual(json.loads(body)["error"]["code"], "ROUTE_DENIED")
+                    self.assertEqual(len(mock["observed"]), before)
+
+                    # Update policy to allow /chat/completions and verify /other is denied.
+                    c, _ = mgmt_api(
+                        access_path,
+                        "PUT",
+                        {
+                            "allowed_modes": ["transparent", "unified"],
+                            "allowed_methods": ["POST"],
+                            "allowed_routes": ["/chat/completions", "/v1/chat/completions"],
+                            "denied_routes": [],
+                            "allowed_models": ["openai/gpt-4o-*"],
+                            "denied_models": ["openai/gpt-4o-audio*"],
+                        },
+                    )
+                    self.assertEqual(c, 200)
+
+                    c, _, body = http_call(
+                        gw1,
+                        "/api/openrouter/other",
+                        "POST",
+                        b"{}",
+                        {"Authorization": f"Bearer {fx['key_a_all']}", "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(c, 403)
+                    self.assertEqual(json.loads(body)["error"]["code"], "ROUTE_DENIED")
+                    self.assertEqual(len(mock["observed"]), before)
+
+                    # 2. Model deny > allow across unified and transparent modes.
+                    for bad_model in ("openai/gpt-4o-audio-preview", "anthropic/claude-3-5-sonnet"):
+                        c, _, body = http_call(
+                            gw1,
+                            "/api/ai/v1/chat/completions",
+                            "POST",
+                            json.dumps(
+                                {
+                                    "provider": "openrouter",
+                                    "model": bad_model,
+                                    "messages": [{"role": "user", "content": "hi"}],
+                                }
+                            ),
+                            {"Authorization": f"Bearer {fx['key_a_chat']}", "Content-Type": "application/json"},
+                        )
+                        self.assertEqual(c, 403)
+                        self.assertEqual(json.loads(body)["error"]["code"], "MODEL_DENIED")
+
+                        c, _, body = http_call(
+                            gw2,
+                            "/api/openrouter/v1/chat/completions",
+                            "POST",
+                            json.dumps(
+                                {
+                                    "model": bad_model,
+                                    "messages": [{"role": "user", "content": "hi"}],
+                                }
+                            ),
+                            {"Authorization": f"Bearer {fx['key_a_all']}", "Content-Type": "application/json"},
+                        )
+                        self.assertEqual(c, 403)
+                        self.assertEqual(json.loads(body)["error"]["code"], "MODEL_DENIED")
+                    self.assertEqual(len(mock["observed"]), before)
+
+                    # Allowed model succeeds on both modes.
+                    c, _, _ = http_call(
+                        gw1,
+                        "/api/ai/v1/chat/completions",
+                        "POST",
+                        json.dumps(
+                            {
+                                "provider": "openrouter",
+                                "model": "openai/gpt-4o-mini",
+                                "messages": [{"role": "user", "content": "ok"}],
+                            }
+                        ),
+                        {"Authorization": f"Bearer {fx['key_a_chat']}", "Content-Type": "application/json"},
+                    )
+                    self.assertEqual(c, 200)
+
+                    # Clear access policy so rate/quota/budget checks are uncluttered.
+                    c, _ = mgmt_api(access_path, "DELETE")
+                    self.assertEqual(c, 204)
+
+                    # 3. Concurrent multi-instance rate limiting in DragonflyDB (3 RPS across gw1 + gw2).
+                    c, _ = mgmt_api(
+                        key_all_pol_path,
+                        "PUT",
+                        {"requests_per_second": 3, "requests_per_minute": 100},
+                    )
+                    self.assertEqual(c, 200)
+
+                    # Align near start of a UTC second so all 6 parallel calls fall in 1 bucket.
+                    frac = time.time() % 1.0
+                    if frac > 0.25:
+                        time.sleep(1.05 - frac)
+
+                    def shoot_rate(port):
+                        c_res, hdrs, b_res = http_call(
+                            port,
+                            "/api/openrouter/v1/chat/completions",
+                            "POST",
+                            json.dumps({"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "rl"}]}),
+                            {"Authorization": f"Bearer {fx['key_a_all']}", "Content-Type": "application/json"},
+                        )
+                        return c_res, hdrs.get("Retry-After"), json.loads(b_res)
+
+                    with ThreadPoolExecutor(max_workers=6) as pool:
+                        results = list(pool.map(shoot_rate, [gw1, gw2, gw1, gw2, gw1, gw2]))
+                    ok_count = sum(1 for status_c, _, _ in results if status_c == 200)
+                    limited = [r for r in results if r[0] == 429]
+                    self.assertLessEqual(ok_count, 3)
+                    self.assertGreaterEqual(ok_count, 1)
+                    self.assertEqual(ok_count + len(limited), 6)
+                    for _, retry_after, err_json in limited:
+                        self.assertEqual(err_json["error"]["code"], "RATE_LIMITED")
+                        self.assertIsNotNone(retry_after)
+                        self.assertGreaterEqual(int(retry_after), 1)
+
+                    c, _ = mgmt_api(key_all_pol_path, "DELETE")
+                    self.assertEqual(c, 204)
+
+                    # 4. Daily quota across gw1 + gw2, then DragonflyDB outage fail-closed.
+                    c, _ = mgmt_api(key_chat_pol_path, "PUT", {"daily_request_limit": 2})
+                    self.assertEqual(c, 200)
+                    chat_payload = json.dumps(
+                        {
+                            "provider": "openrouter",
+                            "model": "openai/gpt-4o-mini",
+                            "messages": [{"role": "user", "content": "quota"}],
+                        }
+                    )
+                    chat_hdrs = {
+                        "Authorization": f"Bearer {fx['key_a_chat']}",
+                        "Content-Type": "application/json",
+                    }
+                    c1, _, _ = http_call(gw1, "/api/ai/v1/chat/completions", "POST", chat_payload, chat_hdrs)
+                    self.assertEqual(c1, 200)
+                    c2, _, _ = http_call(gw2, "/api/ai/v1/chat/completions", "POST", chat_payload, chat_hdrs)
+                    self.assertEqual(c2, 200)
+                    before_quota_deny = len(mock["observed"])
+                    c3, hdrs3, b3 = http_call(gw1, "/api/ai/v1/chat/completions", "POST", chat_payload, chat_hdrs)
+                    self.assertEqual(c3, 429)
+                    self.assertEqual(json.loads(b3)["error"]["code"], "QUOTA_EXCEEDED")
+                    self.assertIsNotNone(hdrs3.get("Retry-After"))
+                    self.assertEqual(len(mock["observed"]), before_quota_deny)
+
+                    # Remove daily quota, set high RPS policy to verify fail-closed outage on cache pause.
+                    c, _ = mgmt_api(key_chat_pol_path, "PUT", {"requests_per_minute": 500})
+                    self.assertEqual(c, 200)
+                    docker("pause", self.dragonfly_container)
+                    try:
+                        c_down, _, b_down = http_call(gw1, "/api/ai/v1/chat/completions", "POST", chat_payload, chat_hdrs)
+                        self.assertEqual(c_down, 503)
+                        self.assertEqual(json.loads(b_down)["error"]["code"], "SERVICE_UNAVAILABLE")
+                        self.assertEqual(len(mock["observed"]), before_quota_deny)
+                    finally:
+                        docker("unpause", self.dragonfly_container)
+                    self.wait_gateway_ready(gw1)
+                    self.wait_gateway_ready(gw2)
+
+                    c, _ = mgmt_api(key_chat_pol_path, "DELETE")
+                    self.assertEqual(c, 204)
+
+                    # 5. Concurrent PostgreSQL transactional budget reservation & token reconciliation across gw1 + gw2.
+                    c, app_pol = mgmt_api(
+                        app_pol_path,
+                        "PUT",
+                        {
+                            "monthly_budget_microusd": 25000,
+                            "estimated_request_cost_microusd": 15000,
+                            "input_token_cost_microusd_per_1k": 1000,
+                            "output_token_cost_microusd_per_1k": 2000,
+                        },
+                    )
+                    self.assertEqual(c, 200)
+                    app_pol_id = app_pol["id"]
+
+                    before_budget = len(mock["observed"])
+                    def shoot_budget(port):
+                        c_b, _, b_b = http_call(
+                            port,
+                            "/api/ai/v1/chat/completions",
+                            "POST",
+                            chat_payload,
+                            chat_hdrs,
+                        )
+                        return c_b, json.loads(b_b)
+
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        b_results = list(pool.map(shoot_budget, [gw1, gw2]))
+                    b_statuses = sorted(r[0] for r in b_results)
+                    self.assertEqual(b_statuses, [200, 402])
+                    denied_payload = next(r[1] for r in b_results if r[0] == 402)
+                    self.assertEqual(denied_payload["error"]["code"], "SPEND_LIMIT_EXCEEDED")
+                    # Exactly 1 upstream mock call happened; the losing reservation never called upstream.
+                    self.assertEqual(len(mock["observed"]), before_budget + 1)
+
+                    # Mock returns usage: prompt_tokens=12 (12*1000/1000=12), completion_tokens=6 (6*2000/1000=12) => settled=24.
+                    c_st, status_json = mgmt_api(
+                        f"/api/v1/organizations/{fx['org_a']}/usage-policies/{app_pol_id}/budget",
+                        "GET",
+                    )
+                    self.assertEqual(c_st, 200)
+                    self.assertEqual(status_json["reserved_microusd"], 0)
+                    self.assertEqual(status_json["settled_microusd"], 24)
+                    self.assertEqual(status_json["remaining_microusd"], 24976)
+
+                    # Raise estimated_request_cost_microusd to 25000 (24 + 25000 > 25000) -> deterministic 402 before upstream.
+                    c, _ = mgmt_api(
+                        app_pol_path,
+                        "PUT",
+                        {
+                            "monthly_budget_microusd": 25000,
+                            "estimated_request_cost_microusd": 25000,
+                            "input_token_cost_microusd_per_1k": 1000,
+                            "output_token_cost_microusd_per_1k": 2000,
+                        },
+                    )
+                    self.assertEqual(c, 200)
+                    c_over, _, b_over = http_call(gw2, "/api/ai/v1/chat/completions", "POST", chat_payload, chat_hdrs)
+                    self.assertEqual(c_over, 402)
+                    self.assertEqual(json.loads(b_over)["error"]["code"], "SPEND_LIMIT_EXCEEDED")
+                    self.assertEqual(len(mock["observed"]), before_budget + 1)
 
 
 

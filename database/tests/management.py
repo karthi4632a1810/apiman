@@ -1721,6 +1721,328 @@ class ManagementTest(unittest.TestCase):
             )
             self.assertEqual(c, 400)
 
+    def test_policies_rbac_crud_cross_tenant_and_budget_status(self):
+        self.sql("CREATE DATABASE pol_db")
+        url = self.url.replace("/postgres?", "/pol_db?")
+        owner_pw = "PolOwnerPass#2026"
+        dev_pw = "PolDevPass#2026"
+        master_key = secrets.token_hex(32)
+        secret_a = "sk-pol-secret-a-" + secrets.token_hex(8)
+        secret_b = "sk-pol-secret-b-" + secrets.token_hex(8)
+
+        boot = self.run_cli(
+            "bootstrap-admin",
+            "--stdin-json",
+            stdin_text=json.dumps(
+                {
+                    "organization_name": "Policy Alpha",
+                    "organization_slug": "policy-alpha",
+                    "email": "owner@pol.test",
+                    "display_name": "Policy Owner",
+                    "password": owner_pw,
+                }
+            ),
+            DATABASE_URL=url,
+        )
+        self.assertEqual(boot.returncode, 0, boot.stderr)
+
+        with self.service(
+            DATABASE_URL=url,
+            APIMAN_MASTER_KEY=master_key,
+            MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS="true",
+            secret_sentinels=(owner_pw, dev_pw, master_key, secret_a, secret_b),
+        ) as port:
+            self.wait_ready(port)
+
+            def api(path, method="GET", token=None, csrf=None, payload=None):
+                hdrs = {}
+                if token:
+                    hdrs["Cookie"] = f"apiman_session={token}"
+                if method != "GET":
+                    hdrs["Origin"] = "http://localhost:1008"
+                    if csrf:
+                        hdrs["X-CSRF-Token"] = csrf
+                body_str = None
+                if payload is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    body_str = json.dumps(payload)
+                c, _, raw = request(port, path, method=method, body=body_str, headers=hdrs)
+                return c, json.loads(raw) if raw else None
+
+            _, _, owner_s, owner_tok = self.login(port, "owner@pol.test", owner_pw)
+            owner_csrf = owner_s["csrf_token"]
+            org_a = owner_s["active_organization_id"]
+
+            # Create second org + org_a developer.
+            c, org_b_obj = api(
+                "/api/v1/organizations",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "Policy Beta", "slug": "policy-beta"},
+            )
+            self.assertEqual(c, 201)
+            org_b = org_b_obj["id"]
+
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/members",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "email": "dev@pol.test",
+                    "display_name": "Policy Dev",
+                    "role": "developer",
+                    "password": dev_pw,
+                },
+            )
+            self.assertEqual(c, 201)
+            _, _, dev_s, dev_tok = self.login(port, "dev@pol.test", dev_pw)
+            dev_csrf = dev_s["csrf_token"]
+
+            # Seed org_a app, environment, API key, and connection, plus org_b connection/app.
+            c, app_a = api(
+                f"/api/v1/organizations/{org_a}/applications",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "App Alpha", "slug": "app-alpha"},
+            )
+            self.assertEqual(c, 201)
+            app_a_id = app_a["id"]
+
+            c, env_a = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/environments",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "production"},
+            )
+            self.assertEqual(c, 201)
+
+            c, key_a = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/keys",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "environment_id": env_a["id"],
+                    "name": "Pol Key",
+                    "scopes": ["chat:completions"],
+                },
+            )
+            self.assertEqual(c, 201)
+            key_a_id = key_a["key"]["id"]
+
+            c, conn_a = api(
+                f"/api/v1/organizations/{org_a}/provider-connections",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "provider_slug": "openrouter",
+                    "name": "Alpha OpenRouter",
+                    "base_url": "http://127.0.0.1:19999",
+                    "credential": secret_a,
+                },
+            )
+            self.assertEqual(c, 201)
+            conn_a_id = conn_a["id"]
+
+            c, app_b = api(
+                f"/api/v1/organizations/{org_b}/applications",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "App Beta", "slug": "app-beta"},
+            )
+            self.assertEqual(c, 201)
+            app_b_id = app_b["id"]
+
+            c, conn_b = api(
+                f"/api/v1/organizations/{org_b}/provider-connections",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "provider_slug": "openrouter",
+                    "name": "Beta OpenRouter",
+                    "base_url": "http://127.0.0.1:19999",
+                    "credential": secret_b,
+                },
+            )
+            self.assertEqual(c, 201)
+            conn_b_id = conn_b["id"]
+
+            # 1. Developer has PoliciesRead but NOT PoliciesManage.
+            c, _ = api(f"/api/v1/organizations/{org_a}/access-policies", "GET", dev_tok)
+            self.assertEqual(c, 200)
+            c, _ = api(f"/api/v1/organizations/{org_a}/usage-policies", "GET", dev_tok)
+            self.assertEqual(c, 200)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/provider-connections/{conn_a_id}/access-policy",
+                "PUT",
+                dev_tok,
+                dev_csrf,
+                {"allowed_modes": ["unified"]},
+            )
+            self.assertEqual(c, 403)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/usage-policies/api_key/{key_a_id}",
+                "PUT",
+                dev_tok,
+                dev_csrf,
+                {"requests_per_minute": 10},
+            )
+            self.assertEqual(c, 403)
+
+            # 2. Invalid access/usage policy inputs rejected with 400.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/provider-connections/{conn_a_id}/access-policy",
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {"allowed_routes": ["/v1/*/bad"]},
+            )
+            self.assertEqual(c, 400)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/usage-policies/application/{app_a_id}",
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {"requests_per_second": 0},
+            )
+            self.assertEqual(c, 400)
+
+            # 3. Cross-tenant entities rejected with 404.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/provider-connections/{conn_b_id}/access-policy",
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {"allowed_modes": ["unified"]},
+            )
+            self.assertEqual(c, 404)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_b_id}/provider-connections/{conn_a_id}/access-policy",
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {"allowed_modes": ["unified"]},
+            )
+            self.assertEqual(c, 404)
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/usage-policies/api_key/{key_a_id}",
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {"requests_per_minute": 10},
+            )
+            self.assertEqual(c, 404)
+
+            # 4. Access policy CRUD + idempotent update + list.
+            access_path = f"/api/v1/organizations/{org_a}/applications/{app_a_id}/provider-connections/{conn_a_id}/access-policy"
+            c, pol1 = api(
+                access_path,
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {
+                    "allowed_modes": ["unified", "transparent"],
+                    "allowed_methods": ["POST"],
+                    "allowed_routes": ["/v1/*"],
+                    "denied_routes": ["/v1/admin/*"],
+                    "allowed_models": ["openai/gpt-4o-*"],
+                    "denied_models": ["openai/gpt-4o-audio*"],
+                    "status": "active",
+                },
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(pol1["allowed_routes"], ["/v1/*"])
+            self.assertEqual(pol1["denied_models"], ["openai/gpt-4o-audio*"])
+
+            c, pol1_updated = api(
+                access_path,
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {"allowed_modes": ["unified"]},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(pol1_updated["id"], pol1["id"])
+            self.assertEqual(pol1_updated["allowed_modes"], ["unified"])
+
+            c, access_list = api(f"/api/v1/organizations/{org_a}/access-policies", "GET", dev_tok)
+            self.assertEqual(c, 200)
+            self.assertEqual(len(access_list["items"]), 1)
+
+            # 5. Usage policy CRUD + budget status endpoint + cross-tenant isolation.
+            c, key_pol = api(
+                f"/api/v1/organizations/{org_a}/usage-policies/api_key/{key_a_id}",
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {
+                    "requests_per_second": 5,
+                    "requests_per_minute": 60,
+                    "daily_request_limit": 1000,
+                    "monthly_request_limit": 20000,
+                    "monthly_budget_microusd": 500000,
+                    "estimated_request_cost_microusd": 10000,
+                    "input_token_cost_microusd_per_1k": 100,
+                    "output_token_cost_microusd_per_1k": 200,
+                },
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(key_pol["scope_type"], "api_key")
+            self.assertEqual(key_pol["monthly_budget_microusd"], 500000)
+
+            c, budget = api(
+                f"/api/v1/organizations/{org_a}/usage-policies/{key_pol['id']}/budget",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(budget["usage_policy_id"], key_pol["id"])
+            self.assertEqual(budget["reserved_microusd"], 0)
+            self.assertEqual(budget["settled_microusd"], 0)
+            self.assertEqual(budget["remaining_microusd"], 500000)
+
+            # Cross-org budget status lookup must 404.
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/usage-policies/{key_pol['id']}/budget",
+                "GET",
+                owner_tok,
+            )
+            self.assertEqual(c, 404)
+
+            # Delete access & usage policies (developer still denied -> 403, owner -> 204).
+            c, _ = api(access_path, "DELETE", dev_tok, dev_csrf)
+            self.assertEqual(c, 403)
+            c, _ = api(access_path, "DELETE", owner_tok, owner_csrf)
+            self.assertEqual(c, 204)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/usage-policies/api_key/{key_a_id}",
+                "DELETE",
+                owner_tok,
+                owner_csrf,
+            )
+            self.assertEqual(c, 204)
+
+            c, access_after = api(f"/api/v1/organizations/{org_a}/access-policies", "GET", dev_tok)
+            self.assertEqual(access_after["items"], [])
+            c, usage_after = api(f"/api/v1/organizations/{org_a}/usage-policies", "GET", dev_tok)
+            self.assertEqual(usage_after["items"], [])
+
+        actions = self.sql("SELECT string_agg(action, ',' ORDER BY created_at) FROM audit_logs", "pol_db")
+        for expected_action in [
+            "access_policy.upserted",
+            "access_policy.deleted",
+            "usage_policy.upserted",
+            "usage_policy.deleted",
+        ]:
+            self.assertIn(expected_action, actions)
+
     def test_migrations_outage_recovery_and_drift(self):
         with self.service() as first, self.service() as second:
             self.wait_ready(first)
@@ -1731,7 +2053,7 @@ class ManagementTest(unittest.TestCase):
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3,4,5,6",
+                "1,2,3,4,5,6,7",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -1767,7 +2089,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 6")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 7")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass

@@ -2,6 +2,7 @@ pub mod applications;
 pub mod audit;
 pub mod keys;
 pub mod organizations;
+pub mod policies;
 pub mod providers;
 
 use crate::auth::AuthState;
@@ -65,5 +66,6 @@ pub fn router(state: AuthState) -> Router {
             get(audit::list_audit_logs),
         )
         .with_state(state.clone())
-        .merge(providers::router(state))
+        .merge(providers::router(state.clone()))
+        .merge(policies::router(state))
 }
