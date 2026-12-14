@@ -71,18 +71,27 @@ struct ErrorEnvelope {
 }
 
 /// Only reviewed, constant messages belong in client-visible errors.
+#[derive(Debug)]
 pub enum ApiError {
     NotFound,
     MethodNotAllowed,
     BadRequest,
     Unauthorized,
     InvalidCredentials,
+    InvalidApiKey,
+    KeyRevoked,
     Forbidden,
+    ScopeDenied,
+    ProviderDisabled,
     Conflict,
     CsrfRejected,
     PayloadTooLarge,
     UnsupportedMediaType,
+    UnsupportedCapability,
     TooManyRequests { retry_after_secs: u64 },
+    ConcurrencyLimited { retry_after_secs: u64 },
+    UpstreamUnavailable,
+    UpstreamTimeout,
     ServiceUnavailable,
     Internal,
 }
@@ -90,7 +99,8 @@ pub enum ApiError {
 impl ApiError {
     pub fn response(self, ids: RequestIds) -> Response {
         let retry_after = match self {
-            Self::TooManyRequests { retry_after_secs } => Some(retry_after_secs.max(1)),
+            Self::TooManyRequests { retry_after_secs }
+            | Self::ConcurrencyLimited { retry_after_secs } => Some(retry_after_secs.max(1)),
             _ => None,
         };
         let (status, code, message) = match self {
@@ -115,10 +125,30 @@ impl ApiError {
                 "INVALID_CREDENTIALS",
                 "Invalid email or password.",
             ),
+            Self::InvalidApiKey => (
+                StatusCode::UNAUTHORIZED,
+                "INVALID_API_KEY",
+                "The API key is missing or invalid.",
+            ),
+            Self::KeyRevoked => (
+                StatusCode::UNAUTHORIZED,
+                "KEY_REVOKED",
+                "The API key has been revoked or expired.",
+            ),
             Self::Forbidden => (
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
                 "You do not have permission to perform this action.",
+            ),
+            Self::ScopeDenied => (
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "The API key does not have permission for this provider or route.",
+            ),
+            Self::ProviderDisabled => (
+                StatusCode::FORBIDDEN,
+                "PROVIDER_DISABLED",
+                "The requested provider or connection is disabled or unavailable.",
             ),
             Self::Conflict => (
                 StatusCode::CONFLICT,
@@ -140,10 +170,30 @@ impl ApiError {
                 "UNSUPPORTED_MEDIA_TYPE",
                 "Expected application/json content type.",
             ),
+            Self::UnsupportedCapability => (
+                StatusCode::BAD_REQUEST,
+                "UNSUPPORTED_CAPABILITY",
+                "The requested provider does not support this operation.",
+            ),
             Self::TooManyRequests { .. } => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "RATE_LIMITED",
                 "Too many attempts. Please try again later.",
+            ),
+            Self::ConcurrencyLimited { .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "CONCURRENCY_LIMIT_EXCEEDED",
+                "Too many concurrent requests. Please try again later.",
+            ),
+            Self::UpstreamUnavailable => (
+                StatusCode::BAD_GATEWAY,
+                "UPSTREAM_UNAVAILABLE",
+                "The upstream provider could not be reached.",
+            ),
+            Self::UpstreamTimeout => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "UPSTREAM_TIMEOUT",
+                "The upstream provider timed out.",
             ),
             Self::ServiceUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -414,6 +464,7 @@ mod tests {
         assert_eq!(creds_body["error"]["code"], "INVALID_CREDENTIALS");
 
         let conflict = app
+            .clone()
             .oneshot(Request::get("/conflict").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -421,5 +472,95 @@ mod tests {
         let conflict_body: Value =
             serde_json::from_slice(&to_bytes(conflict.into_body(), 1024).await.unwrap()).unwrap();
         assert_eq!(conflict_body["error"]["code"], "CONFLICT");
+
+        let gw = with_contract(
+            Router::new()
+                .route(
+                    "/gw-key",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::InvalidApiKey.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-revoked",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::KeyRevoked.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-scope",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::ScopeDenied.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-provider",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::ProviderDisabled.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-cap",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::UnsupportedCapability.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-conc",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::ConcurrencyLimited {
+                            retry_after_secs: 2,
+                        }
+                        .response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-up-err",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::UpstreamUnavailable.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-up-to",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::UpstreamTimeout.response(ids)
+                    }),
+                ),
+            "test",
+        );
+
+        for (path, expected_status, expected_code) in [
+            ("/gw-key", StatusCode::UNAUTHORIZED, "INVALID_API_KEY"),
+            ("/gw-revoked", StatusCode::UNAUTHORIZED, "KEY_REVOKED"),
+            ("/gw-scope", StatusCode::FORBIDDEN, "SCOPE_DENIED"),
+            ("/gw-provider", StatusCode::FORBIDDEN, "PROVIDER_DISABLED"),
+            ("/gw-cap", StatusCode::BAD_REQUEST, "UNSUPPORTED_CAPABILITY"),
+            (
+                "/gw-up-err",
+                StatusCode::BAD_GATEWAY,
+                "UPSTREAM_UNAVAILABLE",
+            ),
+            ("/gw-up-to", StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT"),
+        ] {
+            let resp = gw
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), expected_status, "{path}");
+            let body: Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), 1024).await.unwrap()).unwrap();
+            assert_eq!(body["error"]["code"], expected_code, "{path}");
+        }
+
+        let conc = gw
+            .oneshot(Request::get("/gw-conc").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(conc.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(conc.headers()[header::RETRY_AFTER], "2");
+        let conc_body: Value =
+            serde_json::from_slice(&to_bytes(conc.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(conc_body["error"]["code"], "CONCURRENCY_LIMIT_EXCEEDED");
     }
 }

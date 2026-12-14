@@ -9,6 +9,8 @@ use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
 pub mod crypto;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "ssrf")]
+pub mod ssrf;
 
 /// Load the optional development file before starting any runtime threads.
 pub fn load_environment() -> Result<()> {

@@ -11,6 +11,7 @@ use crate::auth::{
 use apiman_shared::{
     crypto::CredentialAad,
     http::{ApiError, RequestIds},
+    ssrf::{resolve_and_check_ssrf, validate_base_url},
 };
 use axum::{
     Extension, Json, Router,
@@ -24,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::FromRow;
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     time::{Duration, Instant},
 };
 use time::OffsetDateTime;
@@ -34,7 +35,6 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const MAX_CREDENTIAL_BYTES: usize = 4096;
-const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -316,125 +316,6 @@ fn validate_probe_path(path: &str) -> Result<&str, ()> {
     Ok(path)
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    let normalized = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    normalized.eq_ignore_ascii_case("localhost")
-        || normalized
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-}
-
-pub(crate) fn validate_base_url(raw: &str, allow_loopback: bool) -> Result<Url, ()> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 512
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(());
-    }
-    let url = Url::parse(trimmed).map_err(|_| ())?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(());
-    }
-    let Some(host) = url.host_str() else {
-        return Err(());
-    };
-    let scheme_ok = match url.scheme() {
-        "https" => true,
-        "http" => allow_loopback && is_loopback_host(host),
-        _ => false,
-    };
-    if !scheme_ok {
-        return Err(());
-    }
-    if !allow_loopback && is_loopback_host(host) {
-        return Err(());
-    }
-    if let Ok(ip) = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host)
-        .parse::<IpAddr>()
-    {
-        if is_blocked_ip(ip, allow_loopback) {
-            return Err(());
-        }
-    }
-    Ok(url)
-}
-
-pub(crate) fn is_blocked_ip(ip: IpAddr, allow_loopback: bool) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            if v4.is_loopback() {
-                return !allow_loopback;
-            }
-            let octets = v4.octets();
-            let cgnat = octets[0] == 100 && (octets[1] & 0xc0) == 64;
-            v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_multicast()
-                || v4.is_unspecified()
-                || cgnat
-                || octets[0] == 0
-                || octets[0] >= 240
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(mapped), allow_loopback);
-            }
-            if v6.is_loopback() {
-                return !allow_loopback;
-            }
-            let link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
-            let unique_local = (v6.segments()[0] & 0xfe00) == 0xfc00;
-            v6.is_unspecified() || v6.is_multicast() || unique_local || link_local
-        }
-    }
-}
-
-async fn resolve_and_check_ssrf(url: &Url, allow_loopback: bool) -> Result<Vec<SocketAddr>, ()> {
-    let host = url.host_str().ok_or(())?;
-    let port = url.port_or_known_default().ok_or(())?;
-    let normalized_host = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-
-    if let Ok(ip) = normalized_host.parse::<IpAddr>() {
-        if is_blocked_ip(ip, allow_loopback) {
-            return Err(());
-        }
-        return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-
-    let addrs = timeout(
-        DNS_TIMEOUT,
-        tokio::net::lookup_host((normalized_host, port)),
-    )
-    .await
-    .map_err(|_| ())?
-    .map_err(|_| ())?
-    .collect::<Vec<_>>();
-    if addrs.is_empty()
-        || addrs
-            .iter()
-            .any(|addr| is_blocked_ip(addr.ip(), allow_loopback))
-    {
-        return Err(());
-    }
-    Ok(addrs)
-}
-
 fn default_probe_path(adapter_key: &str) -> &'static str {
     match adapter_key {
         "openrouter" | "openai" | "openai_compatible" => "/v1/models",
@@ -645,7 +526,7 @@ async fn create_connection(
     {
         Some(raw) => match validate_base_url(raw, state.config.allow_loopback_upstreams) {
             Ok(url) => Some(url.to_string().trim_end_matches('/').to_owned()),
-            Err(()) => return ApiError::BadRequest.response(ids),
+            Err(_) => return ApiError::BadRequest.response(ids),
         },
         None => match provider.default_base_url.as_deref() {
             Some(default_url) => Some(default_url.to_owned()),
@@ -840,7 +721,7 @@ async fn update_connection(
     let next_base_url = match payload.base_url.as_deref() {
         Some(raw) => match validate_base_url(raw, state.config.allow_loopback_upstreams) {
             Ok(u) => Some(u.to_string().trim_end_matches('/').to_owned()),
-            Err(()) => return ApiError::BadRequest.response(ids),
+            Err(_) => return ApiError::BadRequest.response(ids),
         },
         None => None,
     };

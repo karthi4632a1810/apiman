@@ -1,17 +1,13 @@
 use anyhow::{Result, bail, ensure};
+pub use apiman_shared::crypto::hash_api_key;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
 use std::collections::HashSet;
 use zeroize::Zeroizing;
 
-const KEY_HASH_DOMAIN: &[u8] = b"apiman:api_key:v1:";
 const KEY_ID_BYTES: usize = 6;
 const KEY_SECRET_BYTES: usize = 32;
 const MAX_SCOPES: usize = 32;
-
-type HmacSha256 = Hmac<Sha256>;
 
 pub struct GeneratedApiKey {
     pub prefix: String,
@@ -46,24 +42,6 @@ pub fn generate_api_key(env_name: &str, pepper: &[u8; 32]) -> Result<GeneratedAp
         secret: full_key,
         key_hash,
     })
-}
-
-pub fn hash_api_key(full_key: &str, pepper: &[u8; 32]) -> String {
-    let mut mac = HmacSha256::new_from_slice(pepper).expect("HMAC-SHA256 accepts 32-byte key");
-    mac.update(KEY_HASH_DOMAIN);
-    mac.update(full_key.as_bytes());
-    let bytes = mac.finalize().into_bytes();
-    format!("hmac-sha256-v1:{}", to_lower_hex(&bytes))
-}
-
-fn to_lower_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 pub fn validate_scopes(raw_scopes: &[String]) -> Result<Vec<String>> {

@@ -1,16 +1,8 @@
 use anyhow::{Result, anyhow, bail, ensure};
-use apiman_shared::crypto::EnvelopeVault;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use apiman_shared::crypto::{EnvelopeVault, derive_api_key_pepper, resolve_master_key};
 use std::{collections::HashSet, env, fmt, sync::Arc};
 use url::Url;
 use zeroize::Zeroizing;
-
-const PLACEHOLDER_MASTER_KEY: &str = "replace_with_a_random_32_byte_or_longer_secret";
-const DEV_FALLBACK_MASTER_KEY: &str = "apiman-dev-only-master-key-do-not-use-in-production";
-const API_KEY_PEPPER_CONTEXT: &[u8] = b"apiman:api-key-pepper:v1";
-
-type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CookieSameSite {
@@ -294,41 +286,9 @@ fn derive_key_material(
     master_key_raw: Option<&str>,
     is_production: bool,
 ) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<String>)> {
-    let trimmed = master_key_raw.map(str::trim).filter(|s| !s.is_empty());
-    let key_material = match trimmed {
-        Some(value) => {
-            ensure!(
-                !value.chars().any(char::is_control),
-                "APIMAN_MASTER_KEY must not contain control characters"
-            );
-            ensure!(
-                value.len() >= 32,
-                "APIMAN_MASTER_KEY must be at least 32 bytes"
-            );
-            if is_production {
-                ensure!(
-                    value != PLACEHOLDER_MASTER_KEY,
-                    "APIMAN_MASTER_KEY must not use the example placeholder in production"
-                );
-            }
-            value
-        }
-        None => {
-            ensure!(
-                !is_production,
-                "APIMAN_MASTER_KEY must be configured in production"
-            );
-            DEV_FALLBACK_MASTER_KEY
-        }
-    };
-
-    let mut mac = HmacSha256::new_from_slice(key_material.as_bytes())
-        .map_err(|_| anyhow!("APIMAN_MASTER_KEY could not initialize HMAC"))?;
-    mac.update(API_KEY_PEPPER_CONTEXT);
-    let digest = mac.finalize().into_bytes();
-    let mut pepper = Zeroizing::new([0u8; 32]);
-    pepper.copy_from_slice(&digest);
-    Ok((pepper, Zeroizing::new(key_material.to_owned())))
+    let key_material = resolve_master_key(master_key_raw, is_production)?;
+    let pepper = derive_api_key_pepper(&key_material)?;
+    Ok((pepper, key_material))
 }
 
 fn optional_var(key: &str) -> Result<Option<String>> {
@@ -514,6 +474,7 @@ mod tests {
 
     #[test]
     fn validates_master_key_for_api_key_pepper() {
+        use apiman_shared::crypto::PLACEHOLDER_MASTER_KEY;
         for bad in [None, Some("too-short"), Some(PLACEHOLDER_MASTER_KEY)] {
             assert!(
                 AuthConfig::parse_with_master_key(

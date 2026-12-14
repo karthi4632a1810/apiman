@@ -7,12 +7,15 @@ use aes_gcm::{
     Aes256Gcm, Key, Nonce,
     aead::{Aead, KeyInit, OsRng, Payload, rand_core::RngCore},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::fmt;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+pub const PLACEHOLDER_MASTER_KEY: &str = "replace_with_a_random_32_byte_or_longer_secret";
+pub const DEV_FALLBACK_MASTER_KEY: &str = "apiman-dev-only-master-key-do-not-use-in-production";
 
 const ENVELOPE_FORMAT_V1: u8 = 0x01;
 const NONCE_LEN: usize = 12;
@@ -21,8 +24,73 @@ const TAG_LEN: usize = 16;
 const WRAPPED_DEK_LEN: usize = KEY_LEN + TAG_LEN;
 const MIN_ENVELOPE_LEN: usize = 1 + NONCE_LEN + WRAPPED_DEK_LEN + NONCE_LEN + TAG_LEN;
 const KEK_DOMAIN_PREFIX: &[u8] = b"apiman:vault:kek:";
+const API_KEY_PEPPER_CONTEXT: &[u8] = b"apiman:api-key-pepper:v1";
+const KEY_HASH_DOMAIN: &[u8] = b"apiman:api_key:v1:";
 
 type HmacSha256 = Hmac<Sha256>;
+
+pub fn resolve_master_key(
+    master_key_raw: Option<&str>,
+    is_production: bool,
+) -> Result<Zeroizing<String>> {
+    let trimmed = master_key_raw.map(str::trim).filter(|s| !s.is_empty());
+    let key_material = match trimmed {
+        Some(value) => {
+            ensure!(
+                !value.chars().any(char::is_control),
+                "APIMAN_MASTER_KEY must not contain control characters"
+            );
+            ensure!(
+                value.len() >= 32,
+                "APIMAN_MASTER_KEY must be at least 32 bytes"
+            );
+            if is_production {
+                ensure!(
+                    value != PLACEHOLDER_MASTER_KEY,
+                    "APIMAN_MASTER_KEY must not use the example placeholder in production"
+                );
+            }
+            value
+        }
+        None => {
+            ensure!(
+                !is_production,
+                "APIMAN_MASTER_KEY must be configured in production"
+            );
+            DEV_FALLBACK_MASTER_KEY
+        }
+    };
+    Ok(Zeroizing::new(key_material.to_owned()))
+}
+
+pub fn derive_api_key_pepper(master_key: &str) -> Result<Zeroizing<[u8; KEY_LEN]>> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(master_key.as_bytes())
+        .map_err(|_| anyhow!("APIMAN_MASTER_KEY could not initialize HMAC"))?;
+    mac.update(API_KEY_PEPPER_CONTEXT);
+    let digest = mac.finalize().into_bytes();
+    let mut pepper = Zeroizing::new([0u8; KEY_LEN]);
+    pepper.copy_from_slice(&digest);
+    Ok(pepper)
+}
+
+pub fn hash_api_key(full_key: &str, pepper: &[u8; KEY_LEN]) -> String {
+    let mut mac =
+        <HmacSha256 as Mac>::new_from_slice(pepper).expect("HMAC-SHA256 accepts 32-byte key");
+    mac.update(KEY_HASH_DOMAIN);
+    mac.update(full_key.as_bytes());
+    let bytes = mac.finalize().into_bytes();
+    format!("hmac-sha256-v1:{}", to_lower_hex(&bytes))
+}
+
+fn to_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CredentialAad {
@@ -246,5 +314,28 @@ mod tests {
         assert!(vault.decrypt(&envelope, &wrong_ver).is_err());
 
         assert!(other_vault.decrypt(&envelope, &aad).is_err());
+    }
+
+    #[test]
+    fn resolves_master_keys_and_hashes_api_keys_consistently() {
+        assert_eq!(
+            resolve_master_key(None, false).unwrap().as_str(),
+            DEV_FALLBACK_MASTER_KEY
+        );
+        assert!(resolve_master_key(None, true).is_err());
+        assert!(resolve_master_key(Some(PLACEHOLDER_MASTER_KEY), true).is_err());
+        assert!(resolve_master_key(Some("short-key"), false).is_err());
+
+        let mk = resolve_master_key(Some("production-master-key-at-least-32-bytes"), true).unwrap();
+        let pepper_a = derive_api_key_pepper(&mk).unwrap();
+        let pepper_b = derive_api_key_pepper(&mk).unwrap();
+        assert_eq!(pepper_a.as_slice(), pepper_b.as_slice());
+
+        let h1 = hash_api_key("apm_prd_abc123_secret", &pepper_a);
+        let h2 = hash_api_key("apm_prd_abc123_secret", &pepper_a);
+        assert_eq!(h1, h2);
+        assert!(h1.starts_with("hmac-sha256-v1:"));
+        assert_eq!(h1.len(), "hmac-sha256-v1:".len() + 64);
+        assert!(!h1.contains("apm_prd_abc123_secret"));
     }
 }
