@@ -9,14 +9,18 @@ import {
   Clock3,
   Copy,
   Database,
+  KeyRound,
   Layers3,
   LogOut,
   Network,
   RefreshCw,
+  ScrollText,
   Server,
   ShieldCheck,
   UserCheck,
+  Users,
 } from "lucide-react";
+import { ApplicationsView, AuditView, MembersView } from "./ControlPlaneViews";
 import { LoginView } from "./LoginView";
 import { historyLimit, labels, serviceKeys, services } from "./health";
 import type { Check as HealthCheck, Round, Service } from "./health";
@@ -235,8 +239,11 @@ function CheckHistory({ history, checking }: { history: Round[]; checking: boole
   );
 }
 
+type Tab = "overview" | "applications" | "members" | "audit";
+
 export default function App() {
   const auth = useAuth();
+  const [tab, setTab] = useState<Tab>("overview");
   const isAuthenticated = auth.status === "authenticated" && auth.session !== null;
   const { history, checking, failed, automatic, setAutomatic, refresh } = useHealth(isAuthenticated);
 
@@ -305,6 +312,17 @@ export default function App() {
   const activeOrg =
     session.organizations.find((org) => org.organizationId === session.activeOrganizationId) ??
     session.organizations[0];
+  const canViewApps = activeOrg?.permissions.includes("applications:read") ?? false;
+  const canViewMembers =
+    (activeOrg?.permissions.includes("members:read") ?? false) ||
+    session.user.platformRole === "super_admin";
+  const canViewAudit = activeOrg?.permissions.includes("audit:read") ?? false;
+  const currentTab: Tab =
+    (tab === "applications" && canViewApps) ||
+    (tab === "members" && canViewMembers) ||
+    (tab === "audit" && canViewAudit)
+      ? tab
+      : "overview";
   const latest = history[0];
   const count = latest?.checks.filter((c) => c.result === "ready").length;
   const environment = latest?.checks.find((c) => c.service === "gateway")?.environment;
@@ -393,6 +411,43 @@ export default function App() {
           </div>
         </section>
 
+        <nav className="workspace-nav" aria-label="Control plane sections">
+          <button
+            type="button"
+            className={currentTab === "overview" ? "active" : ""}
+            onClick={() => setTab("overview")}
+          >
+            <Activity size={15} aria-hidden /> Overview
+          </button>
+          {canViewApps && (
+            <button
+              type="button"
+              className={currentTab === "applications" ? "active" : ""}
+              onClick={() => setTab("applications")}
+            >
+              <KeyRound size={15} aria-hidden /> Applications &amp; Keys
+            </button>
+          )}
+          {canViewMembers && (
+            <button
+              type="button"
+              className={currentTab === "members" ? "active" : ""}
+              onClick={() => setTab("members")}
+            >
+              <Users size={15} aria-hidden /> Members
+            </button>
+          )}
+          {canViewAudit && (
+            <button
+              type="button"
+              className={currentTab === "audit" ? "active" : ""}
+              onClick={() => setTab("audit")}
+            >
+              <ScrollText size={15} aria-hidden /> Audit
+            </button>
+          )}
+        </nav>
+
         {auth.error && (
           <div className="auth-alert session-alert" role="alert">
             <CircleAlert size={16} aria-hidden />
@@ -405,43 +460,71 @@ export default function App() {
           </div>
         )}
 
-        <div className="intro">
-          <div>
-            <h1>Service health</h1>
-            <div className="summary" role="status">
-              <span className={failed || (latest && count !== 2) ? "bad" : latest ? "good" : "pending"}>
-                {failed || (latest && count !== 2) ? (
-                  <CircleAlert size={16} aria-hidden />
-                ) : (
-                  <i className="dot" />
-                )}
-                {summary}
-              </span>
-              {latest && <span>Checked at {clock.format(latest.time)}</span>}
+        {currentTab === "overview" && (
+          <>
+            <div className="intro">
+              <div>
+                <h1>Service health</h1>
+                <div className="summary" role="status">
+                  <span className={failed || (latest && count !== 2) ? "bad" : latest ? "good" : "pending"}>
+                    {failed || (latest && count !== 2) ? (
+                      <CircleAlert size={16} aria-hidden />
+                    ) : (
+                      <i className="dot" />
+                    )}
+                    {summary}
+                  </span>
+                  {latest && <span>Checked at {clock.format(latest.time)}</span>}
+                </div>
+              </div>
+              <div className="actions">
+                <button
+                  className="auto"
+                  role="switch"
+                  aria-checked={automatic}
+                  aria-label="Auto-refresh every 30 seconds"
+                  onClick={() => setAutomatic(!automatic)}
+                >
+                  <span aria-hidden /> Auto-refresh · 30s
+                </button>
+                <button className="refresh" onClick={refresh} disabled={checking}>
+                  <RefreshCw size={16} aria-hidden />
+                  {checking ? "Checking…" : "Check now"}
+                </button>
+              </div>
             </div>
-          </div>
-          <div className="actions">
-            <button
-              className="auto"
-              role="switch"
-              aria-checked={automatic}
-              aria-label="Auto-refresh every 30 seconds"
-              onClick={() => setAutomatic(!automatic)}
-            >
-              <span aria-hidden /> Auto-refresh · 30s
-            </button>
-            <button className="refresh" onClick={refresh} disabled={checking}>
-              <RefreshCw size={16} aria-hidden />
-              {checking ? "Checking…" : "Check now"}
-            </button>
-          </div>
-        </div>
-        <div className="services" aria-busy={checking}>
-          {serviceKeys.map((key) => (
-            <ServicePanel key={key} service={key} history={history} />
-          ))}
-        </div>
-        <CheckHistory history={history} checking={checking} />
+            <div className="services" aria-busy={checking}>
+              {serviceKeys.map((key) => (
+                <ServicePanel key={key} service={key} history={history} />
+              ))}
+            </div>
+            <CheckHistory history={history} checking={checking} />
+          </>
+        )}
+
+        {currentTab === "applications" && activeOrg && (
+          <ApplicationsView
+            session={session}
+            activeOrg={activeOrg}
+            onSessionInvalid={auth.handleSessionExpired}
+          />
+        )}
+
+        {currentTab === "members" && activeOrg && (
+          <MembersView
+            session={session}
+            activeOrg={activeOrg}
+            onSessionInvalid={auth.handleSessionExpired}
+            onOrganizationsChanged={async () => {
+              await auth.refreshSession();
+            }}
+          />
+        )}
+
+        {currentTab === "audit" && activeOrg && (
+          <AuditView activeOrg={activeOrg} onSessionInvalid={auth.handleSessionExpired} />
+        )}
+
         <footer>
           Checks measure browser round trips to the readiness endpoints. The usage worker has no health
           endpoint.

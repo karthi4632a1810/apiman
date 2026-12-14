@@ -129,6 +129,13 @@ export function useAuth() {
     await loadSession();
   }, [loadSession]);
 
+  const handleSessionExpired = useCallback(() => {
+    setSession(null);
+    setStatus("unauthenticated");
+    setError(null);
+    setNotice("Your session expired. Sign in again to continue.");
+  }, []);
+
   return {
     status,
     session,
@@ -139,5 +146,7 @@ export function useAuth() {
     logout,
     switchOrganization,
     retrySessionCheck,
+    refreshSession: loadSession,
+    handleSessionExpired,
   };
 }
