@@ -83,13 +83,17 @@ pub enum ApiError {
     Forbidden,
     ScopeDenied,
     ProviderDisabled,
+    RouteDenied,
+    ModelDenied,
     Conflict,
     CsrfRejected,
     PayloadTooLarge,
     UnsupportedMediaType,
     UnsupportedCapability,
     TooManyRequests { retry_after_secs: u64 },
+    QuotaExceeded { retry_after_secs: u64 },
     ConcurrencyLimited { retry_after_secs: u64 },
+    SpendLimitExceeded,
     UpstreamUnavailable,
     UpstreamTimeout,
     ServiceUnavailable,
@@ -100,6 +104,7 @@ impl ApiError {
     pub fn response(self, ids: RequestIds) -> Response {
         let retry_after = match self {
             Self::TooManyRequests { retry_after_secs }
+            | Self::QuotaExceeded { retry_after_secs }
             | Self::ConcurrencyLimited { retry_after_secs } => Some(retry_after_secs.max(1)),
             _ => None,
         };
@@ -150,6 +155,16 @@ impl ApiError {
                 "PROVIDER_DISABLED",
                 "The requested provider or connection is disabled or unavailable.",
             ),
+            Self::RouteDenied => (
+                StatusCode::FORBIDDEN,
+                "ROUTE_DENIED",
+                "Access to this provider route is denied by policy.",
+            ),
+            Self::ModelDenied => (
+                StatusCode::FORBIDDEN,
+                "MODEL_DENIED",
+                "Access to this model is denied by policy.",
+            ),
             Self::Conflict => (
                 StatusCode::CONFLICT,
                 "CONFLICT",
@@ -180,10 +195,20 @@ impl ApiError {
                 "RATE_LIMITED",
                 "Too many attempts. Please try again later.",
             ),
+            Self::QuotaExceeded { .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "QUOTA_EXCEEDED",
+                "The request quota has been exceeded.",
+            ),
             Self::ConcurrencyLimited { .. } => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "CONCURRENCY_LIMIT_EXCEEDED",
                 "Too many concurrent requests. Please try again later.",
+            ),
+            Self::SpendLimitExceeded => (
+                StatusCode::PAYMENT_REQUIRED,
+                "SPEND_LIMIT_EXCEEDED",
+                "The configured spend budget limit has been exceeded.",
             ),
             Self::UpstreamUnavailable => (
                 StatusCode::BAD_GATEWAY,
@@ -525,6 +550,33 @@ mod tests {
                     get(|Extension(ids): Extension<RequestIds>| async move {
                         ApiError::UpstreamTimeout.response(ids)
                     }),
+                )
+                .route(
+                    "/gw-route",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::RouteDenied.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-model",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::ModelDenied.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-spend",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::SpendLimitExceeded.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-quota",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::QuotaExceeded {
+                            retry_after_secs: 60,
+                        }
+                        .response(ids)
+                    }),
                 ),
             "test",
         );
@@ -534,7 +586,14 @@ mod tests {
             ("/gw-revoked", StatusCode::UNAUTHORIZED, "KEY_REVOKED"),
             ("/gw-scope", StatusCode::FORBIDDEN, "SCOPE_DENIED"),
             ("/gw-provider", StatusCode::FORBIDDEN, "PROVIDER_DISABLED"),
+            ("/gw-route", StatusCode::FORBIDDEN, "ROUTE_DENIED"),
+            ("/gw-model", StatusCode::FORBIDDEN, "MODEL_DENIED"),
             ("/gw-cap", StatusCode::BAD_REQUEST, "UNSUPPORTED_CAPABILITY"),
+            (
+                "/gw-spend",
+                StatusCode::PAYMENT_REQUIRED,
+                "SPEND_LIMIT_EXCEEDED",
+            ),
             (
                 "/gw-up-err",
                 StatusCode::BAD_GATEWAY,
@@ -552,6 +611,17 @@ mod tests {
                 serde_json::from_slice(&to_bytes(resp.into_body(), 1024).await.unwrap()).unwrap();
             assert_eq!(body["error"]["code"], expected_code, "{path}");
         }
+
+        let quota = gw
+            .clone()
+            .oneshot(Request::get("/gw-quota").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(quota.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(quota.headers()[header::RETRY_AFTER], "60");
+        let quota_body: Value =
+            serde_json::from_slice(&to_bytes(quota.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(quota_body["error"]["code"], "QUOTA_EXCEEDED");
 
         let conc = gw
             .oneshot(Request::get("/gw-conc").body(Body::empty()).unwrap())

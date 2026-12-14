@@ -230,4 +230,34 @@ BEGIN
 END
 $$;
 SQL
+
+echo "Checking upgrade from 0006 to 0007 with existing apps and policies"
+run_sql -c 'CREATE DATABASE upgrade_0007'
+u7_sql() {
+    run_sql -d upgrade_0007 --single-transaction -f - "$@"
+}
+u7_sql < ../migrations/0001_initial_control_plane.sql
+u7_sql < ../migrations/0002_route_connection_organization.sql
+u7_sql < ../migrations/0003_management_identity.sql
+u7_sql < ../migrations/0004_control_plane_phase2b.sql
+u7_sql < ../migrations/0005_provider_vault_phase3.sql
+u7_sql < ../migrations/0006_sarvam_unified_chat_phase5.sql
+u7_sql <<'SQL'
+INSERT INTO organizations (name, slug) VALUES ('Upgrade Phase6 Org', 'upgrade-phase6-org');
+SQL
+u7_sql < ../migrations/0007_policies_and_budgets_phase6.sql
+u7_sql <<'SQL'
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM organizations WHERE slug = 'upgrade-phase6-org') <> 1
+       OR to_regclass('public.access_policies') IS NULL
+       OR to_regclass('public.usage_policies') IS NULL
+       OR to_regclass('public.budget_periods') IS NULL
+       OR to_regclass('public.budget_reservations') IS NULL
+    THEN
+        RAISE EXCEPTION 'Upgrade 0007 did not preserve organizations or create policy/budget tables';
+    END IF;
+END
+$$;
+SQL
 echo "Migration checks passed"
