@@ -11,7 +11,10 @@ cargo build --locked --workspace --release
 (cd frontend/dashboard && npm ci && npm run build)
 test -f .env || cp .env.example .env
 docker compose config --quiet
+database/tests/run.sh
 ```
+
+The migration checks need Bash, OpenSSL and a running Docker daemon. They run against PostgreSQL 17 in a temporary container with no external network or persistent storage. The script ignores `DATABASE_URL` and never connects to Compose. See the [schema and migration procedure](../database/schema.md) to apply the migrations separately.
 
 Keep both lockfiles under version control. Review lockfile changes when updating dependencies. The dashboard development container mounts source read-only and installs Linux packages under its own home directory.
 

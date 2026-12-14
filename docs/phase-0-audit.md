@@ -11,21 +11,21 @@
 | `crates/shared` | dotenv, host, port, environment and text tracing | Both ports default to 8080 if unset. dotenv errors are ignored. No typed secrets, error envelope, request IDs or telemetry redaction tests. |
 | `frontend/dashboard` | Responsive React, TypeScript and Vite shell | Hardcoded counts and service labels, inactive navigation, no API client, authentication or tests. |
 | `database/migrations/0001_initial_control_plane.sql` | Ten tables, four provider seeds, key hash and ciphertext columns. Composite key constrains a key to its application's environment. | No migration runner or SQLx client. A route can reference another organization's connection. |
-| `docker-compose.yml`, `deploy/docker` | Eight services, multistage Rust build, persistent PostgreSQL, RabbitMQ and ClickHouse volumes | No migration step. Only PostgreSQL and RabbitMQ have health checks. Development dashboard, floating images including Dragonfly `latest`, root Rust runtime, no restart policy or restore drill. |
+| `docker-compose.yml`, `deploy/docker` | Eight services, multistage Rust build, persistent PostgreSQL, RabbitMQ and ClickHouse volumes | No migration step. Compose defines health checks for PostgreSQL and RabbitMQ. The tested Dragonfly image also provides its own probe. Development dashboard, floating images including Dragonfly `latest`, root Rust runtime, no restart policy or restore drill. |
 | `.github/workflows/ci.yml` | Rust format, check and test. Dashboard install and build. | No committed lockfiles, no actual Rust tests, no Clippy invocation, database tests, dependency audit or end-to-end checks. |
 
 ## Evidence and first task
 
-| Check | Baseline observation | Phase 0 build repair |
+| Check | Baseline observation | Phase 0 result |
 |---|---|---|
 | Rust 1.85.1 | Formatting fails in all four crates. Check and test stop with E0433 in `apiman-shared`. After the dependency fix, zero tests run. | Formatting, locked check, Clippy with warnings denied, two Axum health tests and workspace release build pass. |
 | Node 22 | TypeScript TS2882 on the `./styles.css` import. Every package selected `latest`. | Vite client types, exact direct versions and npm lockfile. Clean install and build pass, including on Alpine. |
 | Docker | Compose configuration parses. Rust Dockerfile exposed unrelated ports and omitted lockfiles. | All three Rust images build and run as UID 10001. Both live probes returned 204 and both readiness probes returned 200. Worker handled SIGINT. Dashboard served HTML on 1008. |
-| PostgreSQL 17 | Applying 0001 in a disposable database succeeded. A route owned by tenant B referencing tenant A's connection also succeeded. | First database task below. |
+| PostgreSQL 17 | Applying 0001 in a disposable database succeeded. A route owned by tenant B referencing tenant A's connection also succeeded. | Migration 0002 and the regression suite pass for clean databases and upgrades. See [schema notes](database/schema.md). |
 
-Checks ran locally in isolated environments. The Docker smoke checks used individual containers. Full Compose recovery, hosted CI and product workflows remain unverified. See [local checks](development/local-setup.md).
+Checks ran locally. All eight Compose services started together using temporary storage, no published infrastructure ports and ephemeral loopback bindings for the apps. Both HTTP probes, dashboard loading, PostgreSQL readiness, RabbitMQ ping, Dragonfly PING and ClickHouse SELECT 1 succeeded. A test-only 768 MiB limit was too small for four Dragonfly threads. The repeat run used 1536 MiB for Dragonfly and ClickHouse each. Persistent-volume recovery, hosted CI and product workflows remain unverified. See [local checks](development/local-setup.md) and the [test strategy](testing/test-strategy.md).
 
-**First implementation task after baseline repair.** Enforce organization equality between routes and provider connections in a new migration. Keep 0001 unchanged. Test same-tenant success, invalid inserts, updates to either side and transactional upgrade failure on mismatched data. This closes a demonstrated schema gap before any route creation API ships.
+**First task completed after baseline repair.** [Migration 0002](../database/migrations/0002_route_connection_organization.sql) now enforces matching organization IDs. The [database tests](../database/tests/run.sh) cover same-tenant success, invalid inserts, updates to either side, transactional failure on legacy mismatches and retry. The original migration remains unchanged. The next task is to integrate SQLx migrations and database-aware management readiness.
 
 ## Remaining risks
 

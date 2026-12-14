@@ -1,0 +1,24 @@
+# Test strategy
+
+## Current checks
+
+Run the [local verification commands](../development/local-setup.md). CI runs the Rust and frontend checks and the disposable PostgreSQL tests. The release builds and container smoke tests were run locally. See the [audit](../phase-0-audit.md) for the tested environment.
+
+- Rust exercises both Axum routers in memory. Check live and ready status codes and the full JSON readiness contract. No backend dependencies are connected.
+- The dashboard type-checks and bundles. Browser interaction tests remain pending.
+- `database/tests/run.sh` starts PostgreSQL 17 on temporary storage with networking disabled and applies every migration in order, one transaction per file. It checks a valid route, rejects a foreign connection on insert and update, and rejects moving a referenced connection. A separate database starts at 0001 with a mismatched route. The test requires SQLSTATE 23503 from the new foreign key, checks rollback, corrects the fixture and retries successfully.
+
+## Product acceptance plan
+
+All scenarios below are pending. Use two isolated organizations, two environments, a local mock provider, generated test credentials and a clean test stack. Capture request IDs and safe metadata only. Implement these as automated integration and browser tests as each feature lands. The numbers refer to the product acceptance criteria.
+
+| Criteria | Verification steps and expected result |
+|---|---|
+| 1–3 | As an administrator create an organization, application and production environment. Reload them, verify the parent IDs and check that the second organization's administrator cannot read or edit them. |
+| 4–5 | Create two connections to the same provider. Verify the saved records contain authenticated ciphertext and key metadata. Change the test ciphertext and require decryption failure. Confirm API responses and logs omit both secrets. |
+| 6–8 | Issue an environment-scoped key. Check one-time display and hash-only storage. Assign only one connection. Authenticate and verify the assigned connection is selected. A key from the second tenant must never resolve it. |
+| 9–11 | Call the transparent route with a query and body. Have the mock verify the injected credential without echoing it. Compare status, approved headers, body and streamed chunks. Repeat with each unified chat adapter and compare normalized responses and usage. |
+| 12–14 | Deny a route and a model, then exhaust a rate limit and a quota or budget. Check error codes and that denied calls never reach the mock. Repeat concurrently across gateway instances and with the cache unavailable. |
+| 15–17 | Trace one request through RabbitMQ, worker and ClickHouse. Redeliver the event and verify a single contribution to totals. Filter the dashboard to that tenant and time range and compare counts, tokens and costs to stored data. |
+| 18–19 | Inspect the audit trail for organization, credential, policy and key changes. Check actor, tenant and request IDs, verify redaction, revoke the key and require immediate rejection on every gateway instance. |
+| 20 | Interrupt each dependency in the isolated stack in turn. Check liveness, dependency readiness, bounded delays and safe refusal where authorization or budgets cannot be checked. Restore connectivity and verify recovery, replay and reconciliation without duplicate billing. |

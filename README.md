@@ -84,10 +84,11 @@ The current foundation includes the following components.
 - Rust workspace with separate gateway, management API and usage-worker packages.
 - Axum health endpoints and tracing. Readiness checks the process only.
 - Locked Rust and dashboard dependency graphs with CI checks.
+- [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route and connection ownership. Run `database/tests/run.sh` to verify them. Compose does not apply migrations automatically.
 - React + TypeScript dashboard shell.
 - Docker Compose infrastructure for PostgreSQL, DragonflyDB, RabbitMQ and ClickHouse.
 
-Not implemented yet: provider proxying, API-key authentication, credential encryption, database migration execution, policy enforcement, rate limiting, usage ingestion, and production observability. These remain follow-on implementation milestones.
+Provider proxying, API-key authentication, credential encryption, automated migrations, policy enforcement, rate limiting, usage ingestion and production observability remain planned.
 
 ## API architecture
 

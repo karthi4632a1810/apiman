@@ -485,6 +485,7 @@ apiman/
     dashboard/                  # React + TypeScript + Vite
   database/
     migrations/
+    tests/                      # Isolated PostgreSQL integration tests
   deploy/
     docker/
   docs/

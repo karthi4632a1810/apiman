@@ -21,6 +21,14 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
 
+  database:
+    name: PostgreSQL migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: database/tests/run.sh
+
   dashboard:
     name: React dashboard
     runs-on: ubuntu-latest
