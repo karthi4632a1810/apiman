@@ -7,11 +7,19 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
+time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-apiman-shared = { path = "../../crates/shared", features = ["http"] }
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+apiman-shared = { path = "../../crates/shared", features = ["http", "crypto", "ssrf"] }
 
 [dev-dependencies]
 tower.workspace = true

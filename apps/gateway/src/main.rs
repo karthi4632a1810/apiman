@@ -1,5 +1,18 @@
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+mod config;
+mod database;
+mod proxy;
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    routing::{any, get},
+};
+use config::GatewayConfig;
+use database::{Database, DatabaseConfig};
+use proxy::{ConcurrencyLimiter, GatewayState, transparent_proxy_path, transparent_proxy_root};
 use serde::Serialize;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 struct HealthResponse {
@@ -12,39 +25,91 @@ async fn live() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-async fn ready(State(environment): State<String>) -> Json<HealthResponse> {
-    Json(HealthResponse {
-        service: "gateway",
-        status: "ready",
-        environment,
-    })
+async fn ready(State(state): State<GatewayState>) -> (StatusCode, Json<HealthResponse>) {
+    let ok = state.db.ready().await;
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(HealthResponse {
+            service: "gateway",
+            status: if ok { "ready" } else { "not_ready" },
+            environment: state.environment,
+        }),
+    )
 }
 
-fn router(environment: String) -> Router {
+fn router(state: GatewayState) -> Router {
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
-        .with_state(environment);
+        .route("/api/{provider}", any(transparent_proxy_root))
+        .route("/api/{provider}/{*path}", any(transparent_proxy_path))
+        .with_state(state);
     apiman_shared::http::with_contract(app, "gateway")
 }
 
 fn main() -> std::process::ExitCode {
     apiman_shared::run("gateway", || {
-        serve(apiman_shared::RuntimeConfig::from_env(
-            "GATEWAY_HOST",
-            "GATEWAY_PORT",
-            2008,
-        )?)
+        let runtime = apiman_shared::RuntimeConfig::from_env("GATEWAY_HOST", "GATEWAY_PORT", 2008)?;
+        let db_config = DatabaseConfig::from_env(&runtime.environment)?;
+        let config = GatewayConfig::from_env(&runtime.environment)?;
+        serve(runtime, db_config, config)
     })
 }
 
 #[tokio::main]
-async fn serve(config: apiman_shared::RuntimeConfig) -> anyhow::Result<()> {
-    let address = config.address;
+async fn serve(
+    runtime: apiman_shared::RuntimeConfig,
+    db_config: DatabaseConfig,
+    config: GatewayConfig,
+) -> anyhow::Result<()> {
+    let db = Database::start(db_config).await?;
+    let limiter = Arc::new(ConcurrencyLimiter::new(
+        config.max_concurrent_requests,
+        config.max_concurrent_per_org,
+    ));
+    let state = GatewayState {
+        environment: runtime.environment,
+        db: db.clone(),
+        config: Arc::new(config),
+        limiter,
+    };
+
+    let address = runtime.address;
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(service = "gateway", %address, "listening");
-    axum::serve(listener, router(config.environment)).await?;
+    let server = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal());
+    let serve_result = server.await;
+    let close_result = db.close().await;
+    serve_result?;
+    close_result?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 #[cfg(test)]
@@ -58,18 +123,31 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn health_routes_report_the_configured_environment() {
-        let app = router("test".into());
+    async fn health_routes_report_readiness_against_database_state() {
+        let config = GatewayConfig::parse_full(
+            false, None, "v1", None, "5000", "30000", "30000", "300000", "10485760", "256", "64",
+        )
+        .unwrap();
+        let state = GatewayState {
+            environment: "test".into(),
+            db: Database::closed().await,
+            config: Arc::new(config.clone()),
+            limiter: Arc::new(ConcurrencyLimiter::new(
+                config.max_concurrent_requests,
+                config.max_concurrent_per_org,
+            )),
+        };
+        let app = router(state);
         let get = |uri| Request::get(uri).body(Body::empty()).unwrap();
         let live = app.clone().oneshot(get("/health/live")).await.unwrap();
         assert_eq!(live.status(), StatusCode::NO_CONTENT);
 
         let ready = app.oneshot(get("/health/ready")).await.unwrap();
-        assert_eq!(ready.status(), StatusCode::OK);
+        assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = to_bytes(ready.into_body(), 1024).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({"service": "gateway", "status": "ready", "environment": "test"})
+            json!({"service": "gateway", "status": "not_ready", "environment": "test"})
         );
     }
 }
