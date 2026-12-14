@@ -33,11 +33,17 @@ services:
       args:
         PACKAGE: apiman-gateway
         BINARY: apiman-gateway
-    env_file: .env
     environment:
+      APIMAN_ENV: ${APIMAN_ENV-development}
+      RUST_LOG: ${RUST_LOG-info}
       GATEWAY_HOST: 0.0.0.0
       GATEWAY_PORT: 2008
     ports: ["2008:2008"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:2008/health/ready"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
     depends_on:
       postgres:
         condition: service_healthy
@@ -51,11 +57,21 @@ services:
       args:
         PACKAGE: apiman-management-api
         BINARY: apiman-management-api
-    env_file: .env
     environment:
+      APIMAN_ENV: ${APIMAN_ENV-development}
+      RUST_LOG: ${RUST_LOG-info}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      MANAGEMENT_DB_MAX_CONNECTIONS: ${MANAGEMENT_DB_MAX_CONNECTIONS-10}
       MANAGEMENT_HOST: 0.0.0.0
       MANAGEMENT_PORT: 3008
     ports: ["3008:3008"]
+    restart: "on-failure:5"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:3008/health/ready"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 70s
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,7 +83,9 @@ services:
       args:
         PACKAGE: apiman-usage-worker
         BINARY: apiman-usage-worker
-    env_file: .env
+    environment:
+      APIMAN_ENV: ${APIMAN_ENV-development}
+      RUST_LOG: ${RUST_LOG-info}
     depends_on:
       rabbitmq:
         condition: service_healthy

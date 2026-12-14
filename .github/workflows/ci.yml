@@ -20,6 +20,8 @@ jobs:
       - run: cargo check --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo build --locked -p apiman-management-api
+      - run: python3 database/tests/management.py target/debug/apiman-management-api
 
   database:
     name: PostgreSQL migrations

@@ -1,0 +1,60 @@
+openapi: 3.0.3
+info:
+  title: APIMAN management API
+  version: 0.1.0
+  description: Public health endpoints. Administrative operations have not shipped.
+servers:
+  - url: http://localhost:3008
+    description: Local development
+paths:
+  /health/live:
+    get:
+      operationId: getManagementLiveness
+      security: []
+      summary: Check the running HTTP process without contacting PostgreSQL
+      responses:
+        '204':
+          description: The process can serve HTTP.
+  /health/ready:
+    get:
+      operationId: getManagementReadiness
+      security: []
+      summary: Check PostgreSQL connectivity and the latest migration record
+      responses:
+        '200':
+          description: The database returned the expected migration record.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example: {service: management-api, status: ready}
+        '503':
+          description: The probe timed out, failed, was saturated or found incompatible migration state.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example: {service: management-api, status: not_ready}
+components:
+  headers:
+    NoStore:
+      schema:
+        type: string
+        enum: [no-store]
+  schemas:
+    Health:
+      type: object
+      required: [service, status]
+      properties:
+        service:
+          type: string
+          enum: [management-api]
+        status:
+          type: string
+          enum: [ready, not_ready]

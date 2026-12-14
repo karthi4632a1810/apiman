@@ -2,13 +2,13 @@
 
 **Unified API Management, Gateway & Intelligence Platform**
 
-APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The services expose health checks. The dashboard shows static examples. No requests are proxied or metered yet.
+APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The gateway and management API expose health checks. Management startup applies PostgreSQL migrations. The dashboard shows static examples. No requests are proxied or metered yet.
 
 See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verification steps](docs/development/local-setup.md).
 
 ## Technology stack
 
-- **Backend:** Rust, Axum, Tokio, Tower. Reqwest and SQLx integration is planned.
+- **Backend:** Rust, Axum, Tokio, Tower and SQLx for PostgreSQL. Reqwest integration is planned.
 - **Frontend:** React, TypeScript, Vite
 - **Data:** PostgreSQL (transactional), DragonflyDB (in-memory), ClickHouse (analytics)
 - **Messaging:** RabbitMQ
@@ -47,10 +47,10 @@ Use Docker Engine and the Docker Compose plugin on an isolated development host.
    ```bash
    test -f .env || cp .env.example .env
    ```
-3. Review `.env` before starting. The PostgreSQL and RabbitMQ containers set development passwords directly in `docker-compose.yml`. Editing client URLs alone does not rotate server passwords. Keep real provider secrets out of this stack.
+3. Review `.env` and the shell environment before starting. **Management startup writes to `DATABASE_URL`.** A shell variable overrides the Compose `.env` value. Use a dedicated development database. For schemas created by hand, follow the [adoption procedure](docs/database/schema.md#existing-manual-installations) first. The PostgreSQL and RabbitMQ containers set development passwords directly in `docker-compose.yml`. Editing client URLs alone does not rotate server passwords. Keep real provider secrets out of this stack.
 4. Start all services:
    ```bash
-   docker compose up --build -d
+   docker compose up --build -d --wait
    ```
 5. Check service status and logs:
    ```bash
@@ -69,7 +69,7 @@ Stop the stack with `docker compose down`. Persistent database data remains in D
 
 ## Run Rust services directly
 
-For development outside Docker:
+Start a development PostgreSQL instance with `docker compose up -d --wait postgres`. Configure `DATABASE_URL` in the management process environment for the database you want to migrate. Use `127.0.0.1:5432` for the local Compose instance. The `postgres` hostname in the example file works inside Compose. See [local setup](docs/development/local-setup.md#configuration). Run each binary in its own terminal.
 
 ```bash
 GATEWAY_PORT=2008 cargo run --locked -p apiman-gateway
@@ -82,15 +82,17 @@ cargo run --locked -p apiman-usage-worker
 The current foundation includes the following components.
 
 - Rust workspace with separate gateway, management API and usage-worker packages.
-- Axum health endpoints and tracing. Readiness checks the process only.
+- Axum health endpoints and tracing. Management readiness checks PostgreSQL and the latest migration. Gateway readiness remains process-only.
 - Locked Rust and dashboard dependency graphs with CI checks.
-- [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route and connection ownership. Run `database/tests/run.sh` to verify them. Compose does not apply migrations automatically.
+- [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route and connection ownership. Run `database/tests/run.sh` to verify them. The management API embeds and applies them automatically.
 - React + TypeScript dashboard shell.
 - Docker Compose infrastructure for PostgreSQL, DragonflyDB, RabbitMQ and ClickHouse.
 
-Provider proxying, API-key authentication, credential encryption, automated migrations, policy enforcement, rate limiting, usage ingestion and production observability remain planned.
+Provider proxying, API-key authentication, credential encryption, policy enforcement, rate limiting, usage ingestion and production observability remain planned.
 
 ## API architecture
+
+See the [management OpenAPI contract](docs/api/openapi.yaml) for the public health endpoints. After startup, management liveness remains independent of PostgreSQL. Readiness returns 503 when the database probe cannot verify the latest migration.
 
 The [architecture specification](docs/architecture-and-phase-1.md) describes the planned transparent proxy and unified AI API.
 

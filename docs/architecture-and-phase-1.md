@@ -6,6 +6,8 @@
 
 See the [Phase 0 audit](phase-0-audit.md) for verified behavior and the current delivery order. Section 7 describes the original, broader Phase 1 scope. Its milestones span several phases in the current roadmap. The TypeScript adapter examples illustrate the contract. The backend implementation language is Rust.
 
+The management service now owns SQLx startup migrations and checks PostgreSQL on readiness. See [ADR 0002](architecture/decision-records/0002-management-migrations.md) and the [current HTTP contract](api/openapi.yaml). Section 3.3 lists proposed administrative routes.
+
 ## 1. Product requirements
 
 APIMAN is a centralized API access and governance layer. Client applications must not store WATI, OpenRouter, Sarvam, Gemini, or other upstream provider credentials. They receive APIMAN application keys with explicit scopes and limits.

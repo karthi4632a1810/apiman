@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The management API now validates `DATABASE_URL`, opens a bounded SQLx pool and applies embedded migrations before serving HTTP. Review [manual schema adoption](docs/database/schema.md#existing-manual-installations) before starting against a pre-existing database.
+- Management readiness returns 503 on failed database checks. Liveness remains independent. Compose checks both HTTP services and passes only the settings each service currently uses.
+- Listener defaults match ports 2008 and 3008. Invalid listeners and malformed environment files now stop startup.
 - Migration 0002 enforces matching route and provider connection ownership. Existing mismatches block the upgrade. See the [preflight query](docs/database/schema.md#local-migration-procedure) before applying it.
 - Restored Rust and dashboard builds, added dependency locks, and enabled Clippy and locked installs in CI.
 - Added gateway and management health route tests. The gateway reads its environment once at startup.

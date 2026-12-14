@@ -3,5 +3,6 @@
 !Cargo.lock
 !apps/
 !crates/
+!database/migrations/
 **/target/
 **/.env*

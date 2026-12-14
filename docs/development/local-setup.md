@@ -1,6 +1,6 @@
 # Local development
 
-Use Rust 1.85.1 with rustfmt and Clippy, Node 22 and npm 10 to reproduce the Phase 0 checks. Run from the repository root.
+Use Rust 1.85.1 with rustfmt and Clippy, Node 22 and npm 10 to reproduce the local checks. Run from the repository root.
 
 ```sh
 cargo fmt --all -- --check
@@ -12,15 +12,39 @@ cargo build --locked --workspace --release
 test -f .env || cp .env.example .env
 docker compose config --quiet
 database/tests/run.sh
+python3 database/tests/management.py target/release/apiman-management-api
 ```
 
-The migration checks need Bash, OpenSSL and a running Docker daemon. They run against PostgreSQL 17 in a temporary container with no external network or persistent storage. The script ignores `DATABASE_URL` and never connects to Compose. See the [schema and migration procedure](../database/schema.md) to apply the migrations separately.
+Database tests need Bash, Python 3, OpenSSL and a Docker daemon with pause support. Each suite creates a temporary PostgreSQL 17 instance and ignores the developer's `DATABASE_URL`. The SQL suite disables networking. The binary tests publish a random loopback port and connect the API directly. If you set `CARGO_TARGET_DIR`, adjust the binary path accordingly.
 
 Keep both lockfiles under version control. Review lockfile changes when updating dependencies. The dashboard development container mounts source read-only and installs Linux packages under its own home directory.
 
+## Configuration
+
+The binaries load an optional `.env` before starting Tokio. Existing process variables take precedence. Malformed files stop startup. Compose passes only the environment values consumed by each service. In particular, it gives the database URL only to the management API. Check for exported overrides before using Compose. Keep secrets out of logs, command lines and version control.
+
+| Setting | Behavior |
+|---|---|
+| `GATEWAY_HOST`, `MANAGEMENT_HOST` | IP addresses, default `0.0.0.0`. Use `127.0.0.1` for loopback-only host processes. |
+| `GATEWAY_PORT`, `MANAGEMENT_PORT` | Valid range 1–65535. Defaults 2008 and 3008 respectively. Compose fixes the original service ports. |
+| `APIMAN_ENV` | Defaults to `development`. Use 1–64 ASCII letters, digits, dots, dashes or underscores. |
+| `DATABASE_URL` | Required for management startup. Use `postgres://USER:PASSWORD@HOST:5432/DATABASE` or `postgresql://`. Percent-encode credentials. Supported query keys are `sslmode`, `sslrootcert`, `sslcert` and `sslkey`. Production and prod require `sslmode=verify-full` and a trusted certificate. The local Compose database is for development. |
+| `MANAGEMENT_DB_MAX_CONNECTIONS` | Pool size per management process, 1–100, default 10. Reserve database capacity for other services and administration. |
+
+For a host process, use the same development URL with the host changed from `postgres` to `127.0.0.1`. This Bash example reads the URL without echoing it or putting it in shell history. Use a dedicated database. The API will apply [pending migrations](../database/schema.md) before binding its socket.
+
+```bash
+docker compose up -d --wait postgres
+(
+  read -r -s -p "Enter the local PostgreSQL URL " DATABASE_URL || exit 1
+  export DATABASE_URL
+  cargo run --locked -p apiman-management-api
+)
+```
+
 ## Smoke check
 
-Run the [Rust commands](../../README.md#run-rust-services-directly) in separate terminals. Set the ports explicitly when working without `.env` because the shared fallback for both listeners is 8080. Run `npm run dev` from `frontend/dashboard` after installing dependencies. Alternatively, use the [local Compose stack](../../README.md#run-locally-with-docker).
+Run the [Rust commands](../../README.md#run-rust-services-directly) in separate terminals. Run `npm run dev` from `frontend/dashboard` after installing dependencies. Alternatively, use the [local Compose stack](../../README.md#run-locally-with-docker).
 
 ```sh
 curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:2008/health/live
@@ -30,4 +54,4 @@ curl -fsS http://localhost:3008/health/ready
 curl -fsS http://localhost:1008/
 ```
 
-Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. These endpoints do not check PostgreSQL, queues or provider access. The worker currently waits for Ctrl+C. The dashboard should return the APIMAN Console HTML.
+Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. Management readiness checks the latest PostgreSQL migration record with a two-second deadline. Failure or probe saturation returns 503 with status `not_ready`. Liveness remains available during a runtime database outage. The gateway does not check PostgreSQL yet. Neither endpoint checks provider or queue access. The worker currently waits for Ctrl+C. The dashboard should return the APIMAN Console HTML.

@@ -1,31 +1,60 @@
-use anyhow::{Context, Result};
+use anyhow::{Result, anyhow, bail, ensure};
+use std::{
+    env,
+    net::{IpAddr, SocketAddr},
+};
+
+/// Load the optional development file before starting any runtime threads.
+pub fn load_environment() -> Result<()> {
+    match dotenvy::dotenv() {
+        Ok(_) => Ok(()),
+        Err(error) if error.not_found() => Ok(()),
+        // dotenv parse errors may contain an entire line, including a secret.
+        Err(_) => bail!("could not read .env, check its syntax and permissions"),
+    }
+}
+
+pub fn env_or_default(key: &str, fallback: &str) -> Result<String> {
+    match env::var(key) {
+        Ok(value) => Ok(value),
+        Err(env::VarError::NotPresent) => Ok(fallback.to_owned()),
+        Err(env::VarError::NotUnicode(_)) => bail!("{key} must be valid UTF-8"),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct RuntimeConfig {
-    pub host: String,
-    pub port: u16,
+    pub address: SocketAddr,
     pub environment: String,
 }
 
 impl RuntimeConfig {
-    pub fn from_env(host_key: &str, port_key: &str) -> Result<Self> {
-        let _ = dotenvy::dotenv();
-        let host = std::env::var(host_key).unwrap_or_else(|_| "0.0.0.0".to_owned());
-        let port = std::env::var(port_key)
-            .unwrap_or_else(|_| "8080".to_owned())
+    pub fn from_env(host_key: &str, port_key: &str, default_port: u16) -> Result<Self> {
+        let host = env_or_default(host_key, "0.0.0.0")?;
+        let port = env_or_default(port_key, &default_port.to_string())?;
+        let environment = env_or_default("APIMAN_ENV", "development")?;
+        let ip = match host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            Some(v6) => v6.parse().map(IpAddr::V6),
+            None => host.parse::<IpAddr>(),
+        }
+        .map_err(|_| anyhow!("{host_key} must be an IP address"))?;
+        let port = port
             .parse::<u16>()
-            .with_context(|| format!("{port_key} must be a valid TCP port"))?;
-        let environment = std::env::var("APIMAN_ENV").unwrap_or_else(|_| "development".to_owned());
-
+            .ok()
+            .filter(|&p| p != 0)
+            .ok_or_else(|| anyhow!("{port_key} must be between 1 and 65535"))?;
+        ensure!(
+            !environment.is_empty()
+                && environment.len() <= 64
+                && environment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "APIMAN_ENV must be a short environment name"
+        );
         Ok(Self {
-            host,
-            port,
+            address: SocketAddr::new(ip, port),
             environment,
         })
-    }
-
-    pub fn socket_addr(&self) -> String {
-        format!("{}:{}", self.host, self.port)
     }
 }
 

@@ -4,7 +4,9 @@
 
 Run the [local verification commands](../development/local-setup.md). CI runs the Rust and frontend checks and the disposable PostgreSQL tests. The release builds and container smoke tests were run locally. See the [audit](../phase-0-audit.md) for the tested environment.
 
-- Rust exercises both Axum routers in memory. Check live and ready status codes and the full JSON readiness contract. No backend dependencies are connected.
+- Rust checks the gateway router, management liveness, closed-pool refusal, healthy response shape, URL redaction, TLS configuration and pool-size bounds.
+- `database/tests/management.py` starts the compiled management API and a temporary PostgreSQL 17 container. It exercises concurrent startup, idempotent restart, existing-data preservation, incorrect credentials, credential redaction in captured logs, migration checksum drift, and [manual schema adoption](../database/schema.md#existing-manual-installations). It pauses the database and separately terminates pooled sessions while refusing new connections, then checks HTTP 503, independent liveness and recovery in the same process.
+- The TLS test generates a temporary server certificate. The production configuration must reject the untrusted certificate, connect after the test supplies its trust root and report an encrypted connection in PostgreSQL's `pg_stat_ssl`.
 - The dashboard type-checks and bundles. Browser interaction tests remain pending.
 - `database/tests/run.sh` starts PostgreSQL 17 on temporary storage with networking disabled and applies every migration in order, one transaction per file. It checks a valid route, rejects a foreign connection on insert and update, and rejects moving a referenced connection. A separate database starts at 0001 with a mismatched route. The test requires SQLSTATE 23503 from the new foreign key, checks rollback, corrects the fixture and retries successfully.
 

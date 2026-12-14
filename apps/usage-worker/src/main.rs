@@ -1,7 +1,11 @@
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    apiman_shared::load_environment()?;
     apiman_shared::init_tracing();
-    let _ = dotenvy::dotenv();
+    run()
+}
+
+#[tokio::main]
+async fn run() -> anyhow::Result<()> {
     tracing::info!(
         "APIMAN usage worker started; queue consumer will be added in the metering milestone"
     );

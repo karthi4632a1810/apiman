@@ -1,6 +1,5 @@
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde::Serialize;
-use std::net::SocketAddr;
 use tower_http::trace::TraceLayer;
 
 #[derive(Serialize)]
@@ -30,11 +29,19 @@ fn router(environment: String) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    apiman_shared::load_environment()?;
     apiman_shared::init_tracing();
-    let config = apiman_shared::RuntimeConfig::from_env("GATEWAY_HOST", "GATEWAY_PORT")?;
-    let address: SocketAddr = config.socket_addr().parse()?;
+    serve(apiman_shared::RuntimeConfig::from_env(
+        "GATEWAY_HOST",
+        "GATEWAY_PORT",
+        2008,
+    )?)
+}
+
+#[tokio::main]
+async fn serve(config: apiman_shared::RuntimeConfig) -> anyhow::Result<()> {
+    let address = config.address;
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(%address, "APIMAN gateway listening");
     axum::serve(listener, router(config.environment)).await?;
