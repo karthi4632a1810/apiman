@@ -16,7 +16,7 @@ python3 database/tests/management.py target/release/apiman-management-api
 python3 database/tests/gateway.py target/release/apiman-management-api target/release/apiman-gateway
 ```
 
-Database tests need Bash, Python 3, OpenSSL and a Docker daemon with pause support. Each suite creates a temporary PostgreSQL 17 instance and ignores the developer's `DATABASE_URL`. The SQL suite disables networking. The binary tests publish a random loopback port and connect the API directly. If you set `CARGO_TARGET_DIR`, adjust the binary path accordingly.
+Database tests need Bash, Python 3, OpenSSL and a Docker daemon with pause support. Each suite creates a temporary PostgreSQL 17 instance (and a temporary DragonflyDB instance in `gateway.py`) and ignores the developer's `DATABASE_URL` and `DRAGONFLY_URL`. The SQL suite disables networking. The binary tests publish random loopback ports and connect the API directly. If you set `CARGO_TARGET_DIR`, adjust the binary path accordingly.
 
 Keep both lockfiles under version control. Review lockfile changes when updating dependencies. The dashboard development container mounts source read-only and installs Linux packages under its own home directory.
 
@@ -32,6 +32,8 @@ The binaries load an optional `.env` before starting Tokio. Existing process var
 | `DATABASE_URL` | Required for both management and gateway startup. Use `postgres://USER:PASSWORD@HOST:5432/DATABASE` or `postgresql://`. Percent-encode credentials. Supported query keys are `sslmode`, `sslrootcert`, `sslcert` and `sslkey`. Production and prod require `sslmode=verify-full` and a trusted certificate. The local Compose database is for development. |
 | `MANAGEMENT_DB_MAX_CONNECTIONS` | Pool size per management process, 1–100, default 10. Reserve database capacity for other services and administration. |
 | `GATEWAY_DB_MAX_CONNECTIONS` | Pool size per gateway process, 1–200, default 20. |
+| `DRAGONFLY_URL` | Optional (configured in Compose and `.env.example`), `redis://[:password@]host[:port]` (or `rediss://`). Used by the gateway `/health/ready` probe and atomic Lua rate-limit/quota enforcement; unset values fail closed with `503` whenever an active cache-backed policy applies. |
+| `DRAGONFLY_TIMEOUT_MS` | Per-operation DragonflyDB connect/command timeout in ms (50–10000, default 500). |
 | `MANAGEMENT_ALLOWED_ORIGINS` | Comma-separated exact `http(s)://host[:port]` browser origins allowed for `/api/v1` (no wildcards or paths). Defaults to `http://localhost:1008,http://127.0.0.1:1008` in non-production. Production requires explicit `https://` origins. |
 | `MANAGEMENT_COOKIE_SECURE` | `true` or `false`. Defaults to `true` in production (`production`/`prod`) and `false` in non-production so local `http://localhost:1008` sessions work over HTTP. Production refuses `false`. |
 | `MANAGEMENT_COOKIE_SAMESITE` | `lax` (default) or `strict`. |

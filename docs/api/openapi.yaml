@@ -1,14 +1,16 @@
 openapi: 3.0.3
 info:
   title: APIMAN management and gateway API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     Public health endpoints, Phase 2A management authentication/RBAC endpoints,
     Phase 2B control-plane CRUD (organizations, members, applications, environments,
     scoped API keys, audit logs), Phase 3 provider catalog, envelope-encrypted
     provider connections, rotation, testing and application assignments, Phase 4
-    authenticated gateway transparent proxying under /api/{provider}/{path}, and
-    Phase 5 unified chat completions at POST /api/ai/v1/chat/completions.
+    authenticated gateway transparent proxying under /api/{provider}/{path},
+    Phase 5 unified chat completions at POST /api/ai/v1/chat/completions, and
+    Phase 6 route/model access policies, DragonflyDB rate/quota usage policies,
+    and transactional monthly spend budgets.
     Each response carries fresh request and normalized correlation IDs.
     Unmatched paths and unsupported methods use the RoutingError response.
     Readiness failures retain their dedicated health body.
@@ -106,6 +108,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '413':
@@ -148,6 +152,8 @@ paths:
                 $ref: '#/components/schemas/AuthSession'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -165,6 +171,8 @@ paths:
         '204':
           description: Session revoked.
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -196,6 +204,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -217,6 +227,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/RevokeResponse'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -251,6 +263,8 @@ paths:
                 $ref: '#/components/schemas/OrganizationList'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -278,6 +292,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -312,6 +328,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -343,6 +361,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -367,6 +387,8 @@ paths:
                 $ref: '#/components/schemas/OrganizationAccess'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -388,6 +410,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/MemberList'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -416,6 +440,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -451,6 +477,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -479,6 +507,8 @@ paths:
                 $ref: '#/components/schemas/RevokeResponse'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -500,6 +530,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationList'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -529,6 +561,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '409':
@@ -553,6 +587,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationSummary'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -584,6 +620,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -608,6 +646,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/EnvironmentList'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -638,6 +678,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -676,6 +718,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -700,6 +744,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiKeyList'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -730,6 +776,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -767,6 +815,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -802,6 +852,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -850,6 +902,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -891,6 +945,8 @@ paths:
                 $ref: '#/components/schemas/ProviderConnectionList'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '503':
@@ -919,6 +975,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -945,6 +1003,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProviderConnectionSummary'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -975,6 +1035,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -1012,6 +1074,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1037,6 +1101,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ConnectionTestResponse'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -1064,6 +1130,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/AppConnectionList'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -1095,6 +1163,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1118,6 +1188,199 @@ paths:
       responses:
         '204':
           description: Assignment removed.
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/access-policies:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listAccessPolicies
+      security:
+        - sessionCookie: []
+      summary: List access policies in an organization
+      responses:
+        '200':
+          description: List of route and model access policies.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessPolicyList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications/{application_id}/provider-connections/{connection_id}/access-policy:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/ConnectionId'
+    put:
+      operationId: upsertAccessPolicy
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Create or update the route and model access policy for an application connection pair
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertAccessPolicyRequest'
+      responses:
+        '200':
+          description: Stored access policy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessPolicy'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    delete:
+      operationId: deleteAccessPolicy
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Delete the access policy for an application connection pair
+      responses:
+        '204':
+          description: Access policy deleted.
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/usage-policies:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listUsagePolicies
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: query
+          name: scope_type
+          required: false
+          schema:
+            type: string
+            enum: [api_key, application, provider_connection]
+        - in: query
+          name: scope_id
+          required: false
+          schema:
+            $ref: '#/components/schemas/Identifier'
+      summary: List rate, quota, and monthly budget usage policies in an organization
+      responses:
+        '200':
+          description: List of usage policies.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsagePolicyList'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/usage-policies/{scope_type}/{scope_id}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/PolicyScopeType'
+      - $ref: '#/components/parameters/ScopeId'
+    put:
+      operationId: upsertUsagePolicy
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Create or update rate, quota, and monthly spend policy for a target scope
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertUsagePolicyRequest'
+      responses:
+        '200':
+          description: Stored usage policy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsagePolicy'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    delete:
+      operationId: deleteUsagePolicy
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Delete a usage policy for a target scope
+      responses:
+        '204':
+          description: Usage policy deleted.
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/usage-policies/{policy_id}/budget:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/PolicyId'
+    get:
+      operationId: getUsagePolicyBudget
+      security:
+        - sessionCookie: []
+      summary: Get current UTC month reserved and settled micro-USD budget balances for a usage policy
+      responses:
+        '200':
+          description: Current UTC month budget ledger status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetStatus'
         '401':
           $ref: '#/components/responses/StandardError'
         '403':
@@ -1163,6 +1426,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1204,6 +1469,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1240,6 +1507,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -1280,6 +1549,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1319,6 +1590,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1352,6 +1625,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1383,6 +1658,8 @@ paths:
           $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
+        '402':
+          $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
         '404':
@@ -1413,6 +1690,8 @@ paths:
         '400':
           $ref: '#/components/responses/StandardError'
         '401':
+          $ref: '#/components/responses/StandardError'
+        '402':
           $ref: '#/components/responses/StandardError'
         '403':
           $ref: '#/components/responses/StandardError'
@@ -1492,6 +1771,25 @@ components:
     ConnectionId:
       in: path
       name: connection_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    PolicyScopeType:
+      in: path
+      name: scope_type
+      required: true
+      schema:
+        type: string
+        enum: [api_key, application, provider_connection]
+    ScopeId:
+      in: path
+      name: scope_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    PolicyId:
+      in: path
+      name: policy_id
       required: true
       schema:
         $ref: '#/components/schemas/Identifier'
@@ -2154,13 +2452,17 @@ components:
                 - KEY_REVOKED
                 - FORBIDDEN
                 - SCOPE_DENIED
+                - ROUTE_DENIED
+                - MODEL_DENIED
                 - PROVIDER_DISABLED
                 - CONFLICT
                 - CSRF_REJECTED
                 - PAYLOAD_TOO_LARGE
                 - UNSUPPORTED_MEDIA_TYPE
                 - UNSUPPORTED_CAPABILITY
+                - SPEND_LIMIT_EXCEEDED
                 - RATE_LIMITED
+                - QUOTA_EXCEEDED
                 - CONCURRENCY_LIMIT_EXCEEDED
                 - UPSTREAM_UNAVAILABLE
                 - UPSTREAM_TIMEOUT
@@ -2505,3 +2807,229 @@ components:
         provider_metadata:
           type: object
           additionalProperties: true
+    UpsertAccessPolicyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        allowed_modes:
+          type: array
+          items:
+            type: string
+            enum: [transparent, unified]
+        allowed_methods:
+          type: array
+          items:
+            type: string
+            enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
+        allowed_routes:
+          type: array
+          items:
+            type: string
+        denied_routes:
+          type: array
+          items:
+            type: string
+        allowed_models:
+          type: array
+          items:
+            type: string
+        denied_models:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [active, disabled]
+    AccessPolicy:
+      type: object
+      required:
+        - id
+        - organization_id
+        - application_id
+        - provider_connection_id
+        - allowed_modes
+        - allowed_methods
+        - allowed_routes
+        - denied_routes
+        - allowed_models
+        - denied_models
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        organization_id:
+          $ref: '#/components/schemas/Identifier'
+        application_id:
+          $ref: '#/components/schemas/Identifier'
+        provider_connection_id:
+          $ref: '#/components/schemas/Identifier'
+        allowed_modes:
+          type: array
+          items:
+            type: string
+        allowed_methods:
+          type: array
+          items:
+            type: string
+        allowed_routes:
+          type: array
+          items:
+            type: string
+        denied_routes:
+          type: array
+          items:
+            type: string
+        allowed_models:
+          type: array
+          items:
+            type: string
+        denied_models:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [active, disabled]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    AccessPolicyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessPolicy'
+    UpsertUsagePolicyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        requests_per_second:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          nullable: true
+        requests_per_minute:
+          type: integer
+          minimum: 1
+          maximum: 6000000
+          nullable: true
+        daily_request_limit:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          nullable: true
+        monthly_request_limit:
+          type: integer
+          minimum: 1
+          maximum: 10000000000
+          nullable: true
+        monthly_budget_microusd:
+          type: integer
+          minimum: 1
+          maximum: 1000000000000
+          nullable: true
+        estimated_request_cost_microusd:
+          type: integer
+          minimum: 0
+          maximum: 1000000000000
+        input_token_cost_microusd_per_1k:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+        output_token_cost_microusd_per_1k:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+        status:
+          type: string
+          enum: [active, disabled]
+    UsagePolicy:
+      type: object
+      required:
+        - id
+        - organization_id
+        - scope_type
+        - scope_id
+        - estimated_request_cost_microusd
+        - input_token_cost_microusd_per_1k
+        - output_token_cost_microusd_per_1k
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        organization_id:
+          $ref: '#/components/schemas/Identifier'
+        scope_type:
+          type: string
+          enum: [api_key, application, provider_connection]
+        scope_id:
+          $ref: '#/components/schemas/Identifier'
+        requests_per_second:
+          type: integer
+          nullable: true
+        requests_per_minute:
+          type: integer
+          nullable: true
+        daily_request_limit:
+          type: integer
+          nullable: true
+        monthly_request_limit:
+          type: integer
+          nullable: true
+        monthly_budget_microusd:
+          type: integer
+          nullable: true
+        estimated_request_cost_microusd:
+          type: integer
+        input_token_cost_microusd_per_1k:
+          type: integer
+        output_token_cost_microusd_per_1k:
+          type: integer
+        status:
+          type: string
+          enum: [active, disabled]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UsagePolicyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsagePolicy'
+    BudgetStatus:
+      type: object
+      required:
+        - usage_policy_id
+        - period_month
+        - reserved_microusd
+        - settled_microusd
+      properties:
+        usage_policy_id:
+          $ref: '#/components/schemas/Identifier'
+        period_month:
+          type: string
+        monthly_budget_microusd:
+          type: integer
+          nullable: true
+        reserved_microusd:
+          type: integer
+        settled_microusd:
+          type: integer
+        remaining_microusd:
+          type: integer
+          nullable: true
