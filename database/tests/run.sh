@@ -192,4 +192,42 @@ BEGIN
 END
 $$;
 SQL
+
+echo "Checking upgrade from 0005 to 0006 with existing Sarvam connections"
+run_sql -c 'CREATE DATABASE upgrade_0006'
+u6_sql() {
+    run_sql -d upgrade_0006 --single-transaction -f - "$@"
+}
+u6_sql < ../migrations/0001_initial_control_plane.sql
+u6_sql < ../migrations/0002_route_connection_organization.sql
+u6_sql < ../migrations/0003_management_identity.sql
+u6_sql < ../migrations/0004_control_plane_phase2b.sql
+u6_sql < ../migrations/0005_provider_vault_phase3.sql
+u6_sql <<'SQL'
+WITH org AS (
+    INSERT INTO organizations (name, slug) VALUES ('Existing Sarvam Org', 'existing-sarvam-org') RETURNING id
+), p AS (
+    SELECT id FROM providers WHERE slug = 'sarvam'
+)
+INSERT INTO provider_connections (organization_id, provider_id, name, base_url, credential_ciphertext, encryption_key_version)
+SELECT org.id, p.id, 'Legacy Sarvam', 'https://api.sarvam.ai', '\xdeadbeef'::bytea, 'v1'
+FROM org CROSS JOIN p;
+SQL
+u6_sql < ../migrations/0006_sarvam_unified_chat_phase5.sql
+u6_sql <<'SQL'
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM providers
+        WHERE slug = 'sarvam'
+          AND (capabilities->>'unified_chat')::boolean = true
+          AND (capabilities->>'streaming')::boolean = true
+          AND (capabilities->>'transparent_proxy')::boolean = true
+          AND (capabilities->>'usage_extraction')::boolean = true
+    ) OR (SELECT count(*) FROM provider_connections WHERE name = 'Legacy Sarvam') <> 1 THEN
+        RAISE EXCEPTION 'Upgrade 0006 did not enable Sarvam unified chat cleanly';
+    END IF;
+END
+$$;
+SQL
 echo "Migration checks passed"

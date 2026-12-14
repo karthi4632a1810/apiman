@@ -7,7 +7,7 @@ use std::{env, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 use url::Url;
 
-const MIN_SCHEMA_VERSION: i64 = 5;
+const MIN_SCHEMA_VERSION: i64 = 6;
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
 // PgConnectOptions contains credentials. Never derive Debug or serialize this type.

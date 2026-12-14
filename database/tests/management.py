@@ -1731,7 +1731,7 @@ class ManagementTest(unittest.TestCase):
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3,4,5",
+                "1,2,3,4,5,6",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -1767,7 +1767,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 5")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 6")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass
