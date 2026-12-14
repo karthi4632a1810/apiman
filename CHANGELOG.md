@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Replaced the static overview with live gateway and management readiness checks, a bounded history, issue filters and copyable request details. Vite and Compose now serve two same-origin health routes.
 - The gateway and management API return request and correlation IDs. Route misses and unsupported methods have a shared JSON error body. All three Rust services emit JSON logs.
 - The management API now validates `DATABASE_URL`, opens a bounded SQLx pool and applies embedded migrations before serving HTTP. Review [manual schema adoption](docs/database/schema.md#existing-manual-installations) before starting against a pre-existing database.
 - Management readiness returns 503 on failed database checks. Liveness remains independent. Compose checks both HTTP services and passes only the settings each service currently uses.

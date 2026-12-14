@@ -7,12 +7,19 @@ Run the [local verification commands](../development/local-setup.md). CI runs th
 - Rust checks the gateway router, management liveness, closed-pool refusal, healthy response shape, URL redaction, TLS configuration and pool-size bounds.
 - `database/tests/management.py` starts the compiled management API and a temporary PostgreSQL 17 container. It exercises concurrent startup, idempotent restart, existing-data preservation, incorrect credentials, credential redaction in captured logs, migration checksum drift, and [manual schema adoption](../database/schema.md#existing-manual-installations). It pauses the database and separately terminates pooled sessions while refusing new connections, then checks HTTP 503, independent liveness and recovery in the same process.
 - The TLS test generates a temporary server certificate. The production configuration must reject the untrusted certificate, connect after the test supplies its trust root and report an encrypted connection in PostgreSQL's `pg_stat_ssl`.
-- The dashboard type-checks and bundles. Browser interaction tests remain pending.
+- The dashboard CI job runs `npm test` on Node 22, then type-checks and bundles. Its four tests cover correlation, independent results, invalid responses, network and timeout failures, cancellation and bounded history.
+- Shared Rust tests exercise concurrent requests, spoofed and duplicate IDs, 404 and 405 bodies and the Allow header. The management integration suite also parses JSON logs at trace level, checks IDs against a real response and checks that a random sentinel in authorization, path, query and body stays out of logs.
 - `database/tests/run.sh` starts PostgreSQL 17 on temporary storage with networking disabled and applies every migration in order, one transaction per file. It checks a valid route, rejects a foreign connection on insert and update, and rejects moving a referenced connection. A separate database starts at 0001 with a mismatched route. The test requires SQLSTATE 23503 from the new foreign key, checks rollback, corrects the fixture and retries successfully.
 
 ## Phase 1 PostgreSQL verification
 
 On 14 December 2026 the local Rust 1.85.1 release build, formatting, Clippy, five Rust tests, four management integration tests and the SQL migration suite passed. The OpenAPI document validated and the dashboard built on Node 22. An isolated eight-service Compose run used temporary database storage and ephemeral loopback ports. The management API became ready, restarted against the same database and still had exactly two successful migration records. These checks did not exercise hosted CI, persistent-volume restoration or production infrastructure.
+
+## Dashboard browser check
+
+Start a local Compose stack with both readiness checks passing. With Python Playwright and Chromium installed, run `python3 frontend/dashboard/tests/browser.py` from the repository root. Set `PLAYWRIGHT_CHROMIUM_CHANNEL=chrome` to use an installed Chrome browser. The test uses real readiness endpoints, then aborts one response within its browser tab to verify the failure and recovery views without stopping a service. It also checks the refresh timer, clipboard, filtering and horizontal overflow from 320 to 1440 pixels.
+
+The local run passed with eight Rust tests, five management integration tests, four client tests, the dashboard build and all eight Compose services. A separate browser run paused a disposable PostgreSQL instance. The dashboard showed management HTTP 503 while the gateway remained ready, then recovered on refresh. Hosted CI has not been verified.
 
 ## Product acceptance plan
 

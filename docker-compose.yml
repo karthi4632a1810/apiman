@@ -94,6 +94,8 @@ services:
     image: node:22-alpine
     user: node
     working_dir: /home/node
+    environment:
+      APIMAN_DASHBOARD_NETWORK: compose
     command: sh -c "npm ci && npm run dev -- --port 1008"
     volumes:
       - ./frontend/dashboard/package.json:/home/node/package.json:ro

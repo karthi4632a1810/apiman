@@ -2,7 +2,7 @@
 
 **Unified API Management, Gateway & Intelligence Platform**
 
-APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The gateway and management API expose health checks. Management startup applies PostgreSQL migrations. The dashboard shows static examples. No requests are proxied or metered yet.
+APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The dashboard checks the gateway and management API in real time. Management startup applies PostgreSQL migrations. Provider proxying and usage metering are pending.
 
 See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verification steps](docs/development/local-setup.md).
 
@@ -85,7 +85,7 @@ The current foundation includes the following components.
 - Axum health endpoints and tracing. Management readiness checks PostgreSQL and the latest migration. Gateway readiness remains process-only.
 - Locked Rust and dashboard dependency graphs with CI checks.
 - [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route and connection ownership. Run `database/tests/run.sh` to verify them. The management API embeds and applies them automatically.
-- React + TypeScript dashboard shell.
+- React + TypeScript service health dashboard with manual and automatic checks, filters and request details. History lasts for the current tab and resets on reload.
 - Docker Compose infrastructure for PostgreSQL, DragonflyDB, RabbitMQ and ClickHouse.
 
 Provider proxying, API-key authentication, credential encryption, policy enforcement, rate limiting, usage ingestion and production observability remain planned.
@@ -93,6 +93,8 @@ Provider proxying, API-key authentication, credential encryption, policy enforce
 ## API architecture
 
 See the [management OpenAPI contract](docs/api/openapi.yaml) for the public health endpoints. After startup, management liveness remains independent of PostgreSQL. Readiness returns 503 when the database probe cannot verify the latest migration.
+
+Both HTTP services return `X-Request-ID` and `X-Correlation-ID`. Expand a check and copy either ID to find matching JSON events in the service logs. See [request identity and logging](docs/architecture/decision-records/0003-request-identity.md).
 
 The [architecture specification](docs/architecture-and-phase-1.md) describes the planned transparent proxy and unified AI API.
 
