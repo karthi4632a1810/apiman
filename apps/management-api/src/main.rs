@@ -1,4 +1,5 @@
 mod auth;
+mod control_plane;
 mod database;
 
 use anyhow::bail;
@@ -220,7 +221,7 @@ mod tests {
                 Request::post("/api/v1/auth/login")
                     .header(header::ORIGIN, "http://localhost:1008")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(vec![b'a'; 5000]))
+                    .body(Body::from(vec![b'a'; 20_000]))
                     .unwrap(),
             )
             .await

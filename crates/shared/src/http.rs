@@ -78,6 +78,7 @@ pub enum ApiError {
     Unauthorized,
     InvalidCredentials,
     Forbidden,
+    Conflict,
     CsrfRejected,
     PayloadTooLarge,
     UnsupportedMediaType,
@@ -118,6 +119,11 @@ impl ApiError {
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
                 "You do not have permission to perform this action.",
+            ),
+            Self::Conflict => (
+                StatusCode::CONFLICT,
+                "CONFLICT",
+                "The requested change conflicts with the current resource state.",
             ),
             Self::CsrfRejected => (
                 StatusCode::FORBIDDEN,
@@ -365,6 +371,12 @@ mod tests {
                     get(|Extension(ids): Extension<RequestIds>| async move {
                         ApiError::InvalidCredentials.response(ids)
                     }),
+                )
+                .route(
+                    "/conflict",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::Conflict.response(ids)
+                    }),
                 ),
             "test",
         );
@@ -392,6 +404,7 @@ mod tests {
         assert_eq!(csrf_body["error"]["code"], "CSRF_REJECTED");
 
         let creds = app
+            .clone()
             .oneshot(Request::get("/creds").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -399,5 +412,14 @@ mod tests {
         let creds_body: Value =
             serde_json::from_slice(&to_bytes(creds.into_body(), 1024).await.unwrap()).unwrap();
         assert_eq!(creds_body["error"]["code"], "INVALID_CREDENTIALS");
+
+        let conflict = app
+            .oneshot(Request::get("/conflict").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let conflict_body: Value =
+            serde_json::from_slice(&to_bytes(conflict.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(conflict_body["error"]["code"], "CONFLICT");
     }
 }

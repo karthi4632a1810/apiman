@@ -47,6 +47,20 @@ impl PasswordHasher {
         })
     }
 
+    pub async fn hash_password(&self, password: Zeroizing<String>) -> Result<String> {
+        let permit = timeout(HASH_QUEUE_TIMEOUT, self.permits.clone().acquire_owned())
+            .await
+            .map_err(|_| anyhow!("password hashing queue timed out"))?
+            .map_err(|_| anyhow!("password hashing queue closed"))?;
+
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hash_password_sync(password)
+        })
+        .await
+        .map_err(|_| anyhow!("password hashing task failed"))?
+    }
+
     pub async fn verify_password(
         &self,
         password: Zeroizing<String>,

@@ -260,6 +260,23 @@ class ManagementTest(unittest.TestCase):
                 },
             ),
             (
+                "APIMAN_MASTER_KEY",
+                {
+                    "APIMAN_ENV": "production",
+                    "DATABASE_URL": self.url.replace("sslmode=disable", "sslmode=verify-full"),
+                    "MANAGEMENT_ALLOWED_ORIGINS": "https://console.example.invalid",
+                },
+            ),
+            (
+                "APIMAN_MASTER_KEY",
+                {
+                    "APIMAN_ENV": "production",
+                    "DATABASE_URL": self.url.replace("sslmode=disable", "sslmode=verify-full"),
+                    "MANAGEMENT_ALLOWED_ORIGINS": "https://console.example.invalid",
+                    "APIMAN_MASTER_KEY": "replace_with_a_random_32_byte_or_longer_secret",
+                },
+            ),
+            (
                 "authentication failed",
                 {"DATABASE_URL": self.url.replace(self.password, self.password + "x")},
             ),
@@ -373,11 +390,13 @@ class ManagementTest(unittest.TestCase):
 
             url = self.url.replace("/postgres?sslmode=disable", "/tls?sslmode=verify-full")
             prod_origin = "https://console.example.invalid"
+            prod_master_key = secrets.token_hex(32)
             with self.service(
                 "connection failed",
                 APIMAN_ENV="production",
                 DATABASE_URL=url,
                 MANAGEMENT_ALLOWED_ORIGINS=prod_origin,
+                APIMAN_MASTER_KEY=prod_master_key,
             ):
                 pass
             admin_pw = "ProdTlsAdminPass!2026"
@@ -401,7 +420,8 @@ class ManagementTest(unittest.TestCase):
                 APIMAN_ENV="production",
                 DATABASE_URL=f"{url}&sslrootcert={cert}",
                 MANAGEMENT_ALLOWED_ORIGINS=prod_origin,
-                secret_sentinels=(admin_pw,),
+                APIMAN_MASTER_KEY=prod_master_key,
+                secret_sentinels=(admin_pw, prod_master_key),
             ) as port:
                 self.wait_ready(port)
                 self.assertEqual(
@@ -891,6 +911,439 @@ class ManagementTest(unittest.TestCase):
         self.assertNotIn(wrong_pw, audit_dump)
         self.assertNotIn(live_tok, audit_dump)
 
+    def test_control_plane_orgs_members_apps_envs_keys_and_audit(self):
+        self.sql("CREATE DATABASE cp_db")
+        url = self.url.replace("/postgres?", "/cp_db?")
+        owner_pw = "CpOwnerStrongPass#2026"
+        dev_pw = "CpDevStrongPass#2026"
+        master_key = secrets.token_hex(32)
+
+        boot = self.run_cli(
+            "bootstrap-admin",
+            "--stdin-json",
+            stdin_text=json.dumps(
+                {
+                    "organization_name": "Primary Tenant",
+                    "organization_slug": "primary-tenant",
+                    "email": "owner@primary.test",
+                    "display_name": "Primary Owner",
+                    "password": owner_pw,
+                }
+            ),
+            DATABASE_URL=url,
+        )
+        self.assertEqual(boot.returncode, 0, boot.stderr)
+
+        issued_secrets = []
+        with self.service(
+            DATABASE_URL=url,
+            APIMAN_MASTER_KEY=master_key,
+            secret_sentinels=(owner_pw, dev_pw, master_key),
+        ) as port:
+            self.wait_ready(port)
+
+            def api(path, method="GET", token=None, csrf=None, payload=None):
+                hdrs = {}
+                if token:
+                    hdrs["Cookie"] = f"apiman_session={token}"
+                if method != "GET":
+                    hdrs["Origin"] = "http://localhost:1008"
+                    if csrf:
+                        hdrs["X-CSRF-Token"] = csrf
+                body_str = None
+                if payload is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    body_str = json.dumps(payload)
+                c, _, raw = request(port, path, method=method, body=body_str, headers=hdrs)
+                return c, json.loads(raw) if raw else None
+
+            c, _, owner_session, owner_tok = self.login(port, "owner@primary.test", owner_pw)
+            self.assertEqual(c, 200)
+            owner_csrf = owner_session["csrf_token"]
+            org_a = owner_session["active_organization_id"]
+            owner_id = owner_session["user"]["id"]
+
+            # Create a second organization as Super Admin.
+            c, org_b_obj = api(
+                "/api/v1/organizations",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "Secondary Tenant", "slug": "secondary-tenant"},
+            )
+            self.assertEqual(c, 201)
+            org_b = org_b_obj["id"]
+
+            # Add developer with password + analyst + viewer + admin to Org A.
+            c, dev_member = api(
+                f"/api/v1/organizations/{org_a}/members",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "email": "dev@primary.test",
+                    "display_name": "Primary Dev",
+                    "role": "developer",
+                    "password": dev_pw,
+                },
+            )
+            self.assertEqual(c, 201)
+            dev_id = dev_member["user_id"]
+
+            # Adding existing user to Org B with a password must fail 409; without password succeeds.
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/members",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "email": "dev@primary.test",
+                    "display_name": "Primary Dev",
+                    "role": "viewer",
+                    "password": "OverwriteAttempt#123",
+                },
+            )
+            self.assertEqual(c, 409)
+
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/members",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "email": "dev@primary.test",
+                    "display_name": "Primary Dev",
+                    "role": "viewer",
+                },
+            )
+            self.assertEqual(c, 201)
+
+            c, admin_member = api(
+                f"/api/v1/organizations/{org_a}/members",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "email": "admin@primary.test",
+                    "display_name": "Primary Admin",
+                    "role": "admin",
+                    "password": dev_pw,
+                },
+            )
+            self.assertEqual(c, 201)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/members",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "email": "analyst@primary.test",
+                    "display_name": "Primary Analyst",
+                    "role": "analyst",
+                    "password": dev_pw,
+                },
+            )
+            self.assertEqual(c, 201)
+
+            # Last active owner cannot be demoted or disabled (409).
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/members/{owner_id}",
+                "PATCH",
+                owner_tok,
+                owner_csrf,
+                {"role": "admin"},
+            )
+            self.assertEqual(c, 409)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/members/{owner_id}",
+                "PATCH",
+                owner_tok,
+                owner_csrf,
+                {"status": "disabled"},
+            )
+            self.assertEqual(c, 409)
+
+            # Log in as Org A admin, developer, and analyst.
+            c, _, admin_session, admin_tok = self.login(port, "admin@primary.test", dev_pw)
+            self.assertEqual(c, 200)
+            admin_csrf = admin_session["csrf_token"]
+            c, _, dev_session, dev_tok = self.login(port, "dev@primary.test", dev_pw)
+            self.assertEqual(c, 200)
+            dev_csrf = dev_session["csrf_token"]
+            c, _, analyst_session, analyst_tok = self.login(port, "analyst@primary.test", dev_pw)
+            self.assertEqual(c, 200)
+            analyst_csrf = analyst_session["csrf_token"]
+
+            # Non-super-admin cannot create organizations, access platform scope, or suspend orgs.
+            c, _ = api(
+                "/api/v1/organizations",
+                "POST",
+                admin_tok,
+                admin_csrf,
+                {"name": "Rogue", "slug": "rogue"},
+            )
+            self.assertEqual(c, 403)
+            c, _ = api("/api/v1/organizations?scope=platform", "GET", admin_tok)
+            self.assertEqual(c, 403)
+            c, _ = api(
+                f"/api/v1/platform/organizations/{org_a}/status",
+                "PATCH",
+                admin_tok,
+                admin_csrf,
+                {"status": "suspended"},
+            )
+            self.assertEqual(c, 403)
+
+            # Admin cannot rename org (Owner-only) or promote self to owner.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}",
+                "PATCH",
+                admin_tok,
+                admin_csrf,
+                {"name": "Renamed"},
+            )
+            self.assertEqual(c, 403)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/members/{admin_member['user_id']}",
+                "PATCH",
+                admin_tok,
+                admin_csrf,
+                {"role": "owner"},
+            )
+            self.assertEqual(c, 403)
+
+            # Owner renames Org A.
+            c, renamed = api(
+                f"/api/v1/organizations/{org_a}",
+                "PATCH",
+                owner_tok,
+                owner_csrf,
+                {"name": "Primary Tenant Updated"},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(renamed["name"], "Primary Tenant Updated")
+
+            # Developer creates app + environments + scoped keys in Org A, cannot create app in Org B (viewer).
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/applications",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"name": "Blocked App", "slug": "blocked-app"},
+            )
+            self.assertEqual(c, 403)
+
+            c, app_obj = api(
+                f"/api/v1/organizations/{org_a}/applications",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"name": "Patient Portal", "slug": "patient-portal", "description": "Core API"},
+            )
+            self.assertEqual(c, 201)
+            app_id = app_obj["id"]
+
+            # Duplicate slug -> 409.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"name": "Duplicate", "slug": "patient-portal"},
+            )
+            self.assertEqual(c, 409)
+
+            # Cross-tenant application access returns 404 when queried under Org B.
+            c, _ = api(f"/api/v1/organizations/{org_b}/applications/{app_id}", "GET", owner_tok)
+            self.assertEqual(c, 404)
+
+            c, prod_env = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/environments",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"name": "production"},
+            )
+            self.assertEqual(c, 201)
+            prod_env_id = prod_env["id"]
+
+            c, dev_env = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/environments",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"name": "development"},
+            )
+            self.assertEqual(c, 201)
+
+            # Disabled environment refuses key issuance (409).
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/environments/{dev_env['id']}",
+                "PATCH",
+                dev_tok,
+                dev_csrf,
+                {"status": "disabled"},
+            )
+            self.assertEqual(c, 200)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/keys",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"environment_id": dev_env["id"], "name": "Disabled Env Key", "scopes": ["proxy:wati"]},
+            )
+            self.assertEqual(c, 409)
+
+            # Analyst cannot issue keys (403) or read keys (403), but can read apps & audit logs (200).
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/keys",
+                "POST",
+                analyst_tok,
+                analyst_csrf,
+                {"environment_id": prod_env_id, "name": "Nope", "scopes": ["proxy:wati"]},
+            )
+            self.assertEqual(c, 403)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/keys",
+                "GET",
+                analyst_tok,
+            )
+            self.assertEqual(c, 403)
+
+            # Developer issues a production key -> one-time secret returned, hash-only in DB.
+            c, issued = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/keys",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {
+                    "environment_id": prod_env_id,
+                    "name": "Gateway Prod Key",
+                    "scopes": ["proxy:wati", "chat:completions"],
+                    "expires_in_days": 30,
+                },
+            )
+            self.assertEqual(c, 201)
+            key1_id = issued["key"]["id"]
+            secret1 = issued["secret"]
+            issued_secrets.append(secret1)
+            self.assertTrue(secret1.startswith("apm_prd_"))
+            self.assertTrue(secret1.startswith(issued["key"]["key_prefix"] + "_"))
+
+            c, key_list = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/keys",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(key_list["items"]), 1)
+            self.assertNotIn(secret1, json.dumps(key_list))
+            self.assertNotIn("key_hash", json.dumps(key_list))
+
+            db_hash = self.sql(f"SELECT key_hash FROM api_keys WHERE id = '{key1_id}'", "cp_db")
+            self.assertTrue(db_hash.startswith("hmac-sha256-v1:"))
+            self.assertNotIn(secret1, db_hash)
+
+            # Rotate key -> revokes old key, issues linked replacement secret.
+            c, rotated = api(
+                f"/api/v1/organizations/{org_a}/keys/{key1_id}/rotate",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {},
+            )
+            self.assertEqual(c, 201)
+            key2_id = rotated["key"]["id"]
+            secret2 = rotated["secret"]
+            issued_secrets.append(secret2)
+            self.assertNotEqual(secret1, secret2)
+            self.assertEqual(rotated["previous_key"]["status"], "revoked")
+            self.assertEqual(rotated["key"]["rotated_from_key_id"], key1_id)
+
+            # Rotating an already revoked key fails 409.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/keys/{key1_id}/rotate",
+                "POST",
+                dev_tok,
+                dev_csrf,
+            )
+            self.assertEqual(c, 409)
+
+            # Revoke second key with empty body -> 200; double-revoke -> 409.
+            c, revoked = api(
+                f"/api/v1/organizations/{org_a}/keys/{key2_id}/revoke",
+                "POST",
+                dev_tok,
+                dev_csrf,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(revoked["status"], "revoked")
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/keys/{key2_id}/revoke",
+                "POST",
+                dev_tok,
+                dev_csrf,
+            )
+            self.assertEqual(c, 409)
+
+            # Cross-tenant revoke of Org A key under Org B returns 404.
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/keys/{key2_id}/revoke",
+                "POST",
+                owner_tok,
+                owner_csrf,
+            )
+            self.assertEqual(c, 404)
+
+            # Audit log query: developer forbidden (403); analyst allowed (200) & scoped to Org A.
+            c, _ = api(f"/api/v1/organizations/{org_a}/audit-logs", "GET", dev_tok)
+            self.assertEqual(c, 403)
+            c, audit_resp = api(
+                f"/api/v1/organizations/{org_a}/audit-logs?limit=50",
+                "GET",
+                analyst_tok,
+            )
+            self.assertEqual(c, 200)
+            seen_actions = {item["action"] for item in audit_resp["items"]}
+            for expected in [
+                "organization.updated",
+                "member.added",
+                "application.created",
+                "environment.created",
+                "environment.updated",
+                "api_key.issued",
+                "api_key.rotated",
+                "api_key.revoked",
+            ]:
+                self.assertIn(expected, seen_actions)
+            self.assertTrue(all(item["organization_id"] == org_a for item in audit_resp["items"]))
+            audit_json = json.dumps(audit_resp)
+            for s in issued_secrets + [owner_pw, dev_pw, master_key]:
+                self.assertNotIn(s, audit_json)
+
+            # Platform Super Admin suspends Org B; tenant access to Org B is immediately denied (403).
+            c, suspended = api(
+                f"/api/v1/platform/organizations/{org_b}/status",
+                "PATCH",
+                owner_tok,
+                owner_csrf,
+                {"status": "suspended"},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(suspended["status"], "suspended")
+            c, _ = api(f"/api/v1/organizations/{org_b}/applications", "GET", owner_tok)
+            self.assertEqual(c, 403)
+
+            # Keep dev_id referenced cleanly for sanity.
+            self.assertTrue(dev_id)
+
+        # Ensure issued API secrets never appeared in service logs or DB audit_logs.
+        log_output = "\n".join(json.dumps(e) for e in self.events)
+        audit_db_dump = self.sql("SELECT metadata::text FROM audit_logs", "cp_db")
+        for s in issued_secrets:
+            self.assertNotIn(s, log_output)
+            self.assertNotIn(s, audit_db_dump)
+
     def test_migrations_outage_recovery_and_drift(self):
         with self.service() as first, self.service() as second:
             self.wait_ready(first)
@@ -901,7 +1354,7 @@ class ManagementTest(unittest.TestCase):
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3",
+                "1,2,3,4",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -937,7 +1390,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 3")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 4")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass

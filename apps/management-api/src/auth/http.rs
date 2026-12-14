@@ -30,8 +30,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const MAX_JSON_BODY_BYTES: usize = 4096;
-const DB_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_JSON_BODY_BYTES: usize = 16_384;
+pub(crate) const DB_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const CSRF_HEADER: &str = "x-csrf-token";
 
 #[derive(Clone)]
@@ -60,6 +60,7 @@ impl AuthState {
 
 pub fn api_router(state: AuthState) -> Router {
     let security_state = state.clone();
+    let control_state = state.clone();
     Router::new()
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
@@ -75,6 +76,7 @@ pub fn api_router(state: AuthState) -> Router {
             post(revoke_member_sessions),
         )
         .with_state(state)
+        .merge(crate::control_plane::router(control_state))
         .layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             security_state,
@@ -82,7 +84,7 @@ pub fn api_router(state: AuthState) -> Router {
         ))
 }
 
-struct ApiJson<T>(T);
+pub(crate) struct ApiJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>
 where
@@ -117,6 +119,61 @@ where
         let parsed =
             serde_json::from_slice::<T>(&bytes).map_err(|_| ApiError::BadRequest.response(ids))?;
         Ok(Self(parsed))
+    }
+}
+
+pub(crate) struct OptionalApiJson<T>(pub Option<T>);
+
+impl<S, T> FromRequest<S> for OptionalApiJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let ids = req
+            .extensions()
+            .get::<RequestIds>()
+            .copied()
+            .expect("RequestIds must be populated by shared HTTP contract");
+
+        let content_type = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+
+        let bytes = match to_bytes(req.into_body(), MAX_JSON_BODY_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(_) => return Err(ApiError::PayloadTooLarge.response(ids)),
+        };
+
+        if bytes.is_empty() {
+            if let Some(ct) = content_type.as_deref() {
+                let is_json = ct
+                    .split(';')
+                    .next()
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"));
+                if !is_json {
+                    return Err(ApiError::UnsupportedMediaType.response(ids));
+                }
+            }
+            return Ok(Self(None));
+        }
+
+        let is_json = content_type
+            .as_deref()
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"));
+
+        if !is_json {
+            return Err(ApiError::UnsupportedMediaType.response(ids));
+        }
+
+        let parsed =
+            serde_json::from_slice::<T>(&bytes).map_err(|_| ApiError::BadRequest.response(ids))?;
+        Ok(Self(Some(parsed)))
     }
 }
 
@@ -183,7 +240,7 @@ async fn api_security_middleware(
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, OPTIONS"),
+                HeaderValue::from_static("GET, POST, PATCH, OPTIONS"),
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
@@ -293,26 +350,26 @@ struct SessionRow {
     platform_role: String,
 }
 
-struct AuthenticatedSession {
-    session_id: Uuid,
-    user_id: Uuid,
-    email: String,
-    display_name: String,
-    platform_role: PlatformRole,
-    active_organization_id: Option<Uuid>,
-    idle_expires_at: OffsetDateTime,
-    absolute_expires_at: OffsetDateTime,
-    raw_token: Zeroizing<String>,
-    refreshed_cookie: Option<String>,
+pub(crate) struct AuthenticatedSession {
+    pub session_id: Uuid,
+    pub user_id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub platform_role: PlatformRole,
+    pub active_organization_id: Option<Uuid>,
+    pub idle_expires_at: OffsetDateTime,
+    pub absolute_expires_at: OffsetDateTime,
+    pub raw_token: Zeroizing<String>,
+    pub refreshed_cookie: Option<String>,
 }
 
 #[derive(FromRow)]
-struct OrgAccessRow {
-    org_name: String,
-    org_slug: String,
-    org_status: String,
-    membership_role: Option<String>,
-    membership_status: Option<String>,
+pub(crate) struct OrgAccessRow {
+    pub org_name: String,
+    pub org_slug: String,
+    pub org_status: String,
+    pub membership_role: Option<String>,
+    pub membership_status: Option<String>,
 }
 
 async fn login(
@@ -851,7 +908,7 @@ async fn revoke_member_sessions(
     response
 }
 
-async fn authenticate_session(
+pub(crate) async fn authenticate_session(
     state: &AuthState,
     ids: RequestIds,
     headers: &HeaderMap,
@@ -993,7 +1050,7 @@ async fn build_session_response(
     response
 }
 
-fn has_valid_csrf(headers: &HeaderMap, session: &AuthenticatedSession) -> bool {
+pub(crate) fn has_valid_csrf(headers: &HeaderMap, session: &AuthenticatedSession) -> bool {
     let mut values = headers.get_all(CSRF_HEADER).iter();
     let Some(first) = values.next() else {
         return false;
@@ -1064,7 +1121,15 @@ async fn load_active_memberships(
         .collect())
 }
 
-async fn load_org_access(
+pub(crate) fn attach_refreshed_cookie(response: &mut Response, session: &AuthenticatedSession) {
+    if let Some(cookie) = session.refreshed_cookie.as_deref() {
+        if let Ok(value) = HeaderValue::from_str(cookie) {
+            response.headers_mut().insert(header::SET_COOKIE, value);
+        }
+    }
+}
+
+pub(crate) async fn load_org_access(
     pool: &sqlx::PgPool,
     organization_id: Uuid,
     user_id: Uuid,
