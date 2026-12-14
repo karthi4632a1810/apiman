@@ -15,10 +15,13 @@ impl RuntimeConfig {
             .unwrap_or_else(|_| "8080".to_owned())
             .parse::<u16>()
             .with_context(|| format!("{port_key} must be a valid TCP port"))?;
-        let environment =
-            std::env::var("APIMAN_ENV").unwrap_or_else(|_| "development".to_owned());
+        let environment = std::env::var("APIMAN_ENV").unwrap_or_else(|_| "development".to_owned());
 
-        Ok(Self { host, port, environment })
+        Ok(Self {
+            host,
+            port,
+            environment,
+        })
     }
 
     pub fn socket_addr(&self) -> String {

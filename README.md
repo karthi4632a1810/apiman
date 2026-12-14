@@ -2,11 +2,13 @@
 
 **Unified API Management, Gateway & Intelligence Platform**
 
-APIMAN centralizes upstream provider credentials and exposes governed APIs to internal and external applications. Applications authenticate with APIMAN-issued keys; provider secrets remain on the server.
+APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The services expose health checks. The dashboard shows static examples. No requests are proxied or metered yet.
+
+See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verification steps](docs/development/local-setup.md).
 
 ## Technology stack
 
-- **Backend:** Rust, Axum, Tokio, Tower, Reqwest, SQLx
+- **Backend:** Rust, Axum, Tokio, Tower. Reqwest and SQLx integration is planned.
 - **Frontend:** React, TypeScript, Vite
 - **Data:** PostgreSQL (transactional), DragonflyDB (in-memory), ClickHouse (analytics)
 - **Messaging:** RabbitMQ
@@ -38,14 +40,14 @@ APIMAN centralizes upstream provider credentials and exposes governed APIs to in
 
 ## Run locally with Docker
 
-Requirements: Docker Engine and Docker Compose plugin.
+Use Docker Engine and the Docker Compose plugin on an isolated development host. Compose publishes all listed ports on the host interfaces. Keep this stack off untrusted networks.
 
 1. Clone the repository and enter the project directory.
 2. Create your local environment file:
    ```bash
-   cp .env.example .env
+   test -f .env || cp .env.example .env
    ```
-3. Replace the development-only passwords and master-key placeholder in `.env`.
+3. Review `.env` before starting. The PostgreSQL and RabbitMQ containers set development passwords directly in `docker-compose.yml`. Editing client URLs alone does not rotate server passwords. Keep real provider secrets out of this stack.
 4. Start all services:
    ```bash
    docker compose up --build -d
@@ -63,24 +65,25 @@ Open these local endpoints:
 - Management API health: http://localhost:3008/health/ready
 - RabbitMQ management: http://localhost:15672
 
-Stop the stack with `docker compose down`. Persistent database data remains in Docker volumes. To remove the volumes too, use `docker compose down -v` (this permanently deletes local database data).
+Stop the stack with `docker compose down`. Persistent database data remains in Docker volumes.
 
 ## Run Rust services directly
 
 For development outside Docker:
 
 ```bash
-GATEWAY_PORT=2008 cargo run -p apiman-gateway
-MANAGEMENT_PORT=3008 cargo run -p apiman-management-api
-cargo run -p apiman-usage-worker
+GATEWAY_PORT=2008 cargo run --locked -p apiman-gateway
+MANAGEMENT_PORT=3008 cargo run --locked -p apiman-management-api
+cargo run --locked -p apiman-usage-worker
 ```
 
 ## Current implementation status
 
-Phase 1 foundation scaffold:
+The current foundation includes the following components.
 
 - Rust workspace with separate gateway, management API and usage-worker packages.
-- Axum health endpoints and tracing.
+- Axum health endpoints and tracing. Readiness checks the process only.
+- Locked Rust and dashboard dependency graphs with CI checks.
 - React + TypeScript dashboard shell.
 - Docker Compose infrastructure for PostgreSQL, DragonflyDB, RabbitMQ and ClickHouse.
 
@@ -88,7 +91,7 @@ Not implemented yet: provider proxying, API-key authentication, credential encry
 
 ## API architecture
 
-APIMAN supports both provider-transparent proxy routes and a unified AI API. See [the architecture and Phase 1 specification](docs/architecture-and-phase-1.md).
+The [architecture specification](docs/architecture-and-phase-1.md) describes the planned transparent proxy and unified AI API.
 
 ## Security
 

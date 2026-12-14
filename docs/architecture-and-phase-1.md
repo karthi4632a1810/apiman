@@ -4,6 +4,8 @@
 
 **Status:** Architecture and implementation specification. This document is not evidence that the described components have been implemented.
 
+See the [Phase 0 audit](phase-0-audit.md) for verified behavior and the current delivery order. Section 7 describes the original, broader Phase 1 scope. Its milestones span several phases in the current roadmap. The TypeScript adapter examples illustrate the contract. The backend implementation language is Rust.
+
 ## 1. Product requirements
 
 APIMAN is a centralized API access and governance layer. Client applications must not store WATI, OpenRouter, Sarvam, Gemini, or other upstream provider credentials. They receive APIMAN application keys with explicit scopes and limits.
@@ -469,39 +471,31 @@ Phase 1 objective: a secure, usable internal gateway that lets registered applic
 11. Secrets and sensitive headers are absent from application logs and analytics.
 12. Docker Compose can start the complete Phase 1 development environment from documented instructions.
 
-## 8. Suggested repository structure
+## 8. Current repository structure
 
 ```text
 apiman/
   apps/
-    dashboard/                 # React + Vite
-    management-api/             # Fastify control plane
-    gateway/                    # Data-plane runtime
-    usage-worker/               # RabbitMQ consumer and aggregations
-  packages/
-    contracts/                  # Shared API and event types
-    provider-adapters/           # WATI, OpenRouter, Sarvam, Gemini
-    policy-engine/               # AuthZ, rate and quota policy
-    metering/                    # Usage normalization and cost calculation
-    config/                      # Environment/config validation
-    observability/               # Logging, metrics, tracing
+    management-api/             # Rust + Axum control plane
+    gateway/                    # Rust + Axum data plane
+    usage-worker/               # Rust + Tokio worker
+  crates/
+    shared/                     # Runtime configuration and tracing
+  frontend/
+    dashboard/                  # React + TypeScript + Vite
   database/
     migrations/
-    seeds/
   deploy/
     docker/
-    nginx/
   docs/
     architecture-and-phase-1.md
-    api-routing.md
-    security.md
-    operations.md
+    phase-0-audit.md
+  Cargo.toml
+  Cargo.lock
   docker-compose.yml
   .env.example
   README.md
 ```
-
-This is a proposed structure. The implementation can begin as a workspace monorepo while keeping gateway and management API deployable as separate containers.
 
 ## 9. Open decisions before production
 
