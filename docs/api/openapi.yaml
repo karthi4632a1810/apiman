@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
   title: APIMAN management and gateway API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     Public health endpoints, Phase 2A management authentication/RBAC endpoints,
     Phase 2B control-plane CRUD (organizations, members, applications, environments,
     scoped API keys, audit logs), Phase 3 provider catalog, envelope-encrypted
-    provider connections, rotation, testing and application assignments, and
-    Phase 4 authenticated gateway transparent proxying under /api/{provider}/{path}.
+    provider connections, rotation, testing and application assignments, Phase 4
+    authenticated gateway transparent proxying under /api/{provider}/{path}, and
+    Phase 5 unified chat completions at POST /api/ai/v1/chat/completions.
     Each response carries fresh request and normalized correlation IDs.
     Unmatched paths and unsupported methods use the RoutingError response.
     Readiness failures retain their dedicated health body.
@@ -1124,6 +1125,63 @@ paths:
         '404':
           $ref: '#/components/responses/StandardError'
         '503':
+          $ref: '#/components/responses/StandardError'
+  /api/ai/v1/chat/completions:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/ConnectionIdHeader'
+    post:
+      operationId: createUnifiedChatCompletion
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Execute a normalized chat completion across supported unified AI providers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnifiedChatRequest'
+      responses:
+        '200':
+          description: Normalized JSON completion or canonical SSE stream (delta/done/error events + [DONE]).
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedChatResponse'
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '413':
+          $ref: '#/components/responses/StandardError'
+        '415':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
           $ref: '#/components/responses/StandardError'
   /api/{provider}/{path}:
     parameters:
@@ -2350,3 +2408,100 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AppConnectionAssignment'
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [system, user, assistant]
+        content:
+          type: string
+          minLength: 1
+          maxLength: 262144
+    UnifiedChatRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, model, messages]
+      properties:
+        provider:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/ChatMessage'
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          nullable: true
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 131072
+          nullable: true
+        stream:
+          type: boolean
+          default: false
+    NormalizedUsage:
+      type: object
+      required: [prompt_tokens, completion_tokens, total_tokens, exact]
+      properties:
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        total_tokens:
+          type: integer
+        exact:
+          type: boolean
+    UnifiedChoice:
+      type: object
+      required: [index, message, finish_reason]
+      properties:
+        index:
+          type: integer
+        message:
+          type: object
+          required: [role, content]
+          properties:
+            role:
+              type: string
+              enum: [assistant]
+            content:
+              type: string
+        finish_reason:
+          type: string
+          enum: [stop, length, content_filter, tool_calls, other]
+    UnifiedChatResponse:
+      type: object
+      required: [id, object, provider, connection_id, model, choices, usage, provider_metadata]
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          enum: [chat.completion]
+        provider:
+          type: string
+        connection_id:
+          $ref: '#/components/schemas/Identifier'
+        model:
+          type: string
+        choices:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnifiedChoice'
+        usage:
+          $ref: '#/components/schemas/NormalizedUsage'
+        provider_metadata:
+          type: object
+          additionalProperties: true

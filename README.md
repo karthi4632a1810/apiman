@@ -2,7 +2,7 @@
 
 **Unified API Management, Gateway & Intelligence Platform**
 
-APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The management API now includes operator bootstrap, Argon2id password authentication, opaque session cookies, CSRF protection, server-side RBAC, organization/member management, application/environment management, one-time scoped API key issuance/rotation/revocation, tenant-scoped audit views, and a six-provider envelope-encrypted credential vault with rotation, connection testing and application assignment; the gateway now implements authenticated transparent proxying under `/api/{provider}/{path}` with SSRF checks, protected header injection, streaming, bounded timeouts and concurrency limits. Management startup applies PostgreSQL migrations. Unified chat adapters, rate/quota limits and usage metering remain pending.
+APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The management API now includes operator bootstrap, Argon2id password authentication, opaque session cookies, CSRF protection, server-side RBAC, organization/member management, application/environment management, one-time scoped API key issuance/rotation/revocation, tenant-scoped audit views, and a six-provider envelope-encrypted credential vault with rotation, connection testing and application assignment; the gateway now implements authenticated transparent proxying (`/api/{provider}/{path}`) and unified chat completions (`POST /api/ai/v1/chat/completions`) across OpenRouter, Sarvam AI, Google Gemini, OpenAI, and OpenAI-Compatible providers with SSRF checks, protected header injection, streaming SSE normalization, token usage extraction, bounded timeouts and concurrency limits. Management startup applies PostgreSQL migrations. Rate/quota limits and async RabbitMQ/ClickHouse metering remain pending.
 
 See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verification steps](docs/development/local-setup.md).
 
@@ -82,17 +82,17 @@ cargo run --locked -p apiman-usage-worker
 The current foundation includes the following components.
 
 - Rust workspace with separate gateway, management API and usage-worker packages.
-- Axum health endpoints and tracing. Management readiness checks PostgreSQL and the latest migration; gateway readiness checks PostgreSQL schema version 5+ without running migrations.
+- Axum health endpoints and tracing. Management readiness checks PostgreSQL and the latest migration; gateway readiness checks PostgreSQL schema version 6+ without running migrations.
 - Locked Rust and dashboard dependency graphs with CI checks.
 - [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route/connection ownership and identity constraints. Run `database/tests/run.sh` to verify them. The management API embeds and applies them automatically.
 - Operator-only `bootstrap-admin` CLI, Argon2id password hashing, SHA-256 hashed PostgreSQL sessions, `HttpOnly` cookie + HMAC CSRF protection, per-email/IP login throttling, transactional audit logging and separate platform/organization RBAC.
 - Organization, membership, application, environment, and scoped API key lifecycle APIs (`apm_*` keys stored as keyed HMAC-SHA256 digests with one-time display, rotation and immediate revocation) plus tenant-scoped audit logs.
 - Six-provider catalog (`wati`, `openrouter`, `sarvam`, `gemini`, `openai`, `openai-compatible`), AES-256-GCM envelope-encrypted multi-connection vault (`APIMAN_MASTER_KEY`), credential rotation, SSRF-guarded connection testing, and same-organization application connection assignments.
-- Authenticated gateway transparent proxy (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS /api/{provider}/{path}`) with `Bearer`/`X-API-Key` validation, scope checks, tenant/connection isolation (`X-APIMAN-Connection-ID`), trusted URL joining, DNS SSRF pinning, non-redirecting forwarding, safe header allowlists, SSE chunk streaming, bounded timeouts and global/per-org concurrency permits.
+- Authenticated gateway transparent proxy (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS /api/{provider}/{path}`) and unified chat completions (`POST /api/ai/v1/chat/completions`) for OpenRouter, Sarvam AI, Gemini, OpenAI and OpenAI-Compatible with `Bearer`/`X-API-Key` validation, scope checks, tenant/connection isolation (`X-APIMAN-Connection-ID`), trusted URL joining, DNS SSRF pinning, non-redirecting forwarding, safe header allowlists, SSE delta/done normalization, token usage extraction, bounded timeouts and global/per-org concurrency permits.
 - React + TypeScript management console with accessible sign-in/sign-out, current-user/role/organization display, live service health dashboard, Applications & Keys, Providers, Members and Audit views.
 - Docker Compose infrastructure for PostgreSQL, DragonflyDB, RabbitMQ and ClickHouse.
 
-Unified chat adapters, rate/quota/budget enforcement, usage ingestion and production observability remain planned.
+Rate/quota/budget enforcement, async usage ingestion and production observability remain planned.
 
 ## API architecture
 
