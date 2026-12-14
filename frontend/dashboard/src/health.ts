@@ -1,5 +1,5 @@
 export const services = {
-  gateway: { name: "Gateway", port: 2008, scope: "HTTP process" },
+  gateway: { name: "Gateway", port: 2008, scope: "HTTP and PostgreSQL" },
   "management-api": { name: "Management API", port: 3008, scope: "PostgreSQL and schema" },
 } as const;
 export type Service = keyof typeof services;

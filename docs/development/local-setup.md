@@ -13,6 +13,7 @@ test -f .env || cp .env.example .env
 docker compose config --quiet
 database/tests/run.sh
 python3 database/tests/management.py target/release/apiman-management-api
+python3 database/tests/gateway.py target/release/apiman-management-api target/release/apiman-gateway
 ```
 
 Database tests need Bash, Python 3, OpenSSL and a Docker daemon with pause support. Each suite creates a temporary PostgreSQL 17 instance and ignores the developer's `DATABASE_URL`. The SQL suite disables networking. The binary tests publish a random loopback port and connect the API directly. If you set `CARGO_TARGET_DIR`, adjust the binary path accordingly.
@@ -28,8 +29,9 @@ The binaries load an optional `.env` before starting Tokio. Existing process var
 | `GATEWAY_HOST`, `MANAGEMENT_HOST` | IP addresses, default `0.0.0.0`. Use `127.0.0.1` for loopback-only host processes. |
 | `GATEWAY_PORT`, `MANAGEMENT_PORT` | Valid range 1–65535. Defaults 2008 and 3008 respectively. Compose fixes the original service ports. |
 | `APIMAN_ENV` | Defaults to `development`. Use 1–64 ASCII letters, digits, dots, dashes or underscores. |
-| `DATABASE_URL` | Required for management startup. Use `postgres://USER:PASSWORD@HOST:5432/DATABASE` or `postgresql://`. Percent-encode credentials. Supported query keys are `sslmode`, `sslrootcert`, `sslcert` and `sslkey`. Production and prod require `sslmode=verify-full` and a trusted certificate. The local Compose database is for development. |
+| `DATABASE_URL` | Required for both management and gateway startup. Use `postgres://USER:PASSWORD@HOST:5432/DATABASE` or `postgresql://`. Percent-encode credentials. Supported query keys are `sslmode`, `sslrootcert`, `sslcert` and `sslkey`. Production and prod require `sslmode=verify-full` and a trusted certificate. The local Compose database is for development. |
 | `MANAGEMENT_DB_MAX_CONNECTIONS` | Pool size per management process, 1–100, default 10. Reserve database capacity for other services and administration. |
+| `GATEWAY_DB_MAX_CONNECTIONS` | Pool size per gateway process, 1–200, default 20. |
 | `MANAGEMENT_ALLOWED_ORIGINS` | Comma-separated exact `http(s)://host[:port]` browser origins allowed for `/api/v1` (no wildcards or paths). Defaults to `http://localhost:1008,http://127.0.0.1:1008` in non-production. Production requires explicit `https://` origins. |
 | `MANAGEMENT_COOKIE_SECURE` | `true` or `false`. Defaults to `true` in production (`production`/`prod`) and `false` in non-production so local `http://localhost:1008` sessions work over HTTP. Production refuses `false`. |
 | `MANAGEMENT_COOKIE_SAMESITE` | `lax` (default) or `strict`. |
@@ -42,6 +44,14 @@ The binaries load an optional `.env` before starting Tokio. Existing process var
 | `APIMAN_MASTER_KEY` | Secret >= 32 bytes used to derive the HMAC-SHA256 pepper for `api_keys.key_hash` and the AES-256-GCM KEK for `provider_connections.credential_ciphertext`. Production requires an explicit non-placeholder value; non-production falls back to a development key if unset. |
 | `APIMAN_MASTER_KEY_VERSION` | Active encryption key version label (1–32 safe ASCII chars, default `v1`) recorded on new and rotated provider credentials. |
 | `MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS` | `true` or `false` (default `false`). Allows non-production connection probes against `http://127.0.0.1` or `http://localhost` mock servers. Startup rejects `true` in `production`/`prod`. |
+| `GATEWAY_ALLOW_LOOPBACK_UPSTREAMS` | `true` or `false` (default `false`). Allows non-production gateway proxying against `http://127.0.0.1` or `http://localhost` mock servers. Startup rejects `true` in `production`/`prod`. |
+| `GATEWAY_CONNECT_TIMEOUT_MS` | TCP/TLS connect timeout per upstream request in ms (100–30000, default 5000). |
+| `GATEWAY_UPSTREAM_HEADER_TIMEOUT_MS` | Time allowed waiting for upstream HTTP response headers in ms (200–300000, default 30000). |
+| `GATEWAY_STREAM_IDLE_TIMEOUT_MS` | Idle timeout between streamed response chunks in ms (200–300000, default 30000). |
+| `GATEWAY_MAX_STREAM_DURATION_MS` | Total maximum lifetime of a streamed response in ms (500–3600000, default 300000). |
+| `GATEWAY_MAX_REQUEST_BODY_BYTES` | Maximum inbound request payload size in bytes (1024–52428800, default 10485760). |
+| `GATEWAY_MAX_CONCURRENT_REQUESTS` | Global gateway in-flight request semaphore limit (1–10000, default 256). |
+| `GATEWAY_MAX_CONCURRENT_PER_ORG` | Per-organization in-flight request semaphore limit (1–10000, default 64, `<= GATEWAY_MAX_CONCURRENT_REQUESTS`). |
 | `APIMAN_DASHBOARD_NETWORK` | The Compose dashboard sets this to `compose` for service DNS. Leave unset when running Vite on the host. It is read by the Vite server only. |
 
 For a host process, use the same development URL with the host changed from `postgres` to `127.0.0.1`. This Bash example reads the URL without echoing it or putting it in shell history. Use a dedicated database. The API will apply [pending migrations](../database/schema.md) before binding its socket.
@@ -97,7 +107,7 @@ curl -fsS http://localhost:3008/health/ready
 curl -fsS http://localhost:1008/
 ```
 
-Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. Management readiness checks the latest PostgreSQL migration record with a two-second deadline. Failure or probe saturation returns 503 with status `not_ready`. Liveness remains available during a runtime database outage. The gateway does not check PostgreSQL yet. Neither endpoint checks provider or queue access. The worker currently waits for Ctrl+C. The dashboard returns the sign-in screen until authenticated against `/api/v1/auth/login`.
+Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. Management readiness checks the latest PostgreSQL migration record with a two-second deadline; gateway readiness verifies that schema version `5` or newer is present in PostgreSQL with a two-second deadline (without running migrations itself). Failure or probe saturation returns 503 with status `not_ready`. Liveness remains available during a runtime database outage. Neither endpoint checks provider or queue access. The worker currently waits for Ctrl+C. The dashboard returns the sign-in screen until authenticated against `/api/v1/auth/login`.
 
 ## Dashboard connectivity
 

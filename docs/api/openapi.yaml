@@ -1,18 +1,21 @@
 openapi: 3.0.3
 info:
-  title: APIMAN management API
-  version: 0.4.0
+  title: APIMAN management and gateway API
+  version: 0.5.0
   description: |
     Public health endpoints, Phase 2A management authentication/RBAC endpoints,
     Phase 2B control-plane CRUD (organizations, members, applications, environments,
-    scoped API keys, audit logs), and Phase 3 provider catalog, envelope-encrypted
-    provider connections, rotation, testing and application assignments.
+    scoped API keys, audit logs), Phase 3 provider catalog, envelope-encrypted
+    provider connections, rotation, testing and application assignments, and
+    Phase 4 authenticated gateway transparent proxying under /api/{provider}/{path}.
     Each response carries fresh request and normalized correlation IDs.
     Unmatched paths and unsupported methods use the RoutingError response.
     Readiness failures retain their dedicated health body.
 servers:
   - url: http://localhost:3008
-    description: Local development
+    description: Local management API
+  - url: http://localhost:2008
+    description: Local data-plane gateway
 paths:
   /health/live:
     parameters:
@@ -1122,12 +1125,268 @@ paths:
           $ref: '#/components/responses/StandardError'
         '503':
           $ref: '#/components/responses/StandardError'
+  /api/{provider}/{path}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/ProviderSlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/ConnectionIdHeader'
+    get:
+      operationId: proxyProviderGet
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Transparently proxy a GET request to an assigned upstream provider
+      responses:
+        '200':
+          $ref: '#/components/responses/GatewayProxySuccess'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: proxyProviderPost
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Transparently proxy a POST request or SSE stream to an assigned upstream provider
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          $ref: '#/components/responses/GatewayProxySuccess'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '413':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
+          $ref: '#/components/responses/StandardError'
+    put:
+      operationId: proxyProviderPut
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Transparently proxy a PUT request to an assigned upstream provider
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          $ref: '#/components/responses/GatewayProxySuccess'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '413':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
+          $ref: '#/components/responses/StandardError'
+    patch:
+      operationId: proxyProviderPatch
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Transparently proxy a PATCH request to an assigned upstream provider
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          $ref: '#/components/responses/GatewayProxySuccess'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '413':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
+          $ref: '#/components/responses/StandardError'
+    delete:
+      operationId: proxyProviderDelete
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Transparently proxy a DELETE request to an assigned upstream provider
+      responses:
+        '200':
+          $ref: '#/components/responses/GatewayProxySuccess'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
+          $ref: '#/components/responses/StandardError'
+    head:
+      operationId: proxyProviderHead
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Transparently proxy a HEAD request to an assigned upstream provider
+      responses:
+        '200':
+          $ref: '#/components/responses/GatewayProxySuccess'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
+          $ref: '#/components/responses/StandardError'
+    options:
+      operationId: proxyProviderOptions
+      servers:
+        - url: http://localhost:2008
+      security:
+        - apiKeyBearer: []
+        - apiKeyHeader: []
+      summary: Transparently proxy an OPTIONS request to an assigned upstream provider
+      responses:
+        '200':
+          $ref: '#/components/responses/GatewayProxySuccess'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '405':
+          $ref: '#/components/responses/RoutingError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          $ref: '#/components/responses/StandardError'
+        '502':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+        '504':
+          $ref: '#/components/responses/StandardError'
 components:
   securitySchemes:
     sessionCookie:
       type: apiKey
       in: cookie
       name: apiman_session
+    apiKeyBearer:
+      type: http
+      scheme: bearer
+      description: Scoped APIMAN application key (apm_*) supplied as Authorization Bearer token.
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Scoped APIMAN application key (apm_*). Mutually exclusive with Authorization.
   parameters:
     Correlation:
       in: header
@@ -1178,6 +1437,28 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Identifier'
+    ProviderSlug:
+      in: path
+      name: provider
+      required: true
+      description: Provider catalog slug (e.g., wati, openrouter, sarvam, gemini, openai, openai-compatible).
+      schema:
+        type: string
+        pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+    ProxyPath:
+      in: path
+      name: path
+      required: true
+      description: Relative upstream path segment joined safely onto the connection base URL.
+      schema:
+        type: string
+    ConnectionIdHeader:
+      in: header
+      name: X-APIMAN-Connection-ID
+      required: false
+      description: Optional connection UUID disambiguating when multiple active connections are assigned to the application for the target provider.
+      schema:
+        $ref: '#/components/schemas/Identifier'
   responses:
     RoutingError:
       description: HTTP 404 for an unknown route or 405 for an unsupported method. A 405 also includes Allow.
@@ -1192,6 +1473,24 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ApiError'
+    GatewayProxySuccess:
+      description: Upstream status, safe allowlisted headers, and streamed/buffered response body preserved transparently.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+        X-Upstream-Request-ID:
+          description: Sanitized upstream X-Request-ID header when present.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            type: object
+        text/event-stream:
+          schema:
+            type: string
     StandardError:
       description: Standard JSON error envelope with server-generated request and correlation IDs.
       headers:
@@ -1793,12 +2092,20 @@ components:
                 - INVALID_REQUEST
                 - UNAUTHENTICATED
                 - INVALID_CREDENTIALS
+                - INVALID_API_KEY
+                - KEY_REVOKED
                 - FORBIDDEN
+                - SCOPE_DENIED
+                - PROVIDER_DISABLED
                 - CONFLICT
                 - CSRF_REJECTED
                 - PAYLOAD_TOO_LARGE
                 - UNSUPPORTED_MEDIA_TYPE
+                - UNSUPPORTED_CAPABILITY
                 - RATE_LIMITED
+                - CONCURRENCY_LIMIT_EXCEEDED
+                - UPSTREAM_UNAVAILABLE
+                - UPSTREAM_TIMEOUT
                 - SERVICE_UNAVAILABLE
                 - INTERNAL_ERROR
             message:
