@@ -1,9 +1,10 @@
 openapi: 3.0.3
 info:
   title: APIMAN management API
-  version: 0.1.1
+  version: 0.2.0
   description: |
-    Public health endpoints. Administrative operations have not shipped.
+    Public health endpoints and Phase 2A management authentication, session lifecycle,
+    and server-side RBAC verification endpoints.
     Each response carries fresh request and normalized correlation IDs.
     Unmatched paths and unsupported methods use the RoutingError response.
     Readiness failures retain their dedicated health body.
@@ -64,7 +65,227 @@ paths:
               schema:
                 $ref: '#/components/schemas/Health'
               example: {service: management-api, status: not_ready}
+  /api/v1/auth/login:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+    post:
+      operationId: loginManagementSession
+      security: []
+      summary: Authenticate with email and password and issue a rotated HttpOnly session cookie
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated session details and CSRF token.
+          headers:
+            Set-Cookie:
+              description: HttpOnly management session cookie (`apiman_session`).
+              schema:
+                type: string
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '413':
+          $ref: '#/components/responses/StandardError'
+        '415':
+          $ref: '#/components/responses/StandardError'
+        '429':
+          description: Login throttled due to repeated failures.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/auth/me:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+    get:
+      operationId: getCurrentManagementSession
+      security:
+        - sessionCookie: []
+      summary: Return the authenticated user, active organization, roles, permissions and CSRF token
+      responses:
+        '200':
+          description: Active session payload.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/auth/logout:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/CsrfToken'
+    post:
+      operationId: logoutManagementSession
+      security:
+        - sessionCookie: []
+      summary: Revoke the current session server-side and clear the session cookie
+      responses:
+        '204':
+          description: Session revoked.
+          headers:
+            Set-Cookie:
+              description: Clears `apiman_session` (`Max-Age=0`).
+              schema:
+                type: string
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/auth/active-organization:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/CsrfToken'
+    post:
+      operationId: setActiveOrganization
+      security:
+        - sessionCookie: []
+      summary: Switch the active organization for the current session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActiveOrganizationRequest'
+      responses:
+        '200':
+          description: Updated session payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/auth/sessions/revoke-all:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/CsrfToken'
+    post:
+      operationId: revokeAllOwnSessions
+      security:
+        - sessionCookie: []
+      summary: Revoke all active management sessions for the signed-in user
+      responses:
+        '200':
+          description: Count of revoked sessions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevokeResponse'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/access:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: getOrganizationAccess
+      security:
+        - sessionCookie: []
+      summary: Verify server-side organization access and effective role permissions
+      responses:
+        '200':
+          description: Effective role and permissions in the requested organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationAccess'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/members/{user_id}/sessions/revoke:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/CsrfToken'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/UserId'
+    post:
+      operationId: revokeOrganizationMemberSessions
+      security:
+        - sessionCookie: []
+      summary: Revoke active sessions for a member within the caller's authorized organization
+      responses:
+        '200':
+          description: Count of revoked sessions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevokeResponse'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: apiman_session
   parameters:
     Correlation:
       in: header
@@ -72,9 +293,41 @@ components:
       description: A single lowercase UUIDv4. Missing, repeated or invalid values fall back to the server request ID.
       schema:
         $ref: '#/components/schemas/Identifier'
+    CsrfToken:
+      in: header
+      name: X-CSRF-Token
+      required: true
+      description: Session-bound HMAC CSRF token returned by login or /api/v1/auth/me.
+      schema:
+        type: string
+    OrganizationId:
+      in: path
+      name: organization_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    UserId:
+      in: path
+      name: user_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
   responses:
     RoutingError:
       description: HTTP 404 for an unknown route or 405 for an unsupported method. A 405 also includes Allow.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    StandardError:
+      description: Standard JSON error envelope with server-generated request and correlation IDs.
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestId'
@@ -104,6 +357,125 @@ components:
       type: string
       format: uuid
       pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+          maxLength: 1024
+    ActiveOrganizationRequest:
+      type: object
+      additionalProperties: false
+      required: [organization_id]
+      properties:
+        organization_id:
+          $ref: '#/components/schemas/Identifier'
+    AuthUser:
+      type: object
+      required: [id, email, display_name, platform_role, platform_permissions]
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        platform_role:
+          type: string
+          enum: [user, super_admin]
+        platform_permissions:
+          type: array
+          items:
+            type: string
+    OrganizationMembership:
+      type: object
+      required: [organization_id, organization_name, organization_slug, role, role_label, permissions]
+      properties:
+        organization_id:
+          $ref: '#/components/schemas/Identifier'
+        organization_name:
+          type: string
+        organization_slug:
+          type: string
+        role:
+          type: string
+          enum: [owner, admin, developer, analyst, viewer]
+        role_label:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+    AuthSession:
+      type: object
+      required:
+        - user
+        - active_organization_id
+        - organizations
+        - csrf_token
+        - idle_expires_at
+        - absolute_expires_at
+      properties:
+        user:
+          $ref: '#/components/schemas/AuthUser'
+        active_organization_id:
+          allOf:
+            - $ref: '#/components/schemas/Identifier'
+          nullable: true
+        organizations:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationMembership'
+        csrf_token:
+          type: string
+        idle_expires_at:
+          type: string
+          format: date-time
+        absolute_expires_at:
+          type: string
+          format: date-time
+    RevokeResponse:
+      type: object
+      required: [revoked_count]
+      properties:
+        revoked_count:
+          type: integer
+          minimum: 0
+    OrganizationSummary:
+      type: object
+      required: [id, name, slug, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended]
+    OrganizationAccess:
+      type: object
+      required: [organization, role, role_label, permissions]
+      properties:
+        organization:
+          $ref: '#/components/schemas/OrganizationSummary'
+        role:
+          type: string
+          enum: [owner, admin, developer, analyst, viewer]
+        role_label:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
     ApiError:
       type: object
       required: [error]
@@ -114,7 +486,19 @@ components:
           properties:
             code:
               type: string
-              enum: [NOT_FOUND, METHOD_NOT_ALLOWED]
+              enum:
+                - NOT_FOUND
+                - METHOD_NOT_ALLOWED
+                - INVALID_REQUEST
+                - UNAUTHENTICATED
+                - INVALID_CREDENTIALS
+                - FORBIDDEN
+                - CSRF_REJECTED
+                - PAYLOAD_TOO_LARGE
+                - UNSUPPORTED_MEDIA_TYPE
+                - RATE_LIMITED
+                - SERVICE_UNAVAILABLE
+                - INTERNAL_ERROR
             message:
               type: string
             request_id:

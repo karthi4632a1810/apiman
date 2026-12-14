@@ -2,7 +2,7 @@
 
 **Unified API Management, Gateway & Intelligence Platform**
 
-APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The dashboard checks the gateway and management API in real time. Management startup applies PostgreSQL migrations. Provider proxying and usage metering are pending.
+APIMAN aims to let applications call providers with organization-issued keys while keeping upstream credentials on the server. **Development only.** The management API now includes operator bootstrap, Argon2id password authentication, opaque session cookies, CSRF protection and server-side RBAC, gating the live dashboard readiness console behind sign-in. Management startup applies PostgreSQL migrations. Provider proxying, application key issuance and usage metering remain pending.
 
 See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verification steps](docs/development/local-setup.md).
 
@@ -84,11 +84,12 @@ The current foundation includes the following components.
 - Rust workspace with separate gateway, management API and usage-worker packages.
 - Axum health endpoints and tracing. Management readiness checks PostgreSQL and the latest migration. Gateway readiness remains process-only.
 - Locked Rust and dashboard dependency graphs with CI checks.
-- [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route and connection ownership. Run `database/tests/run.sh` to verify them. The management API embeds and applies them automatically.
-- React + TypeScript service health dashboard with manual and automatic checks, filters and request details. History lasts for the current tab and resets on reload.
+- [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route/connection ownership and identity constraints. Run `database/tests/run.sh` to verify them. The management API embeds and applies them automatically.
+- Operator-only `bootstrap-admin` CLI, Argon2id password hashing, SHA-256 hashed PostgreSQL sessions, `HttpOnly` cookie + HMAC CSRF protection, per-email/IP login throttling, transactional audit logging and separate platform/organization RBAC.
+- React + TypeScript management console with accessible sign-in/sign-out, current-user/role/organization display and live service health dashboard with manual and automatic checks, filters and request details. History lasts for the current tab and resets on reload.
 - Docker Compose infrastructure for PostgreSQL, DragonflyDB, RabbitMQ and ClickHouse.
 
-Provider proxying, API-key authentication, credential encryption, policy enforcement, rate limiting, usage ingestion and production observability remain planned.
+Application key issuance, provider credential vaulting/proxying, rate limiting, usage ingestion and production observability remain planned.
 
 ## API architecture
 

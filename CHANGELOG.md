@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added Phase 2A management identity and authentication: migration 0003 (`platform_role`, case-insensitive unique email, `analyst` role and membership status, `system_bootstrap`, `management_sessions`, `audit_logs.correlation_id`), operator-only `bootstrap-admin` CLI, Argon2id hashing/verification, rotated SHA-256 session cookies, strict origin/CSRF checks, login throttling, separate platform and tenant RBAC, and transactional audit logging.
+- Added accessible sign-in, current-user/role/organization display, organization switching and sign-out to the React dashboard behind a separate `/api/v1/` Vite proxy while keeping `/status/*` health proxies unauthenticated.
 - Replaced the static overview with live gateway and management readiness checks, a bounded history, issue filters and copyable request details. Vite and Compose now serve two same-origin health routes.
 - The gateway and management API return request and correlation IDs. Route misses and unsupported methods have a shared JSON error body. All three Rust services emit JSON logs.
 - The management API now validates `DATABASE_URL`, opens a bounded SQLx pool and applies embedded migrations before serving HTTP. Review [manual schema adoption](docs/database/schema.md#existing-manual-installations) before starting against a pre-existing database.

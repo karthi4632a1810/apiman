@@ -30,6 +30,15 @@ The binaries load an optional `.env` before starting Tokio. Existing process var
 | `APIMAN_ENV` | Defaults to `development`. Use 1–64 ASCII letters, digits, dots, dashes or underscores. |
 | `DATABASE_URL` | Required for management startup. Use `postgres://USER:PASSWORD@HOST:5432/DATABASE` or `postgresql://`. Percent-encode credentials. Supported query keys are `sslmode`, `sslrootcert`, `sslcert` and `sslkey`. Production and prod require `sslmode=verify-full` and a trusted certificate. The local Compose database is for development. |
 | `MANAGEMENT_DB_MAX_CONNECTIONS` | Pool size per management process, 1–100, default 10. Reserve database capacity for other services and administration. |
+| `MANAGEMENT_ALLOWED_ORIGINS` | Comma-separated exact `http(s)://host[:port]` browser origins allowed for `/api/v1` (no wildcards or paths). Defaults to `http://localhost:1008,http://127.0.0.1:1008` in non-production. Production requires explicit `https://` origins. |
+| `MANAGEMENT_COOKIE_SECURE` | `true` or `false`. Defaults to `true` in production (`production`/`prod`) and `false` in non-production so local `http://localhost:1008` sessions work over HTTP. Production refuses `false`. |
+| `MANAGEMENT_COOKIE_SAMESITE` | `lax` (default) or `strict`. |
+| `MANAGEMENT_SESSION_IDLE_SECS` | Sliding idle expiry window in seconds (5–604800, default 28800). |
+| `MANAGEMENT_SESSION_ABSOLUTE_SECS` | Maximum session lifetime in seconds (5–2592000, default 86400; must be >= idle). |
+| `MANAGEMENT_SESSION_RENEW_INTERVAL_SECS` | Minimum seconds between sliding idle extensions (1–86400, default 300). |
+| `MANAGEMENT_LOGIN_MAX_ATTEMPTS` | Failed login threshold before lockout (1–100, default 5). |
+| `MANAGEMENT_LOGIN_WINDOW_SECS` | Failure counting window in seconds (5–86400, default 300). |
+| `MANAGEMENT_LOGIN_LOCKOUT_SECS` | Lockout duration in seconds (1–86400, default 60). |
 | `APIMAN_DASHBOARD_NETWORK` | The Compose dashboard sets this to `compose` for service DNS. Leave unset when running Vite on the host. It is read by the Vite server only. |
 
 For a host process, use the same development URL with the host changed from `postgres` to `127.0.0.1`. This Bash example reads the URL without echoing it or putting it in shell history. Use a dedicated database. The API will apply [pending migrations](../database/schema.md) before binding its socket.
@@ -40,6 +49,36 @@ docker compose up -d --wait postgres
   read -r -s -p "Enter the local PostgreSQL URL " DATABASE_URL || exit 1
   export DATABASE_URL
   cargo run --locked -p apiman-management-api
+)
+```
+
+## Initial administrator bootstrap
+
+APIMAN ships with no default users or default passwords. Before signing in on a fresh database, an operator must initialize the first organization, `super_admin` user and `owner` membership using `bootstrap-admin`. Command-line password flags (`--password`, `-p`) are rejected, and re-running bootstrap after initialization fails safely.
+
+With Docker Compose running:
+
+```bash
+(
+  read -r -s -p "Initial admin password (12-128 chars): " APIMAN_PW || exit 1
+  printf '%s\n' "$APIMAN_PW" | docker compose exec -T management-api \
+    /usr/local/bin/apiman-service bootstrap-admin \
+    --organization-name "Primary Organization" \
+    --organization-slug "primary-org" \
+    --email "admin@example.com" \
+    --display-name "Platform Admin" \
+    --password-stdin
+)
+```
+
+Or with the host binary (passing JSON over stdin without keeping secrets in shell history):
+
+```bash
+(
+  read -r -s -p "Initial admin password (12-128 chars): " APIMAN_PW || exit 1
+  printf '{"organization_name":"Primary Organization","organization_slug":"primary-org","email":"admin@example.com","display_name":"Platform Admin","password":%s}\n' \
+    "$(python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' <<<"$APIMAN_PW")" \
+    | target/release/apiman-management-api bootstrap-admin --stdin-json
 )
 ```
 
@@ -55,17 +94,18 @@ curl -fsS http://localhost:3008/health/ready
 curl -fsS http://localhost:1008/
 ```
 
-Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. Management readiness checks the latest PostgreSQL migration record with a two-second deadline. Failure or probe saturation returns 503 with status `not_ready`. Liveness remains available during a runtime database outage. The gateway does not check PostgreSQL yet. Neither endpoint checks provider or queue access. The worker currently waits for Ctrl+C. The dashboard should return the APIMAN Console HTML.
+Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. Management readiness checks the latest PostgreSQL migration record with a two-second deadline. Failure or probe saturation returns 503 with status `not_ready`. Liveness remains available during a runtime database outage. The gateway does not check PostgreSQL yet. Neither endpoint checks provider or queue access. The worker currently waits for Ctrl+C. The dashboard returns the sign-in screen until authenticated against `/api/v1/auth/login`.
 
 ## Dashboard connectivity
 
-The browser requests two same-origin paths. Vite development and preview servers forward GET requests to fixed readiness endpoints. A separate static host for `dist/` needs equivalent reverse proxy rules. Disable caching, pass the correlation ID, preserve response status and both ID headers, and omit credentials.
+The browser uses two separate same-origin proxy paths in Vite (`vite.config.ts`). A separate static host for `dist/` needs equivalent reverse proxy rules:
 
-| Browser path | Local backend | Compose backend |
-|---|---|---|
-| `/status/gateway` | `http://127.0.0.1:2008/health/ready` | `http://gateway:2008/health/ready` |
-| `/status/management-api` | `http://127.0.0.1:3008/health/ready` | `http://management-api:3008/health/ready` |
+| Browser path | Local backend | Compose backend | Purpose |
+|---|---|---|---|
+| `/status/gateway` | `http://127.0.0.1:2008/health/ready` | `http://gateway:2008/health/ready` | Fixed GET-only readiness proxy (`credentials: "omit"`, strips all headers except `host`, `accept`, `x-correlation-id`). |
+| `/status/management-api` | `http://127.0.0.1:3008/health/ready` | `http://management-api:3008/health/ready` | Fixed GET-only readiness proxy (`credentials: "omit"`, strips all headers except `host`, `accept`, `x-correlation-id`). |
+| `/api/v1/*` | `http://127.0.0.1:3008/api/v1/*` | `http://management-api:3008/api/v1/*` | Credentialed control-plane API proxy (`credentials: "same-origin"`, preserves `Origin`, `Cookie`, `X-CSRF-Token`, `Sec-Fetch-Site`, `X-Correlation-ID`). |
 
-Use Compose for port 1008 on Linux hosts that restrict unprivileged ports below 1024. The browser measures elapsed time including the dashboard proxy. Checks run on page load and 30 seconds after the previous round completes. Switch off automatic checks to refresh manually. Gray history marks are unrecorded slots. Only the latest 30 rounds are held in memory. No usage-worker status or traffic counts are inferred.
+Use Compose for port 1008 on Linux hosts that restrict unprivileged ports below 1024. The browser measures elapsed time including the dashboard proxy. Once signed in, readiness checks run on load and 30 seconds after the previous round completes. Switch off automatic checks to refresh manually. Gray history marks are unrecorded slots. Only the latest 30 rounds are held in memory. No usage-worker status or traffic counts are inferred.
 
 On localhost or HTTPS, the browser sends a shared correlation ID for each pair of checks. When browser UUID generation is unavailable, each service supplies its own ID. If clipboard access is unavailable, select the full ID in an expanded row. Search the logs for its value, for example with `docker compose logs --no-log-prefix gateway management-api | grep -F 'PASTE_ID_HERE'`.
