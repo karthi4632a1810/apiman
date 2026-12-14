@@ -8,9 +8,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from contextlib import contextmanager
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
@@ -277,6 +279,16 @@ class ManagementTest(unittest.TestCase):
                 },
             ),
             (
+                "MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS",
+                {
+                    "APIMAN_ENV": "production",
+                    "DATABASE_URL": self.url.replace("sslmode=disable", "sslmode=verify-full"),
+                    "MANAGEMENT_ALLOWED_ORIGINS": "https://console.example.invalid",
+                    "APIMAN_MASTER_KEY": "test-production-master-key-at-least-32-bytes",
+                    "MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS": "true",
+                },
+            ),
+            (
                 "authentication failed",
                 {"DATABASE_URL": self.url.replace(self.password, self.password + "x")},
             ),
@@ -321,7 +333,7 @@ class ManagementTest(unittest.TestCase):
             ]
 
         self.assertEqual(schema("legacy"), schema("reference"))
-        self.assertEqual(self.sql("SELECT count(*) FROM providers", "legacy"), "4")
+        self.assertEqual(self.sql("SELECT count(*) FROM providers", "legacy"), "6")
         history = self.sql(
             "COPY (SELECT version, description, success, checksum, -1 "
             "FROM public._sqlx_migrations ORDER BY version) TO STDOUT",
@@ -1344,17 +1356,382 @@ class ManagementTest(unittest.TestCase):
             self.assertNotIn(s, log_output)
             self.assertNotIn(s, audit_db_dump)
 
+    def test_provider_catalog_envelope_vault_tamper_rotation_mock_test_and_assignment(self):
+        self.sql("CREATE DATABASE vault_db")
+        url = self.url.replace("/postgres?", "/vault_db?")
+        owner_pw = "VaultOwnerPass#2026"
+        dev_pw = "VaultDevPass#2026"
+        master_key = secrets.token_hex(32)
+        secret_1 = "sk-or-mock-secret-one-" + secrets.token_hex(12)
+        secret_2 = "sk-or-mock-secret-two-" + secrets.token_hex(12)
+
+        boot = self.run_cli(
+            "bootstrap-admin",
+            "--stdin-json",
+            stdin_text=json.dumps(
+                {
+                    "organization_name": "Vault Alpha",
+                    "organization_slug": "vault-alpha",
+                    "email": "owner@vault.test",
+                    "display_name": "Vault Owner",
+                    "password": owner_pw,
+                }
+            ),
+            DATABASE_URL=url,
+        )
+        self.assertEqual(boot.returncode, 0, boot.stderr)
+
+        observed = []
+
+        class MockProviderHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                observed.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                        "gemini": self.headers.get("x-goog-api-key"),
+                        "sarvam": self.headers.get("api-subscription-key"),
+                    }
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"data":[]}')
+
+            def log_message(self, format, *args):
+                pass
+
+        mock_server = ThreadingHTTPServer(("127.0.0.1", 0), MockProviderHandler)
+        mock_port = mock_server.server_address[1]
+        mock_thread = threading.Thread(target=mock_server.serve_forever, daemon=True)
+        mock_thread.start()
+        self.addCleanup(mock_server.shutdown)
+        self.addCleanup(mock_server.server_close)
+
+        with self.service(
+            DATABASE_URL=url,
+            APIMAN_MASTER_KEY=master_key,
+            MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS="true",
+            secret_sentinels=(owner_pw, dev_pw, master_key, secret_1, secret_2),
+        ) as port:
+            self.wait_ready(port)
+
+            def api(path, method="GET", token=None, csrf=None, payload=None):
+                hdrs = {}
+                if token:
+                    hdrs["Cookie"] = f"apiman_session={token}"
+                if method != "GET":
+                    hdrs["Origin"] = "http://localhost:1008"
+                    if csrf:
+                        hdrs["X-CSRF-Token"] = csrf
+                body_str = None
+                if payload is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    body_str = json.dumps(payload)
+                c, _, raw = request(port, path, method=method, body=body_str, headers=hdrs)
+                return c, json.loads(raw) if raw else None
+
+            _, _, owner_session, owner_tok = self.login(port, "owner@vault.test", owner_pw)
+            owner_csrf = owner_session["csrf_token"]
+            org_a = owner_session["active_organization_id"]
+
+            # Create second tenant and Org A developer.
+            c, org_b_obj = api(
+                "/api/v1/organizations",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "Vault Beta", "slug": "vault-beta"},
+            )
+            self.assertEqual(c, 201)
+            org_b = org_b_obj["id"]
+
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/members",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "email": "dev@vault.test",
+                    "display_name": "Vault Dev",
+                    "role": "developer",
+                    "password": dev_pw,
+                },
+            )
+            self.assertEqual(c, 201)
+            _, _, dev_session, dev_tok = self.login(port, "dev@vault.test", dev_pw)
+            dev_csrf = dev_session["csrf_token"]
+
+            # 1. Six-provider catalog returned.
+            c, catalog = api("/api/v1/providers", "GET", owner_tok)
+            self.assertEqual(c, 200)
+            slugs = {item["slug"] for item in catalog["items"]}
+            self.assertEqual(
+                slugs,
+                {"wati", "openrouter", "sarvam", "gemini", "openai", "openai-compatible"},
+            )
+
+            # 2. SSRF blocks metadata IP and http:// non-loopback.
+            for bad_url in [
+                "https://169.254.169.254/latest",
+                "https://10.0.0.5/api",
+                "http://openrouter.ai/api",
+            ]:
+                c, _ = api(
+                    f"/api/v1/organizations/{org_a}/provider-connections",
+                    "POST",
+                    owner_tok,
+                    owner_csrf,
+                    {
+                        "provider_slug": "openrouter",
+                        "name": "Bad SSRF",
+                        "base_url": bad_url,
+                        "credential": secret_1,
+                    },
+                )
+                self.assertEqual(c, 400)
+
+            # 3. Create two connections to the same provider in Org A.
+            c, conn1 = api(
+                f"/api/v1/organizations/{org_a}/provider-connections",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "provider_slug": "openrouter",
+                    "name": "Mock OpenRouter 1",
+                    "base_url": f"http://127.0.0.1:{mock_port}",
+                    "credential": secret_1,
+                },
+            )
+            self.assertEqual(c, 201)
+            conn1_id = conn1["id"]
+
+            c, conn2 = api(
+                f"/api/v1/organizations/{org_a}/provider-connections",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "provider_slug": "openrouter",
+                    "name": "Mock OpenRouter 2",
+                    "base_url": f"http://127.0.0.1:{mock_port}",
+                    "credential": secret_2,
+                },
+            )
+            self.assertEqual(c, 201)
+            conn2_id = conn2["id"]
+
+            # Verify ciphertext format, distinctness, and redaction.
+            c, conn_list = api(
+                f"/api/v1/organizations/{org_a}/provider-connections",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(conn_list["items"]), 2)
+            self.assertNotIn(secret_1, json.dumps(conn_list))
+            self.assertNotIn(secret_2, json.dumps(conn_list))
+            self.assertNotIn("credential_ciphertext", json.dumps(conn_list))
+
+            cipher_hex_1 = self.sql(
+                f"SELECT encode(credential_ciphertext, 'hex') FROM provider_connections WHERE id = '{conn1_id}'",
+                "vault_db",
+            )
+            cipher_hex_2 = self.sql(
+                f"SELECT encode(credential_ciphertext, 'hex') FROM provider_connections WHERE id = '{conn2_id}'",
+                "vault_db",
+            )
+            self.assertTrue(cipher_hex_1.startswith("01"))
+            self.assertTrue(cipher_hex_2.startswith("01"))
+            self.assertNotEqual(cipher_hex_1, cipher_hex_2)
+
+            # Developer cannot manage connections (403).
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/provider-connections/{conn1_id}/test",
+                "POST",
+                dev_tok,
+                dev_csrf,
+            )
+            self.assertEqual(c, 403)
+
+            # 4. Probe conn1 -> mock receives exact Authorization: Bearer <secret_1>.
+            c, test_res = api(
+                f"/api/v1/organizations/{org_a}/provider-connections/{conn1_id}/test",
+                "POST",
+                owner_tok,
+                owner_csrf,
+            )
+            self.assertEqual(c, 200)
+            self.assertTrue(test_res["ok"])
+            self.assertEqual(test_res["outcome"], "reachable_authenticated")
+            self.assertEqual(test_res["upstream_status"], 200)
+            self.assertEqual(len(observed), 1)
+            self.assertEqual(observed[0]["path"], "/v1/models")
+            self.assertEqual(observed[0]["auth"], f"Bearer {secret_1}")
+
+            # 5. Tamper 1 byte of ciphertext in DB -> decryption_failed, mock NOT called, status='invalid'.
+            self.sql(
+                f"UPDATE provider_connections SET credential_ciphertext = set_byte(credential_ciphertext, 10, get_byte(credential_ciphertext, 10) # 255) WHERE id = '{conn1_id}'",
+                "vault_db",
+            )
+            c, tamper_res = api(
+                f"/api/v1/organizations/{org_a}/provider-connections/{conn1_id}/test",
+                "POST",
+                owner_tok,
+                owner_csrf,
+            )
+            self.assertEqual(c, 200)
+            self.assertFalse(tamper_res["ok"])
+            self.assertEqual(tamper_res["outcome"], "decryption_failed")
+            self.assertEqual(len(observed), 1)
+            self.assertEqual(
+                self.sql(f"SELECT status FROM provider_connections WHERE id = '{conn1_id}'", "vault_db"),
+                "invalid",
+            )
+
+            # 6. Rotate credential -> version increments, status restored, mock receives secret_2.
+            c, rotated = api(
+                f"/api/v1/organizations/{org_a}/provider-connections/{conn1_id}/rotate",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"credential": secret_2},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(rotated["credential_version"], 2)
+            self.assertEqual(rotated["status"], "active")
+
+            c, retest = api(
+                f"/api/v1/organizations/{org_a}/provider-connections/{conn1_id}/test",
+                "POST",
+                owner_tok,
+                owner_csrf,
+            )
+            self.assertEqual(c, 200)
+            self.assertTrue(retest["ok"])
+            self.assertEqual(len(observed), 2)
+            self.assertEqual(observed[1]["auth"], f"Bearer {secret_2}")
+
+            # 7. Application connection assignment + cross-tenant denial.
+            c, app_a = api(
+                f"/api/v1/organizations/{org_a}/applications",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "AI Consumer", "slug": "ai-consumer"},
+            )
+            self.assertEqual(c, 201)
+            app_a_id = app_a["id"]
+
+            c, app_b = api(
+                f"/api/v1/organizations/{org_b}/applications",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "Beta Consumer", "slug": "beta-consumer"},
+            )
+            self.assertEqual(c, 201)
+            app_b_id = app_b["id"]
+
+            c, assigned = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/provider-connections",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"provider_connection_id": conn1_id},
+            )
+            self.assertEqual(c, 201)
+            self.assertEqual(assigned["provider_connection_id"], conn1_id)
+
+            # Cross-tenant assignment of Org A connection to Org B app returns 404.
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/applications/{app_b_id}/provider-connections",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"provider_connection_id": conn1_id},
+            )
+            self.assertEqual(c, 404)
+
+            # Cross-tenant read of Org A connection under Org B returns 404.
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/provider-connections/{conn1_id}",
+                "GET",
+                owner_tok,
+            )
+            self.assertEqual(c, 404)
+
+            c, assigned_list = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/provider-connections",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(assigned_list["items"]), 1)
+
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/provider-connections/{conn1_id}",
+                "DELETE",
+                owner_tok,
+                owner_csrf,
+            )
+            self.assertEqual(c, 204)
+
+            # Audit trail check without plaintext secrets.
+            c, audit_resp = api(
+                f"/api/v1/organizations/{org_a}/audit-logs?limit=50",
+                "GET",
+                owner_tok,
+            )
+            self.assertEqual(c, 200)
+            actions = {item["action"] for item in audit_resp["items"]}
+            for expected in [
+                "provider_connection.created",
+                "provider_connection.tested",
+                "provider_connection.rotated",
+                "application.provider_connection_assigned",
+                "application.provider_connection_unassigned",
+            ]:
+                self.assertIn(expected, actions)
+
+        # Verify default service instance (without MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS) blocks loopback URLs.
+        with self.service(DATABASE_URL=url, APIMAN_MASTER_KEY=master_key) as default_port:
+            self.wait_ready(default_port)
+            _, _, s, tok = self.login(default_port, "owner@vault.test", owner_pw)
+            hdrs = {
+                "Cookie": f"apiman_session={tok}",
+                "Origin": "http://localhost:1008",
+                "X-CSRF-Token": s["csrf_token"],
+                "Content-Type": "application/json",
+            }
+            c, _, _ = request(
+                default_port,
+                f"/api/v1/organizations/{s['active_organization_id']}/provider-connections",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "provider_slug": "openrouter",
+                        "name": "Loopback Blocked",
+                        "base_url": f"http://127.0.0.1:{mock_port}",
+                        "credential": secret_1,
+                    }
+                ),
+                headers=hdrs,
+            )
+            self.assertEqual(c, 400)
+
     def test_migrations_outage_recovery_and_drift(self):
         with self.service() as first, self.service() as second:
             self.wait_ready(first)
             self.wait_ready(second)
-            self.assertEqual(self.sql("SELECT count(*) FROM providers"), "4")
+            self.assertEqual(self.sql("SELECT count(*) FROM providers"), "6")
             self.assertEqual(
                 self.sql(
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3,4",
+                "1,2,3,4,5",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -1390,7 +1767,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 4")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 5")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass

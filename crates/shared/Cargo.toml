@@ -6,15 +6,20 @@ license.workspace = true
 
 [features]
 http = ["dep:axum", "dep:uuid"]
+crypto = ["dep:aes-gcm", "dep:hmac", "dep:sha2", "dep:uuid", "dep:zeroize"]
 
 [dependencies]
+aes-gcm = { workspace = true, optional = true }
 anyhow.workspace = true
 axum = { workspace = true, optional = true }
 dotenvy.workspace = true
+hmac = { workspace = true, optional = true }
 serde.workspace = true
+sha2 = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

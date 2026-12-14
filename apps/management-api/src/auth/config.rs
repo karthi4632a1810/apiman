@@ -1,7 +1,8 @@
 use anyhow::{Result, anyhow, bail, ensure};
+use apiman_shared::crypto::EnvelopeVault;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use std::{collections::HashSet, env, fmt};
+use std::{collections::HashSet, env, fmt, sync::Arc};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -38,9 +39,11 @@ pub struct AuthConfig {
     pub login_window_secs: u64,
     pub login_lockout_secs: u64,
     pub api_key_pepper: Zeroizing<[u8; 32]>,
+    pub vault: Arc<EnvelopeVault>,
+    pub allow_loopback_upstreams: bool,
 }
 
-// Never expose api_key_pepper in Debug output.
+// Never expose api_key_pepper or vault KEK in Debug output.
 impl fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthConfig")
@@ -57,6 +60,8 @@ impl fmt::Debug for AuthConfig {
             .field("login_window_secs", &self.login_window_secs)
             .field("login_lockout_secs", &self.login_lockout_secs)
             .field("api_key_pepper", &"<redacted>")
+            .field("vault", &self.vault)
+            .field("allow_loopback_upstreams", &self.allow_loopback_upstreams)
             .finish()
     }
 }
@@ -78,8 +83,10 @@ impl AuthConfig {
         let window_secs = apiman_shared::env_or_default("MANAGEMENT_LOGIN_WINDOW_SECS", "300")?;
         let lockout_secs = apiman_shared::env_or_default("MANAGEMENT_LOGIN_LOCKOUT_SECS", "60")?;
         let master_key_raw = optional_var("APIMAN_MASTER_KEY")?.map(Zeroizing::new);
+        let key_version = apiman_shared::env_or_default("APIMAN_MASTER_KEY_VERSION", "v1")?;
+        let allow_loopback_raw = optional_var("MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS")?;
 
-        Self::parse_with_master_key(
+        Self::parse_full(
             is_production,
             allowed_origins_raw.as_deref(),
             cookie_secure_raw.as_deref(),
@@ -91,6 +98,8 @@ impl AuthConfig {
             &window_secs,
             &lockout_secs,
             master_key_raw.as_deref().map(|s| s.as_str()),
+            &key_version,
+            allow_loopback_raw.as_deref(),
         )
     }
 
@@ -113,7 +122,7 @@ impl AuthConfig {
         } else {
             None
         };
-        Self::parse_with_master_key(
+        Self::parse_full(
             is_production,
             allowed_origins_raw,
             cookie_secure_raw,
@@ -125,9 +134,12 @@ impl AuthConfig {
             window_secs,
             lockout_secs,
             test_master,
+            "v1",
+            None,
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn parse_with_master_key(
         is_production: bool,
@@ -141,6 +153,39 @@ impl AuthConfig {
         window_secs: &str,
         lockout_secs: &str,
         master_key_raw: Option<&str>,
+    ) -> Result<Self> {
+        Self::parse_full(
+            is_production,
+            allowed_origins_raw,
+            cookie_secure_raw,
+            cookie_samesite,
+            idle_secs,
+            absolute_secs,
+            renew_secs,
+            max_attempts,
+            window_secs,
+            lockout_secs,
+            master_key_raw,
+            "v1",
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse_full(
+        is_production: bool,
+        allowed_origins_raw: Option<&str>,
+        cookie_secure_raw: Option<&str>,
+        cookie_samesite: &str,
+        idle_secs: &str,
+        absolute_secs: &str,
+        renew_secs: &str,
+        max_attempts: &str,
+        window_secs: &str,
+        lockout_secs: &str,
+        master_key_raw: Option<&str>,
+        key_version: &str,
+        allow_loopback_raw: Option<&str>,
     ) -> Result<Self> {
         let allowed_origins = match allowed_origins_raw {
             Some(raw) if !raw.trim().is_empty() => parse_origins(raw, is_production)?,
@@ -210,7 +255,19 @@ impl AuthConfig {
             "MANAGEMENT_LOGIN_LOCKOUT_SECS must be between 1 and 86400",
         )?;
 
-        let api_key_pepper = derive_api_key_pepper(master_key_raw, is_production)?;
+        let (api_key_pepper, master_material) = derive_key_material(master_key_raw, is_production)?;
+        let vault = Arc::new(EnvelopeVault::new(&master_material, key_version.trim())?);
+        let allow_loopback_upstreams = match allow_loopback_raw.map(str::trim) {
+            None | Some("") | Some("false") => false,
+            Some("true") => {
+                ensure!(
+                    !is_production,
+                    "MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS cannot be true in production"
+                );
+                true
+            }
+            Some(_) => bail!("MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS must be true or false"),
+        };
 
         Ok(Self {
             allowed_origins,
@@ -223,6 +280,8 @@ impl AuthConfig {
             login_window_secs,
             login_lockout_secs,
             api_key_pepper,
+            vault,
+            allow_loopback_upstreams,
         })
     }
 
@@ -231,10 +290,10 @@ impl AuthConfig {
     }
 }
 
-fn derive_api_key_pepper(
+fn derive_key_material(
     master_key_raw: Option<&str>,
     is_production: bool,
-) -> Result<Zeroizing<[u8; 32]>> {
+) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<String>)> {
     let trimmed = master_key_raw.map(str::trim).filter(|s| !s.is_empty());
     let key_material = match trimmed {
         Some(value) => {
@@ -269,7 +328,7 @@ fn derive_api_key_pepper(
     let digest = mac.finalize().into_bytes();
     let mut pepper = Zeroizing::new([0u8; 32]);
     pepper.copy_from_slice(&digest);
-    Ok(pepper)
+    Ok((pepper, Zeroizing::new(key_material.to_owned())))
 }
 
 fn optional_var(key: &str) -> Result<Option<String>> {
@@ -494,5 +553,24 @@ mod tests {
         .unwrap();
         assert_ne!(dev_a.api_key_pepper.as_ref(), dev_b.api_key_pepper.as_ref());
         assert!(!format!("{dev_a:?}").contains("custom-dev-master-key"));
+
+        assert!(
+            AuthConfig::parse_full(
+                true,
+                Some("https://apiman.example.com"),
+                Some("true"),
+                "lax",
+                "28800",
+                "86400",
+                "300",
+                "5",
+                "300",
+                "60",
+                Some("test-production-master-key-at-least-32-bytes"),
+                "v1",
+                Some("true"),
+            )
+            .is_err()
+        );
     }
 }

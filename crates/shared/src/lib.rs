@@ -5,6 +5,8 @@ use std::{
 };
 use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
 
+#[cfg(feature = "crypto")]
+pub mod crypto;
 #[cfg(feature = "http")]
 pub mod http;
 

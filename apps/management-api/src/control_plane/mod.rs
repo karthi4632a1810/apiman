@@ -2,6 +2,7 @@ pub mod applications;
 pub mod audit;
 pub mod keys;
 pub mod organizations;
+pub mod providers;
 
 use crate::auth::AuthState;
 use axum::{
@@ -63,5 +64,6 @@ pub fn router(state: AuthState) -> Router {
             "/organizations/{organization_id}/audit-logs",
             get(audit::list_audit_logs),
         )
-        .with_state(state)
+        .with_state(state.clone())
+        .merge(providers::router(state))
 }
