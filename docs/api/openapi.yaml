@@ -1,10 +1,11 @@
 openapi: 3.0.3
 info:
   title: APIMAN management API
-  version: 0.2.0
+  version: 0.3.0
   description: |
-    Public health endpoints and Phase 2A management authentication, session lifecycle,
-    and server-side RBAC verification endpoints.
+    Public health endpoints, Phase 2A management authentication/RBAC endpoints,
+    and Phase 2B control-plane CRUD for organizations, members, applications,
+    environments, scoped API keys and audit log inspection.
     Each response carries fresh request and normalized correlation IDs.
     Unmatched paths and unsupported methods use the RoutingError response.
     Readiness failures retain their dedicated health body.
@@ -136,13 +137,6 @@ paths:
       responses:
         '200':
           description: Active session payload.
-          headers:
-            X-Request-ID:
-              $ref: '#/components/headers/RequestId'
-            X-Correlation-ID:
-              $ref: '#/components/headers/CorrelationId'
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -165,17 +159,6 @@ paths:
       responses:
         '204':
           description: Session revoked.
-          headers:
-            Set-Cookie:
-              description: Clears `apiman_session` (`Max-Age=0`).
-              schema:
-                type: string
-            X-Request-ID:
-              $ref: '#/components/headers/RequestId'
-            X-Correlation-ID:
-              $ref: '#/components/headers/CorrelationId'
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
         '401':
           $ref: '#/components/responses/StandardError'
         '403':
@@ -234,6 +217,133 @@ paths:
           $ref: '#/components/responses/StandardError'
         '503':
           $ref: '#/components/responses/StandardError'
+  /api/v1/organizations:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+    get:
+      operationId: listOrganizations
+      security:
+        - sessionCookie: []
+      summary: List organizations for the signed-in user or platform (Super Admin)
+      parameters:
+        - in: query
+          name: scope
+          schema:
+            type: string
+            enum: [mine, platform]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Organization list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: createOrganization
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Create a new organization and assign the Super Admin creator as owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrganizationRequest'
+      responses:
+        '201':
+          description: Created organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationItem'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/CsrfToken'
+    patch:
+      operationId: updateOrganization
+      security:
+        - sessionCookie: []
+      summary: Update organization name (Organization Owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrganizationRequest'
+      responses:
+        '200':
+          description: Updated organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationItem'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/platform/organizations/{organization_id}/status:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/CsrfToken'
+    patch:
+      operationId: updateOrganizationStatusPlatform
+      security:
+        - sessionCookie: []
+      summary: Activate or suspend an organization (Platform Super Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrganizationStatusRequest'
+      responses:
+        '200':
+          description: Updated organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationItem'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
   /api/v1/organizations/{organization_id}/access:
     parameters:
       - $ref: '#/components/parameters/Correlation'
@@ -256,6 +366,94 @@ paths:
           $ref: '#/components/responses/StandardError'
         '503':
           $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/members:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listOrganizationMembers
+      security:
+        - sessionCookie: []
+      summary: List members of an organization
+      responses:
+        '200':
+          description: Organization members.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: addOrganizationMember
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Add or invite a user to an organization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddMemberRequest'
+      responses:
+        '201':
+          description: Added organization member.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberItem'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/members/{user_id}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/CsrfToken'
+    patch:
+      operationId: updateOrganizationMember
+      security:
+        - sessionCookie: []
+      summary: Update a member's organization role or membership status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMemberRequest'
+      responses:
+        '200':
+          description: Updated member.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberItem'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
   /api/v1/organizations/{organization_id}/members/{user_id}/sessions/revoke:
     parameters:
       - $ref: '#/components/parameters/Correlation'
@@ -274,6 +472,377 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RevokeResponse'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listApplications
+      security:
+        - sessionCookie: []
+      summary: List applications and environments in an organization
+      responses:
+        '200':
+          description: Application list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: createApplication
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Create an application in an organization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApplicationRequest'
+      responses:
+        '201':
+          description: Created application.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationSummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications/{application_id}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      operationId: getApplication
+      security:
+        - sessionCookie: []
+      summary: Get an application and its environments
+      responses:
+        '200':
+          description: Application details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationSummary'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    patch:
+      operationId: updateApplication
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Update an application's metadata or status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateApplicationRequest'
+      responses:
+        '200':
+          description: Updated application.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationSummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications/{application_id}/environments:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      operationId: listApplicationEnvironments
+      security:
+        - sessionCookie: []
+      summary: List environments for an application
+      responses:
+        '200':
+          description: Environment list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: createApplicationEnvironment
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Add an environment to an application
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEnvironmentRequest'
+      responses:
+        '201':
+          description: Created environment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentSummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications/{application_id}/environments/{environment_id}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/EnvironmentId'
+      - $ref: '#/components/parameters/CsrfToken'
+    patch:
+      operationId: updateApplicationEnvironment
+      security:
+        - sessionCookie: []
+      summary: Enable or disable an application environment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEnvironmentRequest'
+      responses:
+        '200':
+          description: Updated environment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentSummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications/{application_id}/keys:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      operationId: listApplicationKeys
+      security:
+        - sessionCookie: []
+      summary: List scoped API keys for an application without exposing secrets or hashes
+      responses:
+        '200':
+          description: Key summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: issueApplicationKey
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Issue an environment-scoped API key and return its plaintext secret once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueKeyRequest'
+      responses:
+        '201':
+          description: Issued key metadata and one-time secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssueKeyResponse'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/keys/{key_id}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/KeyId'
+      - $ref: '#/components/parameters/CsrfToken'
+    post:
+      operationId: rotateApplicationKey
+      security:
+        - sessionCookie: []
+      summary: Rotate an active API key, returning the replacement secret once
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateKeyRequest'
+      responses:
+        '201':
+          description: New key, previous key status, and one-time secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotateKeyResponse'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/keys/{key_id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/KeyId'
+      - $ref: '#/components/parameters/CsrfToken'
+    post:
+      operationId: revokeApplicationKey
+      security:
+        - sessionCookie: []
+      summary: Immediately revoke an active API key
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeKeyRequest'
+      responses:
+        '200':
+          description: Revoked key summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeySummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/audit-logs:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listOrganizationAuditLogs
+      security:
+        - sessionCookie: []
+      summary: Query redacted audit logs scoped to an organization
+      parameters:
+        - in: query
+          name: action
+          schema:
+            type: string
+        - in: query
+          name: resource_type
+          schema:
+            type: string
+        - in: query
+          name: before_id
+          schema:
+            type: integer
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Paginated audit log entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogList'
+        '400':
+          $ref: '#/components/responses/StandardError'
         '401':
           $ref: '#/components/responses/StandardError'
         '403':
@@ -309,6 +878,24 @@ components:
     UserId:
       in: path
       name: user_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    ApplicationId:
+      in: path
+      name: application_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    EnvironmentId:
+      in: path
+      name: environment_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    KeyId:
+      in: path
+      name: key_id
       required: true
       schema:
         $ref: '#/components/schemas/Identifier'
@@ -376,6 +963,441 @@ components:
       properties:
         organization_id:
           $ref: '#/components/schemas/Identifier'
+    CreateOrganizationRequest:
+      type: object
+      additionalProperties: false
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+    UpdateOrganizationRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+    UpdateOrganizationStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [active, suspended]
+    OrganizationItem:
+      type: object
+      required: [id, name, slug, status, role, role_label, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended]
+        role:
+          type: string
+          nullable: true
+          enum: [owner, admin, developer, analyst, viewer]
+        role_label:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    OrganizationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationItem'
+    AddMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [email, display_name, role]
+      properties:
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        role:
+          type: string
+          enum: [owner, admin, developer, analyst, viewer]
+        password:
+          type: string
+          format: password
+    UpdateMemberRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        role:
+          type: string
+          enum: [owner, admin, developer, analyst, viewer]
+        status:
+          type: string
+          enum: [active, disabled]
+    MemberItem:
+      type: object
+      required:
+        - user_id
+        - email
+        - display_name
+        - user_status
+        - platform_role
+        - role
+        - role_label
+        - membership_status
+        - created_at
+        - updated_at
+      properties:
+        user_id:
+          $ref: '#/components/schemas/Identifier'
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        user_status:
+          type: string
+          enum: [invited, active, disabled]
+        platform_role:
+          type: string
+          enum: [user, super_admin]
+        role:
+          type: string
+          enum: [owner, admin, developer, analyst, viewer]
+        role_label:
+          type: string
+        membership_status:
+          type: string
+          enum: [active, disabled]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    MemberList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemberItem'
+    CreateApplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        description:
+          type: string
+    UpdateApplicationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, archived]
+    EnvironmentSummary:
+      type: object
+      required: [id, application_id, name, status, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        application_id:
+          $ref: '#/components/schemas/Identifier'
+        name:
+          type: string
+          enum: [development, staging, production]
+        status:
+          type: string
+          enum: [active, disabled]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EnvironmentList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/EnvironmentSummary'
+    CreateEnvironmentRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          enum: [development, staging, production]
+    UpdateEnvironmentRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [active, disabled]
+    ApplicationSummary:
+      type: object
+      required:
+        - id
+        - organization_id
+        - name
+        - slug
+        - description
+        - status
+        - active_key_count
+        - environments
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        organization_id:
+          $ref: '#/components/schemas/Identifier'
+        name:
+          type: string
+        slug:
+          type: string
+        description:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [active, suspended, archived]
+        active_key_count:
+          type: integer
+          minimum: 0
+        environments:
+          type: array
+          items:
+            $ref: '#/components/schemas/EnvironmentSummary'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ApplicationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationSummary'
+    IssueKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [environment_id, name, scopes]
+      properties:
+        environment_id:
+          $ref: '#/components/schemas/Identifier'
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 365
+    RotateKeyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 365
+        revoke_previous:
+          type: boolean
+    RevokeKeyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+    ApiKeySummary:
+      type: object
+      required:
+        - id
+        - application_id
+        - environment_id
+        - environment_name
+        - name
+        - key_prefix
+        - scopes
+        - status
+        - rotated_from_key_id
+        - revocation_reason
+        - expires_at
+        - last_used_at
+        - created_at
+        - revoked_at
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        application_id:
+          $ref: '#/components/schemas/Identifier'
+        environment_id:
+          $ref: '#/components/schemas/Identifier'
+        environment_name:
+          type: string
+          enum: [development, staging, production]
+        name:
+          type: string
+        key_prefix:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [active, revoked, expired]
+        rotated_from_key_id:
+          allOf:
+            - $ref: '#/components/schemas/Identifier'
+          nullable: true
+        revocation_reason:
+          type: string
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+    ApiKeyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKeySummary'
+    IssueKeyResponse:
+      type: object
+      required: [key, secret]
+      properties:
+        key:
+          $ref: '#/components/schemas/ApiKeySummary'
+        secret:
+          type: string
+    RotateKeyResponse:
+      type: object
+      required: [key, previous_key, secret]
+      properties:
+        key:
+          $ref: '#/components/schemas/ApiKeySummary'
+        previous_key:
+          $ref: '#/components/schemas/ApiKeySummary'
+        secret:
+          type: string
+    AuditLogItem:
+      type: object
+      required:
+        - id
+        - organization_id
+        - actor_user_id
+        - actor_email
+        - actor_display_name
+        - action
+        - resource_type
+        - resource_id
+        - request_id
+        - correlation_id
+        - metadata
+        - created_at
+      properties:
+        id:
+          type: integer
+        organization_id:
+          allOf:
+            - $ref: '#/components/schemas/Identifier'
+          nullable: true
+        actor_user_id:
+          allOf:
+            - $ref: '#/components/schemas/Identifier'
+          nullable: true
+        actor_email:
+          type: string
+          nullable: true
+        actor_display_name:
+          type: string
+          nullable: true
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+          nullable: true
+        request_id:
+          type: string
+          nullable: true
+        correlation_id:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+    AuditLogList:
+      type: object
+      required: [items, next_before_id]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLogItem'
+        next_before_id:
+          type: integer
+          nullable: true
     AuthUser:
       type: object
       required: [id, email, display_name, platform_role, platform_permissions]
@@ -493,6 +1515,7 @@ components:
                 - UNAUTHENTICATED
                 - INVALID_CREDENTIALS
                 - FORBIDDEN
+                - CONFLICT
                 - CSRF_REJECTED
                 - PAYLOAD_TOO_LARGE
                 - UNSUPPORTED_MEDIA_TYPE

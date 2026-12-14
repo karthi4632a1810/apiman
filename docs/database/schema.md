@@ -7,10 +7,11 @@ The management API embeds `database/migrations` at compile time and applies pend
 | 0001 | Creates pgcrypto and ten tables. Seeds the provider slugs `wati`, `openrouter`, `sarvam` and `gemini`. |
 | 0002 | Constrains each gateway route to a connection in the same organization. Adds indexes for the composite reference. See [ADR 0001](../architecture/decision-records/0001-route-organization.md). |
 | 0003 | Adds `users.platform_role`, `users.password_updated_at` and `users_email_lower_uidx`; expands `organization_memberships` with `analyst` role, `status` and `updated_at`; creates `system_bootstrap` singleton and `management_sessions`; adds `audit_logs.correlation_id` and audit query indexes. See [ADR 0004](../architecture/decision-records/0004-management-identity.md). |
+| 0004 | Adds `application_environments.updated_at`, API key lifecycle metadata (`created_by_user_id`, `revoked_by_user_id`, `rotated_from_key_id`, `revocation_reason`), array/revocation check constraints on `api_keys` and application/key lookup indexes. See [ADR 0005](../architecture/decision-records/0005-control-plane-keys.md). |
 
-Organizations and users link through `organization_memberships`. Platform privileges (`users.platform_role`) stay separate from tenant roles (`owner`, `admin`, `developer`, `analyst`, `viewer`). `system_bootstrap` prevents re-running initial admin setup. `management_sessions` stores only SHA-256 hashes of opaque session tokens along with `idle_expires_at`, `absolute_expires_at`, and revocation metadata. Applications belong to organizations. Environments belong to applications. The composite foreign key on `api_keys` requires the environment to belong to the selected application. Providers form a shared catalog. Each organization can have several named connections per provider. Routes reference those connections. Audit records allow nullable actor and organization references.
+Organizations and users link through `organization_memberships`. Platform privileges (`users.platform_role`) stay separate from tenant roles (`owner`, `admin`, `developer`, `analyst`, `viewer`). `system_bootstrap` prevents re-running initial admin setup. `management_sessions` stores only SHA-256 hashes of opaque session tokens along with `idle_expires_at`, `absolute_expires_at`, and revocation metadata. Applications belong to organizations. Environments belong to applications. The composite foreign key on `api_keys` requires the environment to belong to the selected application, and `api_keys.key_hash` stores a keyed `hmac-sha256-v1` digest while `key_prefix` holds the displayable prefix. Providers form a shared catalog. Each organization can have several named connections per provider. Routes reference those connections. Audit records allow nullable actor and organization references.
 
-Provider `credential_ciphertext` and `api_keys.key_hash` remain storage fields until Phases 2B and 3. Row-level security is absent; management handlers verify user, organization and membership status server-side.
+Provider `credential_ciphertext` remains a storage field until Phase 3. Row-level security is absent; management handlers verify user, organization and membership status server-side.
 
 ## Local migration procedure
 
@@ -23,7 +24,7 @@ SELECT version, description, installed_on, success
 FROM public._sqlx_migrations ORDER BY version;
 ```
 
-A fresh database should show successful versions 1, 2 and 3. A failed migration leaves earlier successful versions in place. Investigate the error, correct its cause and restart the service. A missing file, failed history entry or checksum mismatch stops startup. Restore the matching build and investigate drift before retrying. Keep 0002 and 0003 when rolling back a compatible binary. Removing those constraints would require a separate security review.
+A fresh database should show successful versions 1, 2, 3 and 4. A failed migration leaves earlier successful versions in place. Investigate the error, correct its cause and restart the service. A missing file, failed history entry or checksum mismatch stops startup. Restore the matching build and investigate drift before retrying. Keep 0002, 0003 and 0004 when rolling back a compatible binary. Removing those constraints would require a separate security review.
 
 For a database at 0001, check for route/connection mismatches without reading credentials.
 
@@ -50,8 +51,8 @@ Stop if any rows appear. Confirm the correct relationship with the organization 
 
 Use this procedure only for a database created by manually running the original SQL files without SQLx history. Never use it to bypass an existing checksum error. The API refuses to assume that tables with familiar names match the embedded migrations.
 
-1. Stop all writers. Back up the database and rehearse the upgrade on a copy. Verify that the schema corresponds to 0001, 0002 or 0003 and that SQLx history is absent or empty. If earlier files were applied manually, run the preflight queries above, then apply any pending files once with `psql -X -v ON_ERROR_STOP=1 --single-transaction -f <migration.sql>`.
-2. Start the same management binary against a separate empty, trusted reference database. Wait for readiness and stop that instance. Verify successful versions 1, 2 and 3 and no others.
+1. Stop all writers. Back up the database and rehearse the upgrade on a copy. Verify that the schema corresponds to 0001, 0002, 0003 or 0004 and that SQLx history is absent or empty. If earlier files were applied manually, run the preflight queries above, then apply any pending files once with `psql -X -v ON_ERROR_STOP=1 --single-transaction -f <migration.sql>`.
+2. Start the same management binary against a separate empty, trusted reference database. Wait for readiness and stop that instance. Verify successful versions 1, 2, 3 and 4 and no others.
 3. On the manual installation, a first startup attempt creates an empty `_sqlx_migrations` table and exits on the existing schema. Keep automatic restarts off during adoption. Confirm the history table is empty. If startup fails for another reason, stop and investigate.
 4. Compare schema-only dumps of both databases using the same `pg_dump --schema-only --no-owner --no-privileges`. Ignore only the per-run psql restrict tokens. Compare tables, constraints, indexes, extension and migration history table definitions. Review owners and grants separately. Check the four provider slugs and the preflight queries above. Stop on unexplained differences.
 5. Only after verifying equivalence, import the reference **history metadata only**. The example uses Bash and libpq service names `reference` and `legacy` configured for the two verified targets. The imported entries use the adoption time and an unknown execution duration of -1.

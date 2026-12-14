@@ -39,6 +39,7 @@ The binaries load an optional `.env` before starting Tokio. Existing process var
 | `MANAGEMENT_LOGIN_MAX_ATTEMPTS` | Failed login threshold before lockout (1–100, default 5). |
 | `MANAGEMENT_LOGIN_WINDOW_SECS` | Failure counting window in seconds (5–86400, default 300). |
 | `MANAGEMENT_LOGIN_LOCKOUT_SECS` | Lockout duration in seconds (1–86400, default 60). |
+| `APIMAN_MASTER_KEY` | Secret >= 32 bytes used to derive the HMAC-SHA256 pepper for `api_keys.key_hash`. Production requires an explicit non-placeholder value; non-production falls back to a development key if unset. |
 | `APIMAN_DASHBOARD_NETWORK` | The Compose dashboard sets this to `compose` for service DNS. Leave unset when running Vite on the host. It is read by the Vite server only. |
 
 For a host process, use the same development URL with the host changed from `postgres` to `127.0.0.1`. This Bash example reads the URL without echoing it or putting it in shell history. Use a dedicated database. The API will apply [pending migrations](../database/schema.md) before binding its socket.
