@@ -1,6 +1,5 @@
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde::Serialize;
-use tower_http::trace::TraceLayer;
 
 #[derive(Serialize)]
 struct HealthResponse {
@@ -22,28 +21,28 @@ async fn ready(State(environment): State<String>) -> Json<HealthResponse> {
 }
 
 fn router(environment: String) -> Router {
-    Router::new()
+    let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
-        .with_state(environment)
-        .layer(TraceLayer::new_for_http())
+        .with_state(environment);
+    apiman_shared::http::with_contract(app, "gateway")
 }
 
-fn main() -> anyhow::Result<()> {
-    apiman_shared::load_environment()?;
-    apiman_shared::init_tracing();
-    serve(apiman_shared::RuntimeConfig::from_env(
-        "GATEWAY_HOST",
-        "GATEWAY_PORT",
-        2008,
-    )?)
+fn main() -> std::process::ExitCode {
+    apiman_shared::run("gateway", || {
+        serve(apiman_shared::RuntimeConfig::from_env(
+            "GATEWAY_HOST",
+            "GATEWAY_PORT",
+            2008,
+        )?)
+    })
 }
 
 #[tokio::main]
 async fn serve(config: apiman_shared::RuntimeConfig) -> anyhow::Result<()> {
     let address = config.address;
     let listener = tokio::net::TcpListener::bind(address).await?;
-    tracing::info!(%address, "APIMAN gateway listening");
+    tracing::info!(service = "gateway", %address, "listening");
     axum::serve(listener, router(config.environment)).await?;
     Ok(())
 }

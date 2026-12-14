@@ -136,10 +136,13 @@ APIMAN error example:
   "error": {
     "code": "QUOTA_EXCEEDED",
     "message": "The application quota has been exceeded.",
-    "request_id": "req_01..."
+    "request_id": "21e92815-9ca2-4dd7-a6b1-dfb365f0454a",
+    "correlation_id": "0902af65-d86a-49c4-bcc0-a686796c377c"
   }
 }
 ```
+
+The gateway and management API currently use this envelope for routing errors (`NOT_FOUND` and `METHOD_NOT_ALLOWED`). The quota example illustrates a planned policy error. See the [request identity decision](architecture/decision-records/0003-request-identity.md) for propagation and logging.
 
 Suggested gateway error codes: `INVALID_API_KEY`, `KEY_REVOKED`, `SCOPE_DENIED`, `PROVIDER_DISABLED`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `SPEND_LIMIT_EXCEEDED`, `UPSTREAM_TIMEOUT`, `UPSTREAM_UNAVAILABLE`, `UNSUPPORTED_CAPABILITY`.
 

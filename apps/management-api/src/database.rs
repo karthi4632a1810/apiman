@@ -108,7 +108,7 @@ impl Database {
             .await
             .map_err(|_| anyhow!("PostgreSQL migration timed out"))?
             .map_err(migration_error)?;
-        tracing::info!("PostgreSQL migrations verified");
+        tracing::info!(service = "management-api", "PostgreSQL migrations verified");
         Ok(Self::new(pool))
     }
 

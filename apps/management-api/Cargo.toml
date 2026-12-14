@@ -12,9 +12,8 @@ serde.workspace = true
 sqlx.workspace = true
 url.workspace = true
 tokio.workspace = true
-tower-http.workspace = true
 tracing.workspace = true
-apiman-shared = { path = "../../crates/shared" }
+apiman-shared = { path = "../../crates/shared", features = ["http"] }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -12,6 +12,7 @@ import unittest
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
+from uuid import uuid4
 
 
 def docker(*args, **kwargs):
@@ -126,6 +127,10 @@ class ManagementTest(unittest.TestCase):
                 output = logs.read().decode()
                 if self.password in output or "postgres://" in output:
                     self.fail("database credential or connection string appeared in service logs")
+                self.events = [json.loads(line) for line in output.splitlines()]
+                self.assertTrue(self.events)
+                for event in self.events:
+                    self.assertEqual(event["service"], "management-api")
                 if expected_error:
                     self.assertIn(expected_error, output)
                 else:
@@ -144,6 +149,41 @@ class ManagementTest(unittest.TestCase):
                 return
             time.sleep(0.1)
         self.fail("management API did not become ready")
+
+    def test_error_ids_and_redacted_json_trace(self):
+        self.sql("CREATE DATABASE http_contract")
+        url = self.url.replace("/postgres?", "/http_contract?")
+        correlation = str(uuid4())
+        with self.service(DATABASE_URL=url) as port:
+            self.wait_ready(port)
+            conn = HTTPConnection("127.0.0.1", port, timeout=4)
+            try:
+                conn.request(
+                    "POST",
+                    f"/unknown/{self.password}?token={self.password}",
+                    body=self.password,
+                    headers={
+                        "Authorization": f"Bearer {self.password}",
+                        "X-Request-ID": self.password,
+                        "X-Correlation-ID": correlation,
+                    },
+                )
+                response = conn.getresponse()
+                self.assertEqual(response.status, 404)
+                error = json.loads(response.read(1024))["error"]
+                self.assertEqual(error["request_id"], response.getheader("X-Request-ID"))
+                self.assertEqual(error["correlation_id"], correlation)
+                self.assertEqual(response.getheader("X-Correlation-ID"), correlation)
+            finally:
+                conn.close()
+        events = [e for e in self.events if e.get("request_id") == error["request_id"]]
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event["correlation_id"], correlation)
+        self.assertEqual(event["route"], "unmatched")
+        self.assertEqual(event["error_code"], "NOT_FOUND")
+        self.assertEqual(event["status"], 404)
+        self.assertGreaterEqual(event["latency_ms"], 0)
 
     def test_invalid_configuration_and_bad_credentials(self):
         cases = [

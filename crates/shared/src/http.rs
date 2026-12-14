@@ -1,0 +1,274 @@
+//! Common HTTP behavior for the management API and gateway.
+use axum::{
+    Extension, Json, Router,
+    extract::{MatchedPath, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
+use serde::Serialize;
+use std::time::Instant;
+use tracing::Instrument;
+use uuid::{Uuid, Variant};
+
+const REQUEST_ID: &str = "x-request-id";
+const CORRELATION_ID: &str = "x-correlation-id";
+
+#[derive(Clone, Copy, Serialize)]
+pub struct RequestIds {
+    pub request_id: Uuid,
+    pub correlation_id: Uuid,
+}
+
+impl RequestIds {
+    fn new(headers: &HeaderMap) -> Self {
+        let request_id = Uuid::new_v4();
+        let mut values = headers.get_all(CORRELATION_ID).iter();
+        let correlation_id = values
+            .next()
+            .filter(|_| values.next().is_none())
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| {
+                if value.len() != 36 {
+                    return None;
+                }
+                let id = Uuid::try_parse(value).ok()?;
+                (id.get_version_num() == 4
+                    && id.get_variant() == Variant::RFC4122
+                    && id.to_string() == value)
+                    .then_some(id)
+            })
+            .unwrap_or(request_id);
+        Self {
+            request_id,
+            correlation_id,
+        }
+    }
+
+    fn write_headers(&self, headers: &mut HeaderMap) {
+        for (name, id) in [
+            (REQUEST_ID, self.request_id),
+            (CORRELATION_ID, self.correlation_id),
+        ] {
+            let mut buf = Uuid::encode_buffer();
+            let value = id.hyphenated().encode_lower(&mut buf);
+            headers.insert(name, HeaderValue::from_str(value).expect("ASCII UUID"));
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    code: &'static str,
+    message: &'static str,
+    #[serde(flatten)]
+    ids: RequestIds,
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope {
+    error: ErrorBody,
+}
+
+/// Only reviewed, constant messages belong in client-visible errors.
+pub enum ApiError {
+    NotFound,
+    MethodNotAllowed,
+}
+
+impl ApiError {
+    pub fn response(self, ids: RequestIds) -> Response {
+        let (status, code, message) = match self {
+            Self::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND", "Route not found."),
+            Self::MethodNotAllowed => (
+                StatusCode::METHOD_NOT_ALLOWED,
+                "METHOD_NOT_ALLOWED",
+                "Method not allowed for this route.",
+            ),
+        };
+        let error = ErrorBody { code, message, ids };
+        let mut response = (status, Json(ErrorEnvelope { error })).into_response();
+        response.extensions_mut().insert(ErrorCode(code));
+        response
+    }
+}
+
+#[derive(Clone)]
+struct ErrorCode(&'static str);
+
+/// Install after registering the service's routes so 404 and 405 responses
+/// receive the same request context and telemetry as matched handlers.
+pub fn with_contract(router: Router, service: &'static str) -> Router {
+    router
+        .fallback(|Extension(ids): Extension<RequestIds>| async move {
+            ApiError::NotFound.response(ids)
+        })
+        .method_not_allowed_fallback(|Extension(ids): Extension<RequestIds>| async move {
+            ApiError::MethodNotAllowed.response(ids)
+        })
+        .layer(middleware::from_fn_with_state(service, request_context))
+}
+
+async fn request_context(
+    State(service): State<&'static str>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let started = Instant::now();
+    let ids = RequestIds::new(request.headers());
+    ids.write_headers(request.headers_mut());
+    request.extensions_mut().insert(ids);
+
+    // Never record raw URLs, user-defined methods, headers or payloads.
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let method = match *request.method() {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::PATCH => "PATCH",
+        Method::OPTIONS => "OPTIONS",
+        Method::CONNECT => "CONNECT",
+        Method::TRACE => "TRACE",
+        _ => "OTHER",
+    };
+    let span = tracing::info_span!("http_request", service,
+        request_id = %ids.request_id, correlation_id = %ids.correlation_id);
+    let mut response = next.run(request).instrument(span).await;
+    ids.write_headers(response.headers_mut());
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    let status = response.status();
+    let error_code = response
+        .extensions()
+        .get::<ErrorCode>()
+        .map(|code| code.0)
+        .or_else(|| {
+            (status == StatusCode::SERVICE_UNAVAILABLE
+                && route.as_ref().map(MatchedPath::as_str) == Some("/health/ready"))
+            .then_some("NOT_READY")
+        });
+    tracing::info!(
+        service, request_id = %ids.request_id, correlation_id = %ids.correlation_id,
+        method = %method, route = route.as_ref().map_or("unmatched", MatchedPath::as_str),
+        status = status.as_u16(), latency_ms = started.elapsed().as_secs_f64() * 1000.0,
+        error_code, "http_response"
+    );
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::{Body, to_bytes},
+        routing::get,
+    };
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    fn app() -> Router {
+        with_contract(
+            Router::new().route(
+                "/test",
+                get(
+                    |Extension(ids): Extension<RequestIds>, headers: HeaderMap| async move {
+                        assert_eq!(headers[REQUEST_ID], ids.request_id.to_string());
+                        assert_eq!(headers[CORRELATION_ID], ids.correlation_id.to_string());
+                        StatusCode::NO_CONTENT
+                    },
+                ),
+            ),
+            "test",
+        )
+    }
+
+    #[tokio::test]
+    async fn assigns_unique_ids_and_normalizes_context_before_dispatch() {
+        let shared = Uuid::new_v4().to_string();
+        let mut requests = tokio::task::JoinSet::new();
+        for _ in 0..32 {
+            let req = Request::get("/test")
+                .header(REQUEST_ID, "spoof")
+                .header(CORRELATION_ID, &shared)
+                .body(Body::empty())
+                .unwrap();
+            requests.spawn(app().oneshot(req));
+        }
+        let mut seen = std::collections::HashSet::new();
+        while let Some(result) = requests.join_next().await {
+            let response = result.unwrap().unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            let headers = response.headers();
+            assert_eq!(headers[CORRELATION_ID], shared);
+            let id = Uuid::try_parse(headers[REQUEST_ID].to_str().unwrap()).unwrap();
+            assert_eq!(id.get_version_num(), 4);
+            assert!(seen.insert(id));
+        }
+    }
+
+    #[tokio::test]
+    async fn untrusted_ids_are_replaced_without_reflection() {
+        let valid = Uuid::new_v4().to_string();
+        for values in [
+            vec![],
+            vec!["secret"],
+            vec!["00000000-0000-0000-0000-000000000000"],
+            vec![&valid, &valid],
+            vec!["ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"],
+        ] {
+            let mut req = Request::get("/test");
+            for value in values {
+                req = req.header(CORRELATION_ID, value);
+            }
+            let response = app()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers()[CORRELATION_ID],
+                response.headers()[REQUEST_ID]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn route_errors_match_response_ids_and_preserve_allow() {
+        for (path, status, code) in [
+            ("/secret?key=secret", StatusCode::NOT_FOUND, "NOT_FOUND"),
+            (
+                "/test",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "METHOD_NOT_ALLOWED",
+            ),
+        ] {
+            let req = Request::post(path)
+                .header(CORRELATION_ID, Uuid::new_v4().to_string())
+                .body(Body::from("secret"))
+                .unwrap();
+            let response = app().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), status);
+            let (parts, body) = response.into_parts();
+            if status == StatusCode::METHOD_NOT_ALLOWED {
+                assert_eq!(parts.headers[header::ALLOW], "GET,HEAD");
+            }
+            assert_eq!(parts.headers[header::CONTENT_TYPE], "application/json");
+            let bytes = to_bytes(body, 1024).await.unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(!value.to_string().contains("secret"));
+            let error = &value["error"];
+            assert_eq!(error["code"], code);
+            assert_eq!(
+                error["request_id"],
+                parts.headers[REQUEST_ID].to_str().unwrap()
+            );
+            assert_eq!(
+                error["correlation_id"],
+                parts.headers[CORRELATION_ID].to_str().unwrap()
+            );
+        }
+    }
+}

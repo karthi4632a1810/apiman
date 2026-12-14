@@ -10,9 +10,8 @@ axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tower-http.workspace = true
 tracing.workspace = true
-apiman-shared = { path = "../../crates/shared" }
+apiman-shared = { path = "../../crates/shared", features = ["http"] }
 
 [dev-dependencies]
 tower.workspace = true

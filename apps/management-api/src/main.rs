@@ -10,7 +10,6 @@ use axum::{
 };
 use database::{Database, DatabaseConfig};
 use serde::Serialize;
-use tower_http::trace::TraceLayer;
 
 #[derive(Serialize)]
 struct HealthResponse {
@@ -44,21 +43,19 @@ fn readiness_response(available: bool) -> Response {
 }
 
 fn router(db: Database) -> Router {
-    Router::new()
+    let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
-        .with_state(db)
-        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::extract::Request| {
-            tracing::debug_span!("http_request", method = %req.method())
-        }))
+        .with_state(db);
+    apiman_shared::http::with_contract(app, "management-api")
 }
 
-fn main() -> anyhow::Result<()> {
-    apiman_shared::load_environment()?;
-    apiman_shared::init_tracing();
-    let runtime = RuntimeConfig::from_env("MANAGEMENT_HOST", "MANAGEMENT_PORT", 3008)?;
-    let config = DatabaseConfig::from_env(&runtime.environment)?;
-    serve(runtime, config)
+fn main() -> std::process::ExitCode {
+    apiman_shared::run("management-api", || {
+        let runtime = RuntimeConfig::from_env("MANAGEMENT_HOST", "MANAGEMENT_PORT", 3008)?;
+        let config = DatabaseConfig::from_env(&runtime.environment)?;
+        serve(runtime, config)
+    })
 }
 
 #[tokio::main]
@@ -71,7 +68,10 @@ async fn serve(runtime: RuntimeConfig, config: DatabaseConfig) -> anyhow::Result
     let shutdown = async move {
         let interrupt = async {
             if tokio::signal::ctrl_c().await.is_err() {
-                tracing::error!("could not listen for an interrupt, shutting down");
+                tracing::error!(
+                    service = "management-api",
+                    "could not listen for an interrupt, shutting down"
+                );
             }
         };
         #[cfg(unix)]
@@ -82,7 +82,7 @@ async fn serve(runtime: RuntimeConfig, config: DatabaseConfig) -> anyhow::Result
         #[cfg(not(unix))]
         interrupt.await;
     };
-    tracing::info!(%address, "APIMAN management API listening");
+    tracing::info!(service = "management-api", %address, "listening");
     let result = axum::serve(listener, router(db.clone()))
         .with_graceful_shutdown(shutdown)
         .await;

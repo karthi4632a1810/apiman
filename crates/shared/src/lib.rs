@@ -3,6 +3,10 @@ use std::{
     env,
     net::{IpAddr, SocketAddr},
 };
+use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
+
+#[cfg(feature = "http")]
+pub mod http;
 
 /// Load the optional development file before starting any runtime threads.
 pub fn load_environment() -> Result<()> {
@@ -58,8 +62,28 @@ impl RuntimeConfig {
     }
 }
 
-pub fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+/// Only application events have a reviewed set of fields. Driver and protocol
+/// traces can include connection details and raw request data, even on errors.
+pub fn run(service: &'static str, start: impl FnOnce() -> Result<()>) -> std::process::ExitCode {
+    let environment = load_environment();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .flatten_event(true)
+                .with_span_list(false)
+                .with_filter(filter_fn(|meta| meta.target().starts_with("apiman_"))),
+        )
+        .init();
+
+    match environment.and_then(|_| start()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            // Service entry points return sanitized errors, never driver errors.
+            tracing::error!(service, error = %error, "service stopped");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
