@@ -30,8 +30,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const DB_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
-const STREAM_CHANNEL_CAPACITY: usize = 8;
+pub(crate) const DB_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const STREAM_CHANNEL_CAPACITY: usize = 8;
 const MAX_FORWARDED_HEADER_BYTES: usize = 4096;
 const PROXY_ALLOWED_METHODS_HEADER: &str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
 
@@ -85,8 +85,8 @@ impl ConcurrencyLimiter {
     }
 }
 
-struct ReceiverBodyStream {
-    rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+pub(crate) struct ReceiverBodyStream {
+    pub(crate) rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
 }
 
 impl Stream for ReceiverBodyStream {
@@ -98,32 +98,33 @@ impl Stream for ReceiverBodyStream {
 }
 
 #[derive(FromRow)]
-struct ApiKeyContextRow {
-    key_id: Uuid,
-    application_id: Uuid,
-    environment_id: Uuid,
-    key_status: String,
-    expires_at: Option<OffsetDateTime>,
-    scopes: Value,
-    organization_id: Uuid,
-    app_status: String,
-    env_status: String,
-    org_status: String,
+pub(crate) struct ApiKeyContextRow {
+    pub(crate) key_id: Uuid,
+    pub(crate) application_id: Uuid,
+    pub(crate) environment_id: Uuid,
+    pub(crate) key_status: String,
+    pub(crate) expires_at: Option<OffsetDateTime>,
+    pub(crate) scopes: Value,
+    pub(crate) organization_id: Uuid,
+    pub(crate) app_status: String,
+    pub(crate) env_status: String,
+    pub(crate) org_status: String,
 }
 
 #[derive(FromRow)]
-struct AssignedConnectionRow {
-    assignment_status: String,
-    connection_id: Uuid,
-    provider_id: Uuid,
-    connection_status: String,
-    base_url: Option<String>,
-    credential_ciphertext: Vec<u8>,
-    encryption_key_version: String,
-    provider_status: String,
-    auth_scheme: String,
-    default_base_url: Option<String>,
-    capabilities: Value,
+pub(crate) struct AssignedConnectionRow {
+    pub(crate) assignment_status: String,
+    pub(crate) connection_id: Uuid,
+    pub(crate) provider_id: Uuid,
+    pub(crate) connection_status: String,
+    pub(crate) base_url: Option<String>,
+    pub(crate) credential_ciphertext: Vec<u8>,
+    pub(crate) encryption_key_version: String,
+    pub(crate) provider_status: String,
+    pub(crate) adapter_key: String,
+    pub(crate) auth_scheme: String,
+    pub(crate) default_base_url: Option<String>,
+    pub(crate) capabilities: Value,
 }
 
 #[derive(FromRow)]
@@ -184,61 +185,10 @@ async fn handle_transparent_proxy(
         return ApiError::NotFound.response(ids);
     }
 
-    let raw_api_key = match extract_api_key(&headers) {
-        Ok(key) => key,
-        Err(err) => return err.response(ids),
+    let key_ctx = match authenticate_api_key(&state, ids, &headers).await {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
     };
-    let key_hash = hash_api_key(raw_api_key.as_str(), &state.config.api_key_pepper);
-    drop(raw_api_key);
-
-    let key_row: Option<ApiKeyContextRow> = match timeout(
-        DB_QUERY_TIMEOUT,
-        sqlx::query_as::<_, ApiKeyContextRow>(
-            "SELECT
-                k.id AS key_id,
-                k.application_id,
-                k.environment_id,
-                k.status AS key_status,
-                k.expires_at,
-                k.scopes,
-                a.organization_id,
-                a.status AS app_status,
-                e.status AS env_status,
-                o.status AS org_status
-             FROM api_keys AS k
-             JOIN application_environments AS e
-               ON e.id = k.environment_id AND e.application_id = k.application_id
-             JOIN applications AS a
-               ON a.id = k.application_id
-             JOIN organizations AS o
-               ON o.id = a.organization_id
-             WHERE k.key_hash = $1",
-        )
-        .bind(&key_hash)
-        .fetch_optional(state.db.pool()),
-    )
-    .await
-    {
-        Ok(Ok(row)) => row,
-        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
-    };
-
-    let Some(key_ctx) = key_row else {
-        return ApiError::InvalidApiKey.response(ids);
-    };
-    if key_ctx.key_status != "active"
-        || key_ctx
-            .expires_at
-            .is_some_and(|expires| expires <= OffsetDateTime::now_utc())
-    {
-        return ApiError::KeyRevoked.response(ids);
-    }
-    if key_ctx.org_status != "active"
-        || key_ctx.app_status != "active"
-        || key_ctx.env_status != "active"
-    {
-        return ApiError::Forbidden.response(ids);
-    }
     if !has_proxy_scope(&key_ctx.scopes, &provider) {
         return ApiError::ScopeDenied.response(ids);
     }
@@ -261,63 +211,17 @@ async fn handle_transparent_proxy(
         Err(err) => return err.response(ids),
     };
 
-    let assigned_rows: Vec<AssignedConnectionRow> = match timeout(
-        DB_QUERY_TIMEOUT,
-        sqlx::query_as::<_, AssignedConnectionRow>(
-            "SELECT
-                apc.status AS assignment_status,
-                c.id AS connection_id,
-                c.provider_id,
-                c.status AS connection_status,
-                c.base_url,
-                c.credential_ciphertext,
-                c.encryption_key_version,
-                p.status AS provider_status,
-                p.auth_scheme,
-                p.default_base_url,
-                p.capabilities
-             FROM application_provider_connections AS apc
-             JOIN provider_connections AS c
-               ON c.organization_id = apc.organization_id
-              AND c.id = apc.provider_connection_id
-             JOIN providers AS p
-               ON p.id = c.provider_id
-             WHERE apc.organization_id = $1
-               AND apc.application_id = $2
-               AND p.slug = $3",
-        )
-        .bind(key_ctx.organization_id)
-        .bind(key_ctx.application_id)
-        .bind(&provider)
-        .fetch_all(state.db.pool()),
+    let selected = match resolve_provider_connection(
+        &state,
+        ids,
+        &key_ctx,
+        &provider,
+        requested_connection_id,
     )
     .await
     {
-        Ok(Ok(rows)) => rows,
-        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
-    };
-
-    if assigned_rows.is_empty() && requested_connection_id.is_none() {
-        let provider_exists: bool = match timeout(
-            DB_QUERY_TIMEOUT,
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM providers WHERE slug = $1)")
-                .bind(&provider)
-                .fetch_one(state.db.pool()),
-        )
-        .await
-        {
-            Ok(Ok(exists)) => exists,
-            Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
-        };
-        if !provider_exists {
-            return ApiError::NotFound.response(ids);
-        }
-        return ApiError::ProviderDisabled.response(ids);
-    }
-
-    let selected = match select_assigned_connection(assigned_rows, requested_connection_id) {
         Ok(conn) => conn,
-        Err(err) => return err.response(ids),
+        Err(response) => return response,
     };
 
     if !capability_enabled(&selected.capabilities, "transparent_proxy") {
@@ -327,40 +231,17 @@ async fn handle_transparent_proxy(
         return ApiError::UnsupportedCapability.response(ids);
     }
 
-    let routes: Vec<TransparentRouteRow> = match timeout(
-        DB_QUERY_TIMEOUT,
-        sqlx::query_as::<_, TransparentRouteRow>(
-            "SELECT status, allowed_methods
-             FROM gateway_routes
-             WHERE organization_id = $1
-               AND provider_connection_id = $2
-               AND route_mode = 'transparent'",
-        )
-        .bind(key_ctx.organization_id)
-        .bind(selected.connection_id)
-        .fetch_all(state.db.pool()),
+    if let Err(response) = check_gateway_routes(
+        &state,
+        ids,
+        key_ctx.organization_id,
+        selected.connection_id,
+        "transparent",
+        &method,
     )
     .await
     {
-        Ok(Ok(rows)) => rows,
-        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
-    };
-
-    if !routes.is_empty() {
-        let active_routes: Vec<&TransparentRouteRow> =
-            routes.iter().filter(|r| r.status == "active").collect();
-        if active_routes.is_empty() {
-            return ApiError::ProviderDisabled.response(ids);
-        }
-        let method_ok = active_routes.iter().any(|route| {
-            route
-                .allowed_methods
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(method.as_str()))
-        });
-        if !method_ok {
-            return ApiError::MethodNotAllowed.response(ids);
-        }
+        return response;
     }
 
     let Some(raw_base) = selected
@@ -377,71 +258,25 @@ async fn handle_transparent_proxy(
     let Ok(upstream_url) = join_upstream_url(&base_url, &suffix_path, uri.query()) else {
         return ApiError::BadRequest.response(ids);
     };
-    let Ok(addrs) = resolve_and_check_ssrf(&upstream_url, allow_loopback).await else {
-        return ApiError::ProviderDisabled.response(ids);
-    };
 
     let body_bytes = match to_bytes(body, state.config.max_request_body_bytes).await {
         Ok(bytes) => bytes,
         Err(_) => return ApiError::PayloadTooLarge.response(ids),
     };
 
-    let aad = CredentialAad {
-        organization_id: key_ctx.organization_id,
-        connection_id: selected.connection_id,
-        provider_id: selected.provider_id,
-        key_version: selected.encryption_key_version.clone(),
+    let client = match build_pinned_client(&state, ids, &upstream_url, allow_loopback).await {
+        Ok(client) => client,
+        Err(response) => return response,
     };
-    let secret = match state
-        .config
-        .vault
-        .decrypt(&selected.credential_ciphertext, &aad)
-    {
-        Ok(bytes) => match String::from_utf8(bytes.to_vec()) {
-            Ok(text) => Zeroizing::new(text),
-            Err(_) => {
-                mark_connection_invalid(
-                    state.db.pool(),
-                    key_ctx.organization_id,
-                    selected.connection_id,
-                )
-                .await;
-                return ApiError::ServiceUnavailable.response(ids);
-            }
-        },
-        Err(_) => {
-            mark_connection_invalid(
-                state.db.pool(),
-                key_ctx.organization_id,
-                selected.connection_id,
-            )
-            .await;
-            return ApiError::ServiceUnavailable.response(ids);
-        }
+
+    let secret = match decrypt_connection_secret(&state, ids, &key_ctx, &selected).await {
+        Ok(secret) => secret,
+        Err(response) => return response,
     };
 
     let Ok(req_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
         drop(secret);
         return ApiError::MethodNotAllowed.response(ids);
-    };
-    let Some(host) = upstream_url.host_str() else {
-        drop(secret);
-        return ApiError::ProviderDisabled.response(ids);
-    };
-    let normalized_host = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-
-    let mut client_builder = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .connect_timeout(state.config.connect_timeout);
-    if normalized_host.parse::<IpAddr>().is_err() {
-        client_builder = client_builder.resolve_to_addrs(normalized_host, &addrs);
-    }
-    let Ok(client) = client_builder.build() else {
-        drop(secret);
-        return ApiError::UpstreamUnavailable.response(ids);
     };
 
     let mut req_builder = client.request(req_method, upstream_url);
@@ -460,13 +295,11 @@ async fn handle_transparent_proxy(
         }
     }
 
-    req_builder = match selected.auth_scheme.as_str() {
-        "bearer_header" => req_builder.bearer_auth(secret.as_str()),
-        "gemini_api_key_header" => req_builder.header("x-goog-api-key", secret.as_str()),
-        "sarvam_subscription_header" => req_builder.header("api-subscription-key", secret.as_str()),
-        _ => {
+    req_builder = match apply_provider_auth(req_builder, &selected.auth_scheme, secret.as_str()) {
+        Ok(builder) => builder,
+        Err(err) => {
             drop(secret);
-            return ApiError::UnsupportedCapability.response(ids);
+            return err.response(ids);
         }
     };
     drop(secret);
@@ -484,22 +317,7 @@ async fn handle_transparent_proxy(
         };
     let header_latency_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    let pool_clone = state.db.pool().clone();
-    let key_id = key_ctx.key_id;
-    tokio::spawn(async move {
-        let _ = timeout(
-            DB_QUERY_TIMEOUT,
-            sqlx::query(
-                "UPDATE api_keys
-                 SET last_used_at = now()
-                 WHERE id = $1
-                   AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')",
-            )
-            .bind(key_id)
-            .execute(&pool_clone),
-        )
-        .await;
-    });
+    spawn_touch_api_key_last_used(state.db.pool().clone(), key_ctx.key_id);
 
     let upstream_status = upstream_response.status().as_u16();
     let status = StatusCode::from_u16(upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -587,6 +405,277 @@ async fn pump_upstream_body(
     }
 }
 
+pub(crate) async fn authenticate_api_key(
+    state: &GatewayState,
+    ids: RequestIds,
+    headers: &HeaderMap,
+) -> Result<ApiKeyContextRow, Response> {
+    let raw_api_key = match extract_api_key(headers) {
+        Ok(key) => key,
+        Err(err) => return Err(err.response(ids)),
+    };
+    let key_hash = hash_api_key(raw_api_key.as_str(), &state.config.api_key_pepper);
+    drop(raw_api_key);
+
+    let key_row: Option<ApiKeyContextRow> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, ApiKeyContextRow>(
+            "SELECT
+                k.id AS key_id,
+                k.application_id,
+                k.environment_id,
+                k.status AS key_status,
+                k.expires_at,
+                k.scopes,
+                a.organization_id,
+                a.status AS app_status,
+                e.status AS env_status,
+                o.status AS org_status
+             FROM api_keys AS k
+             JOIN application_environments AS e
+               ON e.id = k.environment_id AND e.application_id = k.application_id
+             JOIN applications AS a
+               ON a.id = k.application_id
+             JOIN organizations AS o
+               ON o.id = a.organization_id
+             WHERE k.key_hash = $1",
+        )
+        .bind(&key_hash)
+        .fetch_optional(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(row)) => row,
+        Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable.response(ids)),
+    };
+
+    let Some(key_ctx) = key_row else {
+        return Err(ApiError::InvalidApiKey.response(ids));
+    };
+    if key_ctx.key_status != "active"
+        || key_ctx
+            .expires_at
+            .is_some_and(|expires| expires <= OffsetDateTime::now_utc())
+    {
+        return Err(ApiError::KeyRevoked.response(ids));
+    }
+    if key_ctx.org_status != "active"
+        || key_ctx.app_status != "active"
+        || key_ctx.env_status != "active"
+    {
+        return Err(ApiError::Forbidden.response(ids));
+    }
+    Ok(key_ctx)
+}
+
+pub(crate) async fn resolve_provider_connection(
+    state: &GatewayState,
+    ids: RequestIds,
+    key_ctx: &ApiKeyContextRow,
+    provider: &str,
+    requested_connection_id: Option<Uuid>,
+) -> Result<AssignedConnectionRow, Response> {
+    let assigned_rows: Vec<AssignedConnectionRow> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, AssignedConnectionRow>(
+            "SELECT
+                apc.status AS assignment_status,
+                c.id AS connection_id,
+                c.provider_id,
+                c.status AS connection_status,
+                c.base_url,
+                c.credential_ciphertext,
+                c.encryption_key_version,
+                p.status AS provider_status,
+                p.adapter_key,
+                p.auth_scheme,
+                p.default_base_url,
+                p.capabilities
+             FROM application_provider_connections AS apc
+             JOIN provider_connections AS c
+               ON c.organization_id = apc.organization_id
+              AND c.id = apc.provider_connection_id
+             JOIN providers AS p
+               ON p.id = c.provider_id
+             WHERE apc.organization_id = $1
+               AND apc.application_id = $2
+               AND p.slug = $3",
+        )
+        .bind(key_ctx.organization_id)
+        .bind(key_ctx.application_id)
+        .bind(provider)
+        .fetch_all(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable.response(ids)),
+    };
+
+    if assigned_rows.is_empty() && requested_connection_id.is_none() {
+        let provider_exists: bool = match timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM providers WHERE slug = $1)")
+                .bind(provider)
+                .fetch_one(state.db.pool()),
+        )
+        .await
+        {
+            Ok(Ok(exists)) => exists,
+            Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable.response(ids)),
+        };
+        if !provider_exists {
+            return Err(ApiError::NotFound.response(ids));
+        }
+        return Err(ApiError::ProviderDisabled.response(ids));
+    }
+
+    select_assigned_connection(assigned_rows, requested_connection_id)
+        .map_err(|err| err.response(ids))
+}
+
+pub(crate) async fn check_gateway_routes(
+    state: &GatewayState,
+    ids: RequestIds,
+    organization_id: Uuid,
+    connection_id: Uuid,
+    route_mode: &str,
+    method: &Method,
+) -> Result<(), Response> {
+    let routes: Vec<TransparentRouteRow> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, TransparentRouteRow>(
+            "SELECT status, allowed_methods
+             FROM gateway_routes
+             WHERE organization_id = $1
+               AND provider_connection_id = $2
+               AND route_mode = $3",
+        )
+        .bind(organization_id)
+        .bind(connection_id)
+        .bind(route_mode)
+        .fetch_all(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable.response(ids)),
+    };
+
+    if !routes.is_empty() {
+        let active_routes: Vec<&TransparentRouteRow> =
+            routes.iter().filter(|r| r.status == "active").collect();
+        if active_routes.is_empty() {
+            return Err(ApiError::ProviderDisabled.response(ids));
+        }
+        let method_ok = active_routes.iter().any(|route| {
+            route
+                .allowed_methods
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(method.as_str()))
+        });
+        if !method_ok {
+            return Err(ApiError::MethodNotAllowed.response(ids));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn decrypt_connection_secret(
+    state: &GatewayState,
+    ids: RequestIds,
+    key_ctx: &ApiKeyContextRow,
+    conn: &AssignedConnectionRow,
+) -> Result<Zeroizing<String>, Response> {
+    let aad = CredentialAad {
+        organization_id: key_ctx.organization_id,
+        connection_id: conn.connection_id,
+        provider_id: conn.provider_id,
+        key_version: conn.encryption_key_version.clone(),
+    };
+    match state
+        .config
+        .vault
+        .decrypt(&conn.credential_ciphertext, &aad)
+    {
+        Ok(bytes) => match String::from_utf8(bytes.to_vec()) {
+            Ok(text) => Ok(Zeroizing::new(text)),
+            Err(_) => {
+                mark_connection_invalid(
+                    state.db.pool(),
+                    key_ctx.organization_id,
+                    conn.connection_id,
+                )
+                .await;
+                Err(ApiError::ServiceUnavailable.response(ids))
+            }
+        },
+        Err(_) => {
+            mark_connection_invalid(state.db.pool(), key_ctx.organization_id, conn.connection_id)
+                .await;
+            Err(ApiError::ServiceUnavailable.response(ids))
+        }
+    }
+}
+
+pub(crate) async fn build_pinned_client(
+    state: &GatewayState,
+    ids: RequestIds,
+    upstream_url: &url::Url,
+    allow_loopback: bool,
+) -> Result<reqwest::Client, Response> {
+    let Ok(addrs) = resolve_and_check_ssrf(upstream_url, allow_loopback).await else {
+        return Err(ApiError::ProviderDisabled.response(ids));
+    };
+    let Some(host) = upstream_url.host_str() else {
+        return Err(ApiError::ProviderDisabled.response(ids));
+    };
+    let normalized_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+
+    let mut client_builder = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .connect_timeout(state.config.connect_timeout);
+    if normalized_host.parse::<IpAddr>().is_err() {
+        client_builder = client_builder.resolve_to_addrs(normalized_host, &addrs);
+    }
+    client_builder
+        .build()
+        .map_err(|_| ApiError::UpstreamUnavailable.response(ids))
+}
+
+pub(crate) fn apply_provider_auth(
+    req_builder: reqwest::RequestBuilder,
+    auth_scheme: &str,
+    secret: &str,
+) -> Result<reqwest::RequestBuilder, ApiError> {
+    match auth_scheme {
+        "bearer_header" => Ok(req_builder.bearer_auth(secret)),
+        "gemini_api_key_header" => Ok(req_builder.header("x-goog-api-key", secret)),
+        "sarvam_subscription_header" => Ok(req_builder.header("api-subscription-key", secret)),
+        _ => Err(ApiError::UnsupportedCapability),
+    }
+}
+
+pub(crate) fn spawn_touch_api_key_last_used(pool: sqlx::PgPool, key_id: Uuid) {
+    tokio::spawn(async move {
+        let _ = timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query(
+                "UPDATE api_keys
+                 SET last_used_at = now()
+                 WHERE id = $1
+                   AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')",
+            )
+            .bind(key_id)
+            .execute(&pool),
+        )
+        .await;
+    });
+}
+
 async fn mark_connection_invalid(pool: &sqlx::PgPool, organization_id: Uuid, connection_id: Uuid) {
     let _ = timeout(
         DB_QUERY_TIMEOUT,
@@ -655,7 +744,7 @@ fn is_supported_proxy_method(method: &Method) -> bool {
     )
 }
 
-fn is_valid_provider_slug(slug: &str) -> bool {
+pub(crate) fn is_valid_provider_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 64
         && slug
@@ -709,7 +798,7 @@ pub(crate) fn extract_api_key(headers: &HeaderMap) -> Result<Zeroizing<String>, 
     Ok(Zeroizing::new(token.to_owned()))
 }
 
-fn extract_connection_id(headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> {
+pub(crate) fn extract_connection_id(headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> {
     let values: Vec<&HeaderValue> = headers.get_all("x-apiman-connection-id").iter().collect();
     if values.is_empty() {
         return Ok(None);
@@ -725,7 +814,7 @@ fn extract_connection_id(headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> 
         .map_err(|_| ApiError::BadRequest)
 }
 
-fn check_content_length(headers: &HeaderMap, max_bytes: usize) -> Result<(), ApiError> {
+pub(crate) fn check_content_length(headers: &HeaderMap, max_bytes: usize) -> Result<(), ApiError> {
     let values: Vec<&HeaderValue> = headers.get_all(header::CONTENT_LENGTH).iter().collect();
     if values.is_empty() {
         return Ok(());
@@ -756,7 +845,7 @@ pub(crate) fn has_proxy_scope(scopes: &Value, provider_slug: &str) -> bool {
     })
 }
 
-fn capability_enabled(capabilities: &Value, key: &str) -> bool {
+pub(crate) fn capability_enabled(capabilities: &Value, key: &str) -> bool {
     capabilities
         .get(key)
         .and_then(Value::as_bool)

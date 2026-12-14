@@ -218,6 +218,7 @@ class GatewayTest(unittest.TestCase):
                 lines = [line for line in output.splitlines() if line.strip()]
                 self.assertTrue(lines)
                 events = [json.loads(line) for line in lines]
+                self.gateway_events = events
                 for event in events:
                     self.assertEqual(event["service"], "gateway")
                 if expected_error:
@@ -333,6 +334,105 @@ class GatewayTest(unittest.TestCase):
                     self.send_header("Content-Length", str(len(payload)))
                     self.end_headers()
                     self.wfile.write(payload)
+                    return
+
+                if path_only == "/echo/v1/chat/completions":
+                    req_json = json.loads(raw_body.decode("utf-8"))
+                    if req_json.get("model") == "error-429":
+                        err_body = json.dumps({"error": {"message": "upstream-rate-secret-sentinel"}}).encode()
+                        self.send_response(429)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Retry-After", "7")
+                        self.send_header("Content-Length", str(len(err_body)))
+                        self.end_headers()
+                        self.wfile.write(err_body)
+                        return
+                    if req_json.get("model") == "error-500":
+                        err_body = json.dumps({"error": {"message": "upstream-500-secret-sentinel"}}).encode()
+                        self.send_response(500)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(err_body)))
+                        self.end_headers()
+                        self.wfile.write(err_body)
+                        return
+                    if req_json.get("stream"):
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.end_headers()
+                        events = [
+                            f"data: {json.dumps({'id': 'oa-stream-1', 'model': req_json['model'], 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': 'Hello '}}]})}\n\n".encode(),
+                            f"data: {json.dumps({'id': 'oa-stream-1', 'model': req_json['model'], 'choices': [{'index': 0, 'delta': {'content': 'unified!'}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 9, 'completion_tokens': 4, 'total_tokens': 13}})}\n\n".encode(),
+                            b"data: [DONE]\n\n",
+                        ]
+                        for ev in events:
+                            self.wfile.write(f"{len(ev):x}\r\n".encode() + ev + b"\r\n")
+                            self.wfile.flush()
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                        return
+                    ok_body = json.dumps(
+                        {
+                            "id": "oa-resp-1",
+                            "model": req_json["model"],
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {"role": "assistant", "content": "Unified OpenAI reply"},
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                            "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+                        }
+                    ).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(ok_body)))
+                    self.end_headers()
+                    self.wfile.write(ok_body)
+                    return
+
+                if path_only.startswith("/echo/v1beta/models/") and (
+                    path_only.endswith(":generateContent") or path_only.endswith(":streamGenerateContent")
+                ):
+                    if path_only.endswith(":streamGenerateContent"):
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.end_headers()
+                        events = [
+                            f"data: {json.dumps({'responseId': 'gem-stream-1', 'modelVersion': 'gemini-2.5-flash-001', 'candidates': [{'content': {'parts': [{'text': 'Gem '}], 'role': 'model'}}]})}\n\n".encode(),
+                            f"data: {json.dumps({'responseId': 'gem-stream-1', 'modelVersion': 'gemini-2.5-flash-001', 'candidates': [{'content': {'parts': [{'text': 'stream!'}], 'role': 'model'}, 'finishReason': 'STOP'}], 'usageMetadata': {'promptTokenCount': 8, 'candidatesTokenCount': 5, 'totalTokenCount': 13}})}\n\n".encode(),
+                        ]
+                        for ev in events:
+                            self.wfile.write(f"{len(ev):x}\r\n".encode() + ev + b"\r\n")
+                            self.wfile.flush()
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                        return
+                    ok_body = json.dumps(
+                        {
+                            "responseId": "gem-resp-1",
+                            "modelVersion": "gemini-2.5-flash-001",
+                            "candidates": [
+                                {
+                                    "content": {"parts": [{"text": "Unified Gemini reply"}], "role": "model"},
+                                    "finishReason": "STOP",
+                                }
+                            ],
+                            "usageMetadata": {
+                                "promptTokenCount": 10,
+                                "candidatesTokenCount": 7,
+                                "totalTokenCount": 17,
+                                "cachedContentTokenCount": 2,
+                            },
+                        }
+                    ).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(ok_body)))
+                    self.end_headers()
+                    self.wfile.write(ok_body)
                     return
 
                 payload = json.dumps(
@@ -500,6 +600,20 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(c, 201)
             key_a_wild = key_a_wild_res["secret"]
 
+            # Key A unified chat: chat:completions
+            c, key_a_chat_res = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_a_id}/keys",
+                "POST",
+                {
+                    "environment_id": env_a_dev_id,
+                    "name": "Alpha Unified Chat Key",
+                    "scopes": ["chat:completions"],
+                },
+            )
+            self.assertEqual(c, 201)
+            key_a_chat = key_a_chat_res["secret"]
+            key_a_chat_id = key_a_chat_res["key"]["id"]
+
             # Key A revoked & expired (via SQL expiry after issuance)
             c, key_a_rev_res = api(
                 f"/api/v1/organizations/{org_a}/applications/{app_a_id}/keys",
@@ -555,7 +669,7 @@ class GatewayTest(unittest.TestCase):
                 {
                     "environment_id": env_b["id"],
                     "name": "Beta Key",
-                    "scopes": ["proxy:all"],
+                    "scopes": ["proxy:all", "chat:all"],
                 },
             )
             self.assertEqual(c, 201)
@@ -568,6 +682,7 @@ class GatewayTest(unittest.TestCase):
                 "or_rot": "upstream-openrouter-rotated-secret-3",
                 "gemini": "upstream-gemini-secret-1",
                 "sarvam": "upstream-sarvam-secret-1",
+                "compat": "upstream-compat-secret-1",
                 "wati": "upstream-wati-secret-1",
             }
             conns = {}
@@ -575,6 +690,7 @@ class GatewayTest(unittest.TestCase):
                 ("or1", "openrouter", "OpenRouter One", secrets_map["or1"]),
                 ("gemini", "gemini", "Gemini One", secrets_map["gemini"]),
                 ("sarvam", "sarvam", "Sarvam One", secrets_map["sarvam"]),
+                ("compat", "openai-compatible", "Compat One", secrets_map["compat"]),
                 ("wati", "wati", "Wati One", secrets_map["wati"]),
             ]:
                 c, created = api(
@@ -621,6 +737,8 @@ class GatewayTest(unittest.TestCase):
             "key_a_all_id": key_a_all_id,
             "key_a_narrow": key_a_narrow,
             "key_a_wild": key_a_wild,
+            "key_a_chat": key_a_chat,
+            "key_a_chat_id": key_a_chat_id,
             "key_a_revoked": key_a_revoked,
             "key_a_expired": key_a_expired,
             "key_b": key_b,
@@ -1087,6 +1205,307 @@ class GatewayTest(unittest.TestCase):
                     {"Authorization": f"Bearer {fx['key_a_all']}"},
                 )
                 self.assertEqual(c, 200)
+
+    def test_unified_chat_adapters_validation_streaming_and_usage_extraction(self):
+        prompt_sentinel = "phase5-prompt-sentinel-secret"
+        system_sentinel = "phase5-system-sentinel-secret"
+        with self.mock_upstream() as mock:
+            fx = self.provision_fixture("gw_unified_db", mock["base_url"])
+            sentinels = [
+                fx["key_a_all"],
+                fx["key_a_chat"],
+                fx["key_b"],
+                *fx["secrets"].values(),
+                prompt_sentinel,
+                system_sentinel,
+                "upstream-rate-secret-sentinel",
+                "upstream-500-secret-sentinel",
+            ]
+            with self.gateway_service(fx["db_url"], secret_sentinels=sentinels) as gw_port:
+                self.wait_gateway_ready(gw_port)
+
+                def unified(body_obj, api_key=None, conn_id=None, content_type="application/json"):
+                    headers = {"Authorization": f"Bearer {api_key or fx['key_a_chat']}"}
+                    if content_type is not None:
+                        headers["Content-Type"] = content_type
+                    if conn_id is not None:
+                        headers["X-APIMAN-Connection-ID"] = conn_id
+                    return http_call(
+                        gw_port,
+                        "/api/ai/v1/chat/completions",
+                        "POST",
+                        json.dumps(body_obj).encode(),
+                        headers,
+                    )
+
+                # 1. Validation, content type, method, scope, capability, tenant checks
+                c, _, body = unified({"provider": "openrouter"}, content_type="text/plain")
+                self.assertEqual(c, 415)
+                self.assertEqual(json.loads(body)["error"]["code"], "UNSUPPORTED_MEDIA_TYPE")
+
+                c, _, _ = http_call(
+                    gw_port,
+                    "/api/ai/v1/chat/completions",
+                    "GET",
+                    headers={"Authorization": f"Bearer {fx['key_a_chat']}"},
+                )
+                self.assertEqual(c, 405)
+
+                c, _, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [{"role": "system", "content": system_sentinel}],
+                    }
+                )
+                self.assertEqual(c, 400)
+                self.assertEqual(json.loads(body)["error"]["code"], "INVALID_REQUEST")
+
+                c, _, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                        "unexpected": True,
+                    }
+                )
+                self.assertEqual(c, 400)
+
+                c, _, body = unified(
+                    {
+                        "provider": "gemini",
+                        "model": "gemini-2.5-flash:hack",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    }
+                )
+                self.assertEqual(c, 400)
+
+                # Proxy-only key cannot call unified chat
+                c, _, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    },
+                    api_key=fx["key_a_all"],
+                )
+                self.assertEqual(c, 403)
+                self.assertEqual(json.loads(body)["error"]["code"], "SCOPE_DENIED")
+
+                # WATI lacks unified_chat capability
+                c, _, body = unified(
+                    {
+                        "provider": "wati",
+                        "model": "wati-1",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    }
+                )
+                self.assertEqual(c, 400)
+                self.assertEqual(json.loads(body)["error"]["code"], "UNSUPPORTED_CAPABILITY")
+
+                # Cross-tenant Org B denial even supplying Org A connection UUID
+                c, _, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    },
+                    api_key=fx["key_b"],
+                    conn_id=fx["conns"]["or1"],
+                )
+                self.assertEqual(c, 403)
+                self.assertEqual(json.loads(body)["error"]["code"], "PROVIDER_DISABLED")
+
+                # 2. Non-streaming unified chat across OpenRouter, Sarvam, OpenAI-Compatible, Gemini
+                for provider_slug, model, secret_key, expected_path, auth_hdr, has_stream_opt_key in [
+                    ("openrouter", "openai/gpt-4o-mini", "or1", "/echo/v1/chat/completions", "authorization", True),
+                    ("sarvam", "sarvam-m", "sarvam", "/echo/v1/chat/completions", "api-subscription-key", False),
+                    ("openai-compatible", "llama-3.3", "compat", "/echo/v1/chat/completions", "authorization", True),
+                ]:
+                    c, _, body = unified(
+                        {
+                            "provider": provider_slug,
+                            "model": model,
+                            "messages": [
+                                {"role": "system", "content": system_sentinel},
+                                {"role": "user", "content": prompt_sentinel},
+                            ],
+                            "temperature": 0.4,
+                            "max_tokens": 120,
+                            "stream": False,
+                        }
+                    )
+                    self.assertEqual(c, 200, (provider_slug, body))
+                    res = json.loads(body)
+                    self.assertEqual(res["object"], "chat.completion")
+                    self.assertEqual(res["provider"], provider_slug)
+                    self.assertEqual(res["choices"][0]["message"]["content"], "Unified OpenAI reply")
+                    self.assertEqual(res["choices"][0]["finish_reason"], "stop")
+                    self.assertEqual(
+                        res["usage"],
+                        {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18, "exact": True},
+                    )
+                    last_req = mock["observed"][-1]
+                    self.assertEqual(last_req["path"], expected_path)
+                    expected_hdr_val = (
+                        f"Bearer {fx['secrets'][secret_key]}"
+                        if auth_hdr == "authorization"
+                        else fx["secrets"][secret_key]
+                    )
+                    self.assertEqual(last_req["headers"].get(auth_hdr), expected_hdr_val)
+                    sent_body = json.loads(last_req["body"])
+                    self.assertEqual(sent_body["model"], model)
+                    self.assertEqual(sent_body["stream"], False)
+
+                # Gemini non-streaming mapping
+                c, _, body = unified(
+                    {
+                        "provider": "gemini",
+                        "model": "models/gemini-2.5-flash",
+                        "messages": [
+                            {"role": "system", "content": system_sentinel},
+                            {"role": "user", "content": prompt_sentinel},
+                        ],
+                        "temperature": 0.3,
+                        "max_tokens": 99,
+                    }
+                )
+                self.assertEqual(c, 200, body)
+                gem_res = json.loads(body)
+                self.assertEqual(gem_res["provider"], "gemini")
+                self.assertEqual(gem_res["choices"][0]["message"]["content"], "Unified Gemini reply")
+                self.assertEqual(gem_res["usage"]["total_tokens"], 17)
+                self.assertEqual(gem_res["provider_metadata"]["cached_content_tokens"], 2)
+                gem_req = mock["observed"][-1]
+                self.assertEqual(gem_req["path"], "/echo/v1beta/models/gemini-2.5-flash:generateContent")
+                self.assertEqual(gem_req["headers"].get("x-goog-api-key"), fx["secrets"]["gemini"])
+                gem_payload = json.loads(gem_req["body"])
+                self.assertEqual(gem_payload["systemInstruction"]["parts"][0]["text"], system_sentinel)
+                self.assertEqual(gem_payload["generationConfig"]["maxOutputTokens"], 99)
+
+                # Key last_used_at touched
+                self.assertEqual(
+                    self.sql(
+                        f"SELECT last_used_at IS NOT NULL FROM api_keys WHERE id = '{fx['key_a_chat_id']}'",
+                        fx["db_name"],
+                    ),
+                    "t",
+                )
+
+                # 3. Streaming unified chat across OpenRouter, Sarvam, OpenAI-Compatible, and Gemini
+                for provider_slug, model, expected_path, expect_stream_options in [
+                    ("openrouter", "openai/gpt-4o-mini", "/echo/v1/chat/completions", True),
+                    ("sarvam", "sarvam-m", "/echo/v1/chat/completions", False),
+                    ("openai-compatible", "llama-3.3", "/echo/v1/chat/completions", True),
+                    ("gemini", "gemini-2.5-flash", "/echo/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", False),
+                ]:
+                    c, resp_headers, raw_sse = unified(
+                        {
+                            "provider": provider_slug,
+                            "model": model,
+                            "messages": [{"role": "user", "content": prompt_sentinel}],
+                            "stream": True,
+                        }
+                    )
+                    self.assertEqual(c, 200, (provider_slug, raw_sse))
+                    self.assertIn("text/event-stream", resp_headers.get("Content-Type", ""))
+                    sse_text = raw_sse.decode("utf-8")
+                    self.assertIn("event: delta\n", sse_text)
+                    self.assertIn("event: done\n", sse_text)
+                    self.assertIn("data: [DONE]\n\n", sse_text)
+                    self.assertIn('"total_tokens":13', sse_text)
+                    if provider_slug == "gemini":
+                        self.assertIn("Gem ", sse_text)
+                        self.assertIn("stream!", sse_text)
+                    else:
+                        self.assertIn("Hello ", sse_text)
+                        self.assertIn("unified!", sse_text)
+                    last_req = mock["observed"][-1]
+                    self.assertEqual(last_req["path"], expected_path)
+                    if provider_slug != "gemini":
+                        sent_payload = json.loads(last_req["body"])
+                        self.assertEqual("stream_options" in sent_payload, expect_stream_options)
+
+                # 4. Upstream error normalization without body leakage
+                c, resp_headers, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "error-429",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    }
+                )
+                self.assertEqual(c, 429)
+                self.assertEqual(resp_headers.get("Retry-After"), "7")
+                self.assertEqual(json.loads(body)["error"]["code"], "RATE_LIMITED")
+                self.assertNotIn(b"upstream-rate-secret-sentinel", body)
+
+                c, _, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "error-500",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    }
+                )
+                self.assertEqual(c, 502)
+                self.assertEqual(json.loads(body)["error"]["code"], "UPSTREAM_UNAVAILABLE")
+                self.assertNotIn(b"upstream-500-secret-sentinel", body)
+
+                # 5. Multi-connection ambiguity -> 409 CONFLICT, disambiguated via X-APIMAN-Connection-ID
+                with self.management_service(fx["db_url"]) as mgmt_port:
+                    conn = HTTPConnection("127.0.0.1", mgmt_port, timeout=6)
+                    conn.request(
+                        "POST",
+                        "/api/v1/auth/login",
+                        body=json.dumps({"email": "alpha-admin@apiman.test", "password": fx["admin_pw"]}),
+                        headers={"Content-Type": "application/json", "Origin": "http://localhost:1008"},
+                    )
+                    r = conn.getresponse()
+                    csrf = json.loads(r.read())["csrf_token"]
+                    cookie = extract_cookie(r.headers)
+                    conn.close()
+                    c, _, _ = http_call(
+                        mgmt_port,
+                        f"/api/v1/organizations/{fx['org_a']}/applications/{fx['app_a_id']}/provider-connections",
+                        "POST",
+                        json.dumps({"provider_connection_id": fx["conns"]["or2"]}),
+                        {
+                            "Origin": "http://localhost:1008",
+                            "Cookie": f"apiman_session={cookie}",
+                            "X-CSRF-Token": csrf,
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    self.assertEqual(c, 201)
+
+                c, _, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    }
+                )
+                self.assertEqual(c, 409)
+                self.assertEqual(json.loads(body)["error"]["code"], "CONFLICT")
+
+                c, _, _ = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    },
+                    conn_id=fx["conns"]["or2"],
+                )
+                self.assertEqual(c, 200)
+                self.assertEqual(
+                    mock["observed"][-1]["headers"].get("authorization"),
+                    f"Bearer {fx['secrets']['or2']}",
+                )
+
+            # Verify safe usage telemetry events recorded in structured JSON gateway logs
+            msg_names = {ev.get("message") for ev in self.gateway_events}
+            self.assertIn("unified_chat_response", msg_names)
+            self.assertIn("unified_chat_stream_completed", msg_names)
+
 
 
 if __name__ == "__main__":

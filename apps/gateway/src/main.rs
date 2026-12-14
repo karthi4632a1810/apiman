@@ -1,12 +1,14 @@
+mod adapters;
 mod config;
 mod database;
 mod proxy;
+mod unified;
 
 use axum::{
     Json, Router,
     extract::State,
     http::StatusCode,
-    routing::{any, get},
+    routing::{any, get, post},
 };
 use config::GatewayConfig;
 use database::{Database, DatabaseConfig};
@@ -46,6 +48,10 @@ fn router(state: GatewayState) -> Router {
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
+        .route(
+            "/api/ai/v1/chat/completions",
+            post(unified::chat_completions),
+        )
         .route("/api/{provider}", any(transparent_proxy_root))
         .route("/api/{provider}/{*path}", any(transparent_proxy_path))
         .with_state(state);
