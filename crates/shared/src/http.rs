@@ -74,10 +74,24 @@ struct ErrorEnvelope {
 pub enum ApiError {
     NotFound,
     MethodNotAllowed,
+    BadRequest,
+    Unauthorized,
+    InvalidCredentials,
+    Forbidden,
+    CsrfRejected,
+    PayloadTooLarge,
+    UnsupportedMediaType,
+    TooManyRequests { retry_after_secs: u64 },
+    ServiceUnavailable,
+    Internal,
 }
 
 impl ApiError {
     pub fn response(self, ids: RequestIds) -> Response {
+        let retry_after = match self {
+            Self::TooManyRequests { retry_after_secs } => Some(retry_after_secs.max(1)),
+            _ => None,
+        };
         let (status, code, message) = match self {
             Self::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND", "Route not found."),
             Self::MethodNotAllowed => (
@@ -85,9 +99,64 @@ impl ApiError {
                 "METHOD_NOT_ALLOWED",
                 "Method not allowed for this route.",
             ),
+            Self::BadRequest => (
+                StatusCode::BAD_REQUEST,
+                "INVALID_REQUEST",
+                "The request payload is invalid.",
+            ),
+            Self::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "UNAUTHENTICATED",
+                "Authentication is required.",
+            ),
+            Self::InvalidCredentials => (
+                StatusCode::UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
+                "Invalid email or password.",
+            ),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "You do not have permission to perform this action.",
+            ),
+            Self::CsrfRejected => (
+                StatusCode::FORBIDDEN,
+                "CSRF_REJECTED",
+                "Cross-site request validation failed.",
+            ),
+            Self::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                "The request body exceeds the maximum allowed size.",
+            ),
+            Self::UnsupportedMediaType => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA_TYPE",
+                "Expected application/json content type.",
+            ),
+            Self::TooManyRequests { .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                "Too many attempts. Please try again later.",
+            ),
+            Self::ServiceUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "The service is temporarily unable to process this request.",
+            ),
+            Self::Internal => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "An internal error occurred.",
+            ),
         };
         let error = ErrorBody { code, message, ids };
         let mut response = (status, Json(ErrorEnvelope { error })).into_response();
+        if let Some(secs) = retry_after {
+            if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+        }
         response.extensions_mut().insert(ErrorCode(code));
         response
     }
@@ -270,5 +339,65 @@ mod tests {
                 parts.headers[CORRELATION_ID].to_str().unwrap()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn api_error_variants_set_expected_status_headers_and_codes() {
+        let app = with_contract(
+            Router::new()
+                .route(
+                    "/rate-limit",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::TooManyRequests {
+                            retry_after_secs: 45,
+                        }
+                        .response(ids)
+                    }),
+                )
+                .route(
+                    "/csrf",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::CsrfRejected.response(ids)
+                    }),
+                )
+                .route(
+                    "/creds",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::InvalidCredentials.response(ids)
+                    }),
+                ),
+            "test",
+        );
+
+        let rate = app
+            .clone()
+            .oneshot(Request::get("/rate-limit").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rate.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rate.headers()[header::RETRY_AFTER], "45");
+        assert_eq!(rate.headers()[header::CACHE_CONTROL], "no-store");
+        let rate_body: Value =
+            serde_json::from_slice(&to_bytes(rate.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(rate_body["error"]["code"], "RATE_LIMITED");
+
+        let csrf = app
+            .clone()
+            .oneshot(Request::get("/csrf").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(csrf.status(), StatusCode::FORBIDDEN);
+        let csrf_body: Value =
+            serde_json::from_slice(&to_bytes(csrf.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(csrf_body["error"]["code"], "CSRF_REJECTED");
+
+        let creds = app
+            .oneshot(Request::get("/creds").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(creds.status(), StatusCode::UNAUTHORIZED);
+        let creds_body: Value =
+            serde_json::from_slice(&to_bytes(creds.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(creds_body["error"]["code"], "INVALID_CREDENTIALS");
     }
 }

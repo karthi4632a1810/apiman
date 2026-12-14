@@ -140,6 +140,10 @@ impl Database {
         matches!(timeout(READY_TIMEOUT, probe).await, Ok(Ok(true)))
     }
 
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     pub async fn close(&self) -> Result<()> {
         timeout(Duration::from_secs(5), self.pool.close())
             .await
