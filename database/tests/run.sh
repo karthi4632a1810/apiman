@@ -160,4 +160,36 @@ BEGIN
 END
 $$;
 SQL
+
+echo "Checking upgrade from 0004 to 0005 with existing provider connections"
+run_sql -c 'CREATE DATABASE upgrade_0005'
+u5_sql() {
+    run_sql -d upgrade_0005 --single-transaction -f - "$@"
+}
+u5_sql < ../migrations/0001_initial_control_plane.sql
+u5_sql < ../migrations/0002_route_connection_organization.sql
+u5_sql < ../migrations/0003_management_identity.sql
+u5_sql < ../migrations/0004_control_plane_phase2b.sql
+u5_sql <<'SQL'
+WITH org AS (
+    INSERT INTO organizations (name, slug) VALUES ('Existing Vault Org', 'existing-vault-org') RETURNING id
+), p AS (
+    SELECT id FROM providers WHERE slug = 'openrouter'
+)
+INSERT INTO provider_connections (organization_id, provider_id, name, credential_ciphertext, encryption_key_version)
+SELECT org.id, p.id, 'Legacy Connection', '\xdeadbeef'::bytea, 'v1'
+FROM org CROSS JOIN p;
+SQL
+u5_sql < ../migrations/0005_provider_vault_phase3.sql
+u5_sql <<'SQL'
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM providers) <> 6
+       OR (SELECT count(*) FROM provider_connections WHERE credential_version = 1) <> 1
+    THEN
+        RAISE EXCEPTION 'Upgrade 0005 did not expand providers or preserve existing provider_connections';
+    END IF;
+END
+$$;
+SQL
 echo "Migration checks passed"
