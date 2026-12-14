@@ -69,4 +69,47 @@ if [[ $(run_sql -d legacy -Atc 'SELECT count(*) FROM gateway_routes') != 1 ]]; t
     echo "Upgrade did not preserve the valid route" >&2
     exit 1
 fi
+
+echo "Checking upgrade from 0002 to 0003 with existing memberships"
+run_sql -c 'CREATE DATABASE upgrade_0003'
+u3_sql() {
+    run_sql -d upgrade_0003 --single-transaction -f - "$@"
+}
+u3_sql < ../migrations/0001_initial_control_plane.sql
+u3_sql < ../migrations/0002_route_connection_organization.sql
+u3_sql <<'SQL'
+WITH org AS (
+    INSERT INTO organizations (name, slug) VALUES ('Existing Org', 'existing-org') RETURNING id
+), u AS (
+    INSERT INTO users (email, display_name, status)
+    VALUES
+        ('owner@existing.test', 'Owner', 'active'),
+        ('admin@existing.test', 'Admin', 'active'),
+        ('dev@existing.test', 'Dev', 'invited'),
+        ('viewer@existing.test', 'Viewer', 'disabled')
+    RETURNING id, email
+)
+INSERT INTO organization_memberships (organization_id, user_id, role)
+SELECT org.id, u.id,
+    CASE u.email
+        WHEN 'owner@existing.test' THEN 'owner'
+        WHEN 'admin@existing.test' THEN 'admin'
+        WHEN 'dev@existing.test' THEN 'developer'
+        ELSE 'viewer'
+    END
+FROM org CROSS JOIN u;
+SQL
+u3_sql < ../migrations/0003_management_identity.sql
+u3_sql <<'SQL'
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM users WHERE platform_role = 'user') <> 4
+       OR (SELECT count(*) FROM organization_memberships WHERE status = 'active') <> 4
+       OR (SELECT string_agg(role, ',' ORDER BY role) FROM organization_memberships) <> 'admin,developer,owner,viewer'
+    THEN
+        RAISE EXCEPTION 'Upgrade 0003 did not preserve existing users or membership roles';
+    END IF;
+END
+$$;
+SQL
 echo "Migration checks passed"
