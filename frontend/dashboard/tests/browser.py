@@ -122,6 +122,29 @@ def check_dashboard(page):
     assert_no_horizontal_overflow(page)
     page.set_viewport_size({"width": 1280, "height": 840})
 
+    # 3b. Phase 3 Providers: 6-provider catalog, create connection, rotate, assign/unassign.
+    page.get_by_role("button", name="Providers").click()
+    expect(page.get_by_role("heading", name="Providers & Encrypted Vault")).to_be_visible()
+    expect(page.locator(".catalog-card")).to_have_count(6)
+    provider_secret_1 = "sk-browser-provider-secret-1"
+    provider_secret_2 = "sk-browser-provider-secret-2"
+    page.get_by_label("Connection name").fill("OpenRouter Primary")
+    page.get_by_label("Upstream credential").fill(provider_secret_1)
+    page.get_by_role("button", name="Create connection").click()
+    conn_row = page.locator(".audit-row").filter(has_text="OpenRouter Primary")
+    expect(conn_row).to_be_visible()
+    expect(conn_row).to_contain_text("(v1, v1)")
+
+    page.get_by_role("button", name="Rotate credential").first.click()
+    page.get_by_label("New credential for OpenRouter Primary").fill(provider_secret_2)
+    page.get_by_role("button", name="Save rotation").click()
+    expect(conn_row).to_contain_text("(v2, v1)")
+
+    page.get_by_role("button", name="Assign connection").click()
+    expect(page.get_by_role("button", name="Unassign")).to_be_visible()
+    assert_no_horizontal_overflow(page)
+    page.set_viewport_size({"width": 1280, "height": 840})
+
     # 4. Members & Audit views.
     page.get_by_role("button", name="Members").click()
     expect(page.get_by_role("heading", name="Members & Organizations")).to_be_visible()
@@ -135,8 +158,15 @@ def check_dashboard(page):
     expect(page.get_by_text("api_key.issued").first).to_be_visible()
     expect(page.get_by_text("api_key.rotated").first).to_be_visible()
     expect(page.get_by_text("api_key.revoked").first).to_be_visible()
+    expect(page.get_by_text("provider_connection.created").first).to_be_visible()
+    expect(page.get_by_text("provider_connection.rotated").first).to_be_visible()
     audit_text = page.get_by_label("Audit events").inner_text()
-    assert secret_value not in audit_text and rotated_secret not in audit_text
+    assert (
+        secret_value not in audit_text
+        and rotated_secret not in audit_text
+        and provider_secret_1 not in audit_text
+        and provider_secret_2 not in audit_text
+    )
 
     # 5. Reload stays signed in via HttpOnly session cookie (nothing in browser storage).
     page.reload()

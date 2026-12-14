@@ -13,6 +13,7 @@ import {
   Layers3,
   LogOut,
   Network,
+  PlugZap,
   RefreshCw,
   ScrollText,
   Server,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import { ApplicationsView, AuditView, MembersView } from "./ControlPlaneViews";
 import { LoginView } from "./LoginView";
+import { ProvidersView } from "./ProvidersView";
 import { historyLimit, labels, serviceKeys, services } from "./health";
 import type { Check as HealthCheck, Round, Service } from "./health";
 import { useAuth } from "./useAuth";
@@ -239,7 +241,7 @@ function CheckHistory({ history, checking }: { history: Round[]; checking: boole
   );
 }
 
-type Tab = "overview" | "applications" | "members" | "audit";
+type Tab = "overview" | "applications" | "providers" | "members" | "audit";
 
 export default function App() {
   const auth = useAuth();
@@ -313,12 +315,14 @@ export default function App() {
     session.organizations.find((org) => org.organizationId === session.activeOrganizationId) ??
     session.organizations[0];
   const canViewApps = activeOrg?.permissions.includes("applications:read") ?? false;
+  const canViewProviders = activeOrg?.permissions.includes("providers:read") ?? false;
   const canViewMembers =
     (activeOrg?.permissions.includes("members:read") ?? false) ||
     session.user.platformRole === "super_admin";
   const canViewAudit = activeOrg?.permissions.includes("audit:read") ?? false;
   const currentTab: Tab =
     (tab === "applications" && canViewApps) ||
+    (tab === "providers" && canViewProviders) ||
     (tab === "members" && canViewMembers) ||
     (tab === "audit" && canViewAudit)
       ? tab
@@ -428,6 +432,15 @@ export default function App() {
               <KeyRound size={15} aria-hidden /> Applications &amp; Keys
             </button>
           )}
+          {canViewProviders && (
+            <button
+              type="button"
+              className={currentTab === "providers" ? "active" : ""}
+              onClick={() => setTab("providers")}
+            >
+              <PlugZap size={15} aria-hidden /> Providers
+            </button>
+          )}
           {canViewMembers && (
             <button
               type="button"
@@ -504,6 +517,14 @@ export default function App() {
 
         {currentTab === "applications" && activeOrg && (
           <ApplicationsView
+            session={session}
+            activeOrg={activeOrg}
+            onSessionInvalid={auth.handleSessionExpired}
+          />
+        )}
+
+        {currentTab === "providers" && activeOrg && (
+          <ProvidersView
             session={session}
             activeOrg={activeOrg}
             onSessionInvalid={auth.handleSessionExpired}

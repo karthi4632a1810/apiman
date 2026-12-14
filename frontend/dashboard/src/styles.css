@@ -272,6 +272,30 @@ body:has(#history:target) nav a:last-child { color: var(--accent); }
   overflow-x: auto;
 }
 .cp-pagination { display: flex; justify-content: center; }
+.catalog-panel { margin-bottom: 20px; }
+.catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+.catalog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid #222e42;
+  background: #0d1421;
+}
+.catalog-card small { overflow-wrap: anywhere; }
+.vault-grid { align-items: start; }
+.test-outcome { font-size: 12px; font-weight: 560; }
+.rotate-form { width: 100%; }
+.rotate-form input {
+  flex: 1;
+  min-width: 180px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #334059;
+  background: #0b121f;
+}
 
 .auth-shell {
   min-height: 100vh;
