@@ -1,11 +1,12 @@
 openapi: 3.0.3
 info:
   title: APIMAN management API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Public health endpoints, Phase 2A management authentication/RBAC endpoints,
-    and Phase 2B control-plane CRUD for organizations, members, applications,
-    environments, scoped API keys and audit log inspection.
+    Phase 2B control-plane CRUD (organizations, members, applications, environments,
+    scoped API keys, audit logs), and Phase 3 provider catalog, envelope-encrypted
+    provider connections, rotation, testing and application assignments.
     Each response carries fresh request and normalized correlation IDs.
     Unmatched paths and unsupported methods use the RoutingError response.
     Readiness failures retain their dedicated health body.
@@ -849,6 +850,278 @@ paths:
           $ref: '#/components/responses/StandardError'
         '503':
           $ref: '#/components/responses/StandardError'
+  /api/v1/providers:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+    get:
+      operationId: listProviders
+      security:
+        - sessionCookie: []
+      summary: List the six-provider catalog and supported capabilities
+      responses:
+        '200':
+          description: Provider catalog.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderCatalogList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/provider-connections:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listProviderConnections
+      security:
+        - sessionCookie: []
+      summary: List provider connections owned by an organization without exposing credentials
+      responses:
+        '200':
+          description: Organization provider connections.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderConnectionList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: createProviderConnection
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Create an envelope-encrypted provider connection for an organization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProviderConnectionRequest'
+      responses:
+        '201':
+          description: Created provider connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderConnectionSummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/provider-connections/{connection_id}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      operationId: getProviderConnection
+      security:
+        - sessionCookie: []
+      summary: Get metadata for a single provider connection
+      responses:
+        '200':
+          description: Provider connection metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderConnectionSummary'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    patch:
+      operationId: updateProviderConnection
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Update connection name, base URL, configuration, or status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProviderConnectionRequest'
+      responses:
+        '200':
+          description: Updated provider connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderConnectionSummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/provider-connections/{connection_id}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ConnectionId'
+      - $ref: '#/components/parameters/CsrfToken'
+    post:
+      operationId: rotateProviderConnectionCredential
+      security:
+        - sessionCookie: []
+      summary: Re-encrypt a provider connection with a new upstream credential and DEK
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateProviderCredentialRequest'
+      responses:
+        '200':
+          description: Updated connection metadata with incremented credential_version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderConnectionSummary'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/provider-connections/{connection_id}/test:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ConnectionId'
+      - $ref: '#/components/parameters/CsrfToken'
+    post:
+      operationId: testProviderConnection
+      security:
+        - sessionCookie: []
+      summary: Decrypt the credential inside the server boundary and probe the verified upstream endpoint
+      responses:
+        '200':
+          description: Redacted connection test outcome.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionTestResponse'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications/{application_id}/provider-connections:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      operationId: listApplicationProviderConnections
+      security:
+        - sessionCookie: []
+      summary: List provider connections assigned to an application
+      responses:
+        '200':
+          description: Assigned connections.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppConnectionList'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+    post:
+      operationId: assignApplicationProviderConnection
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      summary: Assign an organization provider connection to an application
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignConnectionRequest'
+      responses:
+        '201':
+          description: Assigned connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppConnectionAssignment'
+        '400':
+          $ref: '#/components/responses/StandardError'
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '409':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/applications/{application_id}/provider-connections/{connection_id}:
+    parameters:
+      - $ref: '#/components/parameters/Correlation'
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/ConnectionId'
+      - $ref: '#/components/parameters/CsrfToken'
+    delete:
+      operationId: unassignApplicationProviderConnection
+      security:
+        - sessionCookie: []
+      summary: Remove a provider connection assignment from an application
+      responses:
+        '204':
+          description: Assignment removed.
+        '401':
+          $ref: '#/components/responses/StandardError'
+        '403':
+          $ref: '#/components/responses/StandardError'
+        '404':
+          $ref: '#/components/responses/StandardError'
+        '503':
+          $ref: '#/components/responses/StandardError'
 components:
   securitySchemes:
     sessionCookie:
@@ -896,6 +1169,12 @@ components:
     KeyId:
       in: path
       name: key_id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    ConnectionId:
+      in: path
+      name: connection_id
       required: true
       schema:
         $ref: '#/components/schemas/Identifier'
@@ -1538,3 +1817,229 @@ components:
         status:
           type: string
           enum: [ready, not_ready]
+    ProviderCatalogItem:
+      type: object
+      required:
+        - id
+        - slug
+        - display_name
+        - adapter_key
+        - category
+        - auth_scheme
+        - default_base_url
+        - capabilities
+        - status
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        slug:
+          type: string
+        display_name:
+          type: string
+        adapter_key:
+          type: string
+        category:
+          type: string
+        auth_scheme:
+          type: string
+        default_base_url:
+          type: string
+          nullable: true
+        capabilities:
+          type: object
+          additionalProperties: true
+        status:
+          type: string
+          enum: [active, disabled]
+    ProviderCatalogList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderCatalogItem'
+    CreateProviderConnectionRequest:
+      type: object
+      additionalProperties: false
+      required: [provider_slug, name, credential]
+      properties:
+        provider_slug:
+          type: string
+        name:
+          type: string
+        base_url:
+          type: string
+        credential:
+          type: string
+          format: password
+        config:
+          type: object
+          additionalProperties: true
+    UpdateProviderConnectionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        base_url:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+        status:
+          type: string
+          enum: [active, disabled]
+    RotateProviderCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [credential]
+      properties:
+        credential:
+          type: string
+          format: password
+    ProviderConnectionSummary:
+      type: object
+      required:
+        - id
+        - organization_id
+        - provider_id
+        - provider_slug
+        - provider_name
+        - adapter_key
+        - auth_scheme
+        - name
+        - base_url
+        - encryption_key_version
+        - credential_version
+        - credential_rotated_at
+        - config
+        - status
+        - last_tested_at
+        - last_test_status
+        - last_test_http_status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        organization_id:
+          $ref: '#/components/schemas/Identifier'
+        provider_id:
+          $ref: '#/components/schemas/Identifier'
+        provider_slug:
+          type: string
+        provider_name:
+          type: string
+        adapter_key:
+          type: string
+        auth_scheme:
+          type: string
+        name:
+          type: string
+        base_url:
+          type: string
+          nullable: true
+        encryption_key_version:
+          type: string
+        credential_version:
+          type: integer
+        credential_rotated_at:
+          type: string
+          format: date-time
+          nullable: true
+        config:
+          type: object
+          additionalProperties: true
+        status:
+          type: string
+          enum: [active, disabled, invalid]
+        last_tested_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_test_status:
+          type: string
+          nullable: true
+          enum: [ok, failed]
+        last_test_http_status:
+          type: integer
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ProviderConnectionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderConnectionSummary'
+    ConnectionTestResponse:
+      type: object
+      required: [ok, outcome, upstream_status, latency_ms, tested_at]
+      properties:
+        ok:
+          type: boolean
+        outcome:
+          type: string
+        upstream_status:
+          type: integer
+          nullable: true
+        latency_ms:
+          type: integer
+        tested_at:
+          type: string
+          format: date-time
+    AssignConnectionRequest:
+      type: object
+      additionalProperties: false
+      required: [provider_connection_id]
+      properties:
+        provider_connection_id:
+          $ref: '#/components/schemas/Identifier'
+    AppConnectionAssignment:
+      type: object
+      required:
+        - id
+        - application_id
+        - provider_connection_id
+        - provider_slug
+        - provider_name
+        - connection_name
+        - connection_status
+        - status
+        - created_at
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        application_id:
+          $ref: '#/components/schemas/Identifier'
+        provider_connection_id:
+          $ref: '#/components/schemas/Identifier'
+        provider_slug:
+          type: string
+        provider_name:
+          type: string
+        connection_name:
+          type: string
+        connection_status:
+          type: string
+        status:
+          type: string
+          enum: [active, disabled]
+        created_at:
+          type: string
+          format: date-time
+    AppConnectionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AppConnectionAssignment'
