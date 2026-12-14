@@ -112,4 +112,52 @@ BEGIN
 END
 $$;
 SQL
+
+echo "Checking upgrade from 0003 to 0004 with existing applications and API keys"
+run_sql -c 'CREATE DATABASE upgrade_0004'
+u4_sql() {
+    run_sql -d upgrade_0004 --single-transaction -f - "$@"
+}
+u4_sql < ../migrations/0001_initial_control_plane.sql
+u4_sql < ../migrations/0002_route_connection_organization.sql
+u4_sql < ../migrations/0003_management_identity.sql
+u4_sql <<'SQL'
+WITH org AS (
+    INSERT INTO organizations (name, slug) VALUES ('Existing Keys Org', 'existing-keys-org') RETURNING id
+), app AS (
+    INSERT INTO applications (organization_id, name, slug)
+    SELECT id, 'Legacy App', 'legacy-app' FROM org RETURNING id
+), env AS (
+    INSERT INTO application_environments (application_id, name)
+    SELECT id, 'production' FROM app RETURNING id, application_id
+)
+INSERT INTO api_keys (application_id, environment_id, name, key_prefix, key_hash, scopes, status, revoked_at)
+SELECT
+    env.application_id,
+    env.id,
+    v.name,
+    v.prefix,
+    v.hash,
+    '["proxy:read"]'::jsonb,
+    v.status,
+    v.revoked_at
+FROM env
+CROSS JOIN (
+    VALUES
+        ('Active Key', 'apm_prd_legacy01', 'hmac-sha256-v1:legacy1', 'active', NULL::timestamptz),
+        ('Revoked Key', 'apm_prd_legacy02', 'hmac-sha256-v1:legacy2', 'revoked', now())
+) AS v(name, prefix, hash, status, revoked_at);
+SQL
+u4_sql < ../migrations/0004_control_plane_phase2b.sql
+u4_sql <<'SQL'
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM api_keys) <> 2
+       OR (SELECT count(*) FROM application_environments WHERE updated_at IS NOT NULL) <> 1
+    THEN
+        RAISE EXCEPTION 'Upgrade 0004 did not preserve existing applications, environments, or keys';
+    END IF;
+END
+$$;
+SQL
 echo "Migration checks passed"
