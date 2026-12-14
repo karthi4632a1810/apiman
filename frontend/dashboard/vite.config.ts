@@ -25,9 +25,39 @@ function readiness(service: "gateway" | "management-api", port: number): ProxyOp
   };
 }
 
+function managementApi(): ProxyOptions {
+  const host =
+    process.env.APIMAN_DASHBOARD_NETWORK === "compose" ? "management-api" : "127.0.0.1";
+  const allowed = new Set([
+    "host",
+    "accept",
+    "content-type",
+    "content-length",
+    "cookie",
+    "origin",
+    "referer",
+    "sec-fetch-site",
+    "x-csrf-token",
+    "x-correlation-id",
+  ]);
+  return {
+    target: `http://${host}:3008`,
+    changeOrigin: false,
+    proxyTimeout: 10000,
+    configure(proxy) {
+      proxy.on("proxyReq", (request) => {
+        for (const key of request.getHeaderNames()) {
+          if (!allowed.has(key)) request.removeHeader(key);
+        }
+      });
+    },
+  };
+}
+
 const proxy = {
   "^/status/gateway$": readiness("gateway", 2008),
   "^/status/management-api$": readiness("management-api", 3008),
+  "^/api/v1/": managementApi(),
 };
 
 export default defineConfig({

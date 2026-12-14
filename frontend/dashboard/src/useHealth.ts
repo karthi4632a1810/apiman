@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { appendRound, checkAll, type Round } from "./health";
 
-export function useHealth() {
+export function useHealth(enabled: boolean) {
   const [history, setHistory] = useState<Round[]>([]);
   const [checking, setChecking] = useState(false);
   const [automatic, setAutomatic] = useState(true);
@@ -9,7 +9,7 @@ export function useHealth() {
   const active = useRef<AbortController | null>(null);
 
   const refresh = useCallback(async () => {
-    if (active.current) return;
+    if (!enabled || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setChecking(true);
@@ -27,21 +27,29 @@ export function useHealth() {
         setChecking(false);
       }
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
+    if (!enabled) {
+      active.current?.abort();
+      active.current = null;
+      setChecking(false);
+      setHistory([]);
+      setFailed(false);
+      return;
+    }
     void refresh();
     return () => {
       active.current?.abort();
       active.current = null;
     };
-  }, [refresh]);
+  }, [enabled, refresh]);
 
   useEffect(() => {
-    if (!automatic || checking) return;
+    if (!enabled || !automatic || checking) return;
     const timer = setTimeout(refresh, 30_000);
     return () => clearTimeout(timer);
-  }, [automatic, checking, refresh]);
+  }, [enabled, automatic, checking, refresh]);
 
   return { history, checking, failed, refresh, automatic, setAutomatic };
 }

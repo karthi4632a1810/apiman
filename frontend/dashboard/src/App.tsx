@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Activity,
+  Building2,
   Check,
   ChevronDown,
   ChevronRight,
@@ -9,12 +10,17 @@ import {
   Copy,
   Database,
   Layers3,
+  LogOut,
   Network,
   RefreshCw,
   Server,
+  ShieldCheck,
+  UserCheck,
 } from "lucide-react";
+import { LoginView } from "./LoginView";
 import { historyLimit, labels, serviceKeys, services } from "./health";
 import type { Check as HealthCheck, Round, Service } from "./health";
+import { useAuth } from "./useAuth";
 import { useHealth } from "./useHealth";
 
 const clock = new Intl.DateTimeFormat(undefined, {
@@ -230,7 +236,75 @@ function CheckHistory({ history, checking }: { history: Round[]; checking: boole
 }
 
 export default function App() {
-  const { history, checking, failed, automatic, setAutomatic, refresh } = useHealth();
+  const auth = useAuth();
+  const isAuthenticated = auth.status === "authenticated" && auth.session !== null;
+  const { history, checking, failed, automatic, setAutomatic, refresh } = useHealth(isAuthenticated);
+
+  if (auth.status === "loading") {
+    return (
+      <main className="auth-shell">
+        <section className="auth-card" aria-busy="true">
+          <div className="auth-brand">
+            <div className="auth-badge" aria-hidden>
+              <Layers3 size={22} />
+            </div>
+            <div>
+              <p className="auth-eyebrow">APIMAN Control Plane</p>
+              <h1>Checking session…</h1>
+            </div>
+          </div>
+          <p className="auth-subtitle">Verifying your management session with the API.</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (auth.status === "unavailable") {
+    return (
+      <main className="auth-shell">
+        <section className="auth-card">
+          <div className="auth-brand">
+            <div className="auth-badge" aria-hidden>
+              <Layers3 size={22} />
+            </div>
+            <div>
+              <p className="auth-eyebrow">APIMAN Control Plane</p>
+              <h1>Management API unavailable</h1>
+            </div>
+          </div>
+          <div className="auth-alert" role="alert">
+            <CircleAlert size={16} aria-hidden />
+            <div>
+              <p>{auth.error?.message ?? "Could not reach the management API."}</p>
+              {auth.error?.requestId && (
+                <small className="auth-request-id">Request ID: {auth.error.requestId}</small>
+              )}
+            </div>
+          </div>
+          <button type="button" className="auth-submit" onClick={auth.retrySessionCheck}>
+            <RefreshCw size={16} aria-hidden />
+            Retry connection
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  if (!isAuthenticated || !auth.session) {
+    return (
+      <LoginView
+        busy={auth.busy}
+        error={auth.error}
+        notice={auth.notice}
+        onLogin={auth.login}
+      />
+    );
+  }
+
+  const session = auth.session;
+  const activeOrg =
+    session.organizations.find((org) => org.organizationId === session.activeOrganizationId) ??
+    session.organizations[0];
   const latest = history[0];
   const count = latest?.checks.filter((c) => c.result === "ready").length;
   const environment = latest?.checks.find((c) => c.service === "gateway")?.environment;
@@ -243,6 +317,7 @@ export default function App() {
         : count === 1
           ? "1 service needs attention"
           : "Neither service is ready";
+
   return (
     <>
       <header className="site-header" id="overview">
@@ -259,13 +334,77 @@ export default function App() {
               <Clock3 size={16} aria-hidden /> Check history
             </a>
           </nav>
-          <span className="environment" title="Environment reported by the gateway">
-            <Server size={15} aria-hidden />
-            {environment ?? "Environment unknown"}
-          </span>
+          <div className="header-meta">
+            <span className="environment" title="Environment reported by the gateway">
+              <Server size={15} aria-hidden />
+              {environment ?? "Environment unknown"}
+            </span>
+            <button
+              type="button"
+              className="signout"
+              disabled={auth.busy}
+              onClick={auth.logout}
+            >
+              <LogOut size={15} aria-hidden />
+              {auth.busy ? "Signing out…" : "Sign out"}
+            </button>
+          </div>
         </div>
       </header>
       <main className="wrap">
+        <section className="session-bar" aria-label="Signed-in operator">
+          <div className="session-user">
+            <UserCheck size={17} aria-hidden />
+            <div>
+              <strong>{session.user.displayName}</strong>
+              <span>{session.user.email}</span>
+            </div>
+          </div>
+          <div className="session-roles">
+            {session.user.platformRole === "super_admin" && (
+              <span className="role-pill platform">
+                <ShieldCheck size={14} aria-hidden />
+                Super Admin
+              </span>
+            )}
+            {activeOrg && (
+              <span className="role-pill org">
+                <Building2 size={14} aria-hidden />
+                {activeOrg.organizationName} · {activeOrg.roleLabel}
+              </span>
+            )}
+            {session.organizations.length > 1 && (
+              <div className="select">
+                <select
+                  aria-label="Active organization"
+                  disabled={auth.busy}
+                  value={activeOrg?.organizationId ?? ""}
+                  onChange={(event) => void auth.switchOrganization(event.target.value)}
+                >
+                  {session.organizations.map((org) => (
+                    <option key={org.organizationId} value={org.organizationId}>
+                      {org.organizationName} ({org.roleLabel})
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={14} aria-hidden />
+              </div>
+            )}
+          </div>
+        </section>
+
+        {auth.error && (
+          <div className="auth-alert session-alert" role="alert">
+            <CircleAlert size={16} aria-hidden />
+            <div>
+              <p>{auth.error.message}</p>
+              {auth.error.requestId && (
+                <small className="auth-request-id">Request ID: {auth.error.requestId}</small>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="intro">
           <div>
             <h1>Service health</h1>
