@@ -6,13 +6,15 @@ import { Pager, useResource } from "./WatiControls";
 import {
   analyticsRequestsKey,
   fetchAnalyticsRequests,
+  fetchWatiWebhookEvents,
+  watiWebhooksKey,
   type AnalyticsFilters,
   type AnalyticsSummary,
   type ApiUsage,
   type ProviderUsage,
 } from "./watiAnalytics";
 import type { ControlFailure } from "./controlPlane";
-import { providerNames, providerSlugs } from "./providers";
+import { SERVICE_LINE_META, getSeriesKeysForProvider, providerNames, providerSlugs } from "./providers";
 
 const providerName = (slug: string) => (Object.hasOwn(providerNames, slug) ? providerNames[slug] : slug);
 
@@ -28,6 +30,23 @@ export function LoadError({ error, retry }: { error: ControlFailure; retry: () =
       {message} <button onClick={retry}>Retry</button>
       {error.requestId && <small>Request ID {error.requestId}</small>}
     </div>
+  );
+}
+
+export function DeliveryBadge({
+  status,
+  detail,
+}: {
+  status: string | null | undefined;
+  detail?: string | null;
+}) {
+  if (!status) return null;
+  const key = status.toLowerCase();
+  const label = key.charAt(0).toUpperCase() + key.slice(1);
+  return (
+    <span className="delivery-badge" data-status={key} title={detail ?? undefined}>
+      {label}
+    </span>
   );
 }
 
@@ -47,9 +66,20 @@ export function ProviderBreakdown({
         const totalCalls = p?.totalCalls ?? 0;
         const successCalls = p?.successCalls ?? 0;
         const failedCalls = p?.failedCalls ?? 0;
+        const lineKeys = getSeriesKeysForProvider(slug);
         return (
           <button key={slug} onClick={() => choose(slug)}>
             <span>
+              <span className="provider-swatches" aria-hidden>
+                {lineKeys.map((k) => (
+                  <i
+                    key={k}
+                    className="provider-swatch"
+                    style={{ background: SERVICE_LINE_META[k].cssVar }}
+                    title={SERVICE_LINE_META[k].label}
+                  />
+                ))}
+              </span>
               {providerName(slug)} <b>{totalCalls.toLocaleString()}</b> <ChevronRight size={14} />
             </span>
             <span className="traffic-share" aria-hidden>
@@ -294,9 +324,23 @@ export function RecentCalls({
                       </td>
                       <td data-label="Template">{r.templateName ?? "—"}</td>
                       <td data-label="HTTP">{r.httpStatus}</td>
-                      <td data-label="Outcome" className={r.success ? "traffic-green" : "traffic-red"}>
-                        {r.success ? "Succeeded" : r.errorCode || "Failed"}
-                        {r.failureReason && <small>{r.failureReason}</small>}
+                      <td
+                        data-label="Outcome"
+                        className={r.success && r.deliveryStatus !== "failed" ? "traffic-green" : "traffic-red"}
+                      >
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <span>{r.success ? "Succeeded" : r.errorCode || "Failed"}</span>
+                          <DeliveryBadge status={r.deliveryStatus} detail={r.deliveryFailedDetail} />
+                        </div>
+                        {(r.deliveryFailedDetail || r.failureReason) && (
+                          <small>{r.deliveryFailedDetail ?? r.failureReason}</small>
+                        )}
+                        {!r.deliveryFailedDetail && !r.failureReason && r.lastWebhookEvent && (
+                          <small>
+                            {r.lastWebhookEvent}
+                            {r.watiMessageId ? ` · ${r.watiMessageId}` : ""}
+                          </small>
+                        )}
                       </td>
                       <td data-label="Latency">{r.latencyMs} ms</td>
                     </tr>
@@ -314,6 +358,139 @@ export function RecentCalls({
           </>
         ) : (
           <p className="traffic-message">No calls match these filters.</p>
+        ))}
+    </section>
+  );
+}
+
+export function WatiWebhookFeed({
+  org,
+  expire,
+  filters,
+}: {
+  org: string;
+  expire: () => void;
+  filters: AnalyticsFilters;
+}) {
+  const [statusFilter, setStatusFilter] = useState("");
+  const [includeUnmatched, setIncludeUnmatched] = useState(!filters.applicationId);
+  const [cursors, setCursors] = useState<string[]>([]);
+  const beforeId = cursors.at(-1);
+  const query = {
+    applicationId: filters.applicationId,
+    includeUnmatched: filters.applicationId ? includeUnmatched : true,
+    status: statusFilter || undefined,
+    range: filters.range,
+    beforeId,
+    limit: 21,
+  };
+  const load = useCallback(
+    () => fetchWatiWebhookEvents(org, query),
+    [org, filters.applicationId, includeUnmatched, statusFilter, filters.range, beforeId],
+  );
+  const key = watiWebhooksKey(org, query);
+  const { data, loading, error, reload } = useResource(load, expire, false, key);
+  return (
+    <section className="traffic-section">
+      <div className="traffic-heading">
+        <h3>WATI webhook delivery events</h3>
+        <div className="traffic-wati-checks">
+          {filters.applicationId && (
+            <label className="traffic-wati-check" data-checked={includeUnmatched}>
+              <input
+                type="checkbox"
+                checked={includeUnmatched}
+                onChange={(e) => {
+                  setIncludeUnmatched(e.target.checked);
+                  setCursors([]);
+                }}
+              />
+              <span>Include unmatched webhooks</span>
+            </label>
+          )}
+          <select
+            value={statusFilter}
+            aria-label="Filter webhook delivery status"
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setCursors([]);
+            }}
+          >
+            <option value="">All webhook statuses</option>
+            <option value="queued">Queued</option>
+            <option value="sent">Sent</option>
+            <option value="delivered">Delivered</option>
+            <option value="read">Read</option>
+            <option value="replied">Replied</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+      </div>
+      {error && <LoadError error={error} retry={reload} />}
+      {loading && (
+        <p role="status" className="traffic-message">
+          Loading WATI webhook events…
+        </p>
+      )}
+      {data &&
+        (data.length ? (
+          <>
+            <div className="traffic-scroll">
+              <table className="traffic-table traffic-recent">
+                <thead>
+                  <tr>
+                    <th>Received</th>
+                    <th>Application / Event</th>
+                    <th>Delivery</th>
+                    <th>Template / IDs</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.slice(0, 20).map((ev) => (
+                    <tr key={ev.id}>
+                      <td>{new Date(ev.receivedAt).toLocaleString()}</td>
+                      <td>
+                        {ev.applicationSlug ?? "Global WATI"}
+                        <code>{ev.eventType}</code>
+                      </td>
+                      <td data-label="Delivery">
+                        <DeliveryBadge
+                          status={ev.normalizedStatus ?? ev.statusString ?? ev.eventType}
+                          detail={ev.failedDetail}
+                        />
+                      </td>
+                      <td data-label="Template">
+                        {ev.templateName ?? "—"}
+                        {(ev.watiMessageId || ev.localMessageId || ev.whatsappMessageId) && (
+                          <small>
+                            {ev.watiMessageId ?? ev.whatsappMessageId ?? ev.localMessageId}
+                          </small>
+                        )}
+                      </td>
+                      <td
+                        data-label="Detail"
+                        className={ev.normalizedStatus === "failed" ? "traffic-red" : undefined}
+                      >
+                        {ev.failedDetail || ev.failedCode
+                          ? `${ev.failedCode ? `[${ev.failedCode}] ` : ""}${ev.failedDetail ?? ""}`
+                          : ev.statusString ?? "OK"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pager
+              page={cursors.length + 1}
+              more={data.length > 20}
+              change={(n) =>
+                setCursors(n > cursors.length + 1 ? [...cursors, data[19].id] : cursors.slice(0, -1))
+              }
+            />
+          </>
+        ) : (
+          <p className="traffic-message">No WATI webhook events recorded in this period.</p>
         ))}
     </section>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
   BookOpen,
@@ -24,6 +24,7 @@ import { ProvidersView } from "./ProvidersView";
 import { AnalyticsView } from "./WatiAnalyticsViews";
 import { ApplicationTraffic } from "./ApplicationTraffic";
 import { useAuth } from "./useAuth";
+import { applyServiceTheme } from "./useTheme";
 import { ThemeToggle } from "./ThemeToggle";
 import { clearAnalyticsCache } from "./watiAnalytics";
 
@@ -57,6 +58,14 @@ export default function App() {
   ] as const;
   const visibleSections = sections.filter((section) => section.enabled);
   const currentTab = visibleSections.find((section) => section.id === tab)?.id ?? "overview";
+  const [tabThemes, setTabThemes] = useState<Partial<Record<Tab, string>>>({});
+  const setTabTheme = useCallback((forTab: Tab, slug: string) => {
+    setTabThemes((prev) => (prev[forTab] === slug ? prev : { ...prev, [forTab]: slug }));
+  }, []);
+  const activeServiceTheme = isAuthenticated ? (tabThemes[currentTab] ?? "") : "";
+  useLayoutEffect(() => {
+    applyServiceTheme(activeServiceTheme);
+  }, [activeServiceTheme]);
 
   const { tabState, track, flushSessionEnd, activitySeq } = useAuditActivity({
     organizationId: activeOrg?.organizationId,
@@ -249,6 +258,7 @@ export default function App() {
                 org={activeOrg.organizationId}
                 active={currentTab === "overview"}
                 expire={auth.handleSessionExpired}
+                onServiceThemeChange={(slug) => setTabTheme("overview", slug)}
               />
             ) : (
               <div className="intro cp-intro">
@@ -292,6 +302,7 @@ export default function App() {
                 active={currentTab === "services"}
                 onSessionInvalid={auth.handleSessionExpired}
                 onTrack={track}
+                onServiceThemeChange={(slug) => setTabTheme("services", slug)}
               />
             </div>
           )}
@@ -303,6 +314,7 @@ export default function App() {
                 activeOrg={activeOrg}
                 active={currentTab === "analytics"}
                 onSessionInvalid={auth.handleSessionExpired}
+                onServiceThemeChange={(slug) => setTabTheme("analytics", slug)}
               />
             </div>
           )}
@@ -325,6 +337,7 @@ export default function App() {
               active={currentTab === "docs"}
               onSessionInvalid={auth.handleSessionExpired}
               onTrack={track}
+              onServiceThemeChange={(slug) => setTabTheme("docs", slug)}
             />
           </div>
         </div>

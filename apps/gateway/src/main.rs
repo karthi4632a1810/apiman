@@ -7,6 +7,7 @@ mod policy;
 mod proxy;
 mod unified;
 mod wati_media;
+mod wati_webhook;
 
 use axum::{
     Json, Router,
@@ -64,6 +65,14 @@ fn router(state: GatewayState) -> Router {
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
+        .route(
+            "/webhook",
+            get(wati_webhook::webhook_ping).post(wati_webhook::receive_wati_webhook),
+        )
+        .route(
+            "/api/webhooks/wati",
+            get(wati_webhook::webhook_ping).post(wati_webhook::receive_wati_webhook),
+        )
         .route(
             "/api/ai/v1/chat/completions",
             post(unified::chat_completions),

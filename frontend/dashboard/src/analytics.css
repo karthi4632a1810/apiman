@@ -447,3 +447,147 @@
   .traffic-toolbar .traffic-icon { grid-area: 1 / 2; }
   .traffic-toolbar select + select { grid-column: span 2; }
 }
+
+/* WATI Sent / Webhook filter checkboxes, delivery status strip, and multi-service chart UI */
+.traffic-wati-checks {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.traffic-wati-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 180ms ease, background 180ms ease, color 180ms ease;
+}
+.traffic-wati-check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--check-color, var(--teal));
+  cursor: pointer;
+}
+.traffic-wati-check[data-checked="true"] {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--check-color, var(--teal)) 55%, transparent);
+  background: color-mix(in srgb, var(--check-color, var(--teal)) 14%, transparent);
+}
+.traffic-wati-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--check-color, var(--teal));
+  flex: none;
+}
+
+.traffic-service-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 22px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+.traffic-service-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 550;
+  color: var(--text-dim);
+}
+.traffic-service-chip i {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 99px;
+}
+
+.traffic-legend .traffic-series-item::before {
+  width: 16px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--series-color, var(--line-end));
+}
+
+.traffic-wati-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+.traffic-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.traffic-status-chip b { color: var(--text); font-weight: 650; }
+.traffic-status-chip[data-tone="sent"] b { color: var(--svc-wati-sent); }
+.traffic-status-chip[data-tone="delivered"] b { color: var(--svc-wati-webhook); }
+.traffic-status-chip[data-tone="read"] b { color: #38bdf8; }
+.traffic-status-chip[data-tone="replied"] b { color: #c084fc; }
+.traffic-status-chip[data-tone="failed"] b { color: var(--bad); }
+
+.delivery-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.delivery-badge[data-status="queued"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.delivery-badge[data-status="sent"] { color: var(--svc-wati-sent); border-color: color-mix(in srgb, var(--svc-wati-sent) 42%, transparent); }
+.delivery-badge[data-status="delivered"] { color: var(--svc-wati-webhook); border-color: color-mix(in srgb, var(--svc-wati-webhook) 45%, transparent); }
+.delivery-badge[data-status="read"],
+.delivery-badge[data-status="replied"] { color: #38bdf8; border-color: rgba(56, 189, 248, 0.45); }
+.delivery-badge[data-status="failed"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+
+.traffic-providers .provider-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+}
+.traffic-providers .provider-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.traffic-spark-tip {
+  display: grid;
+  gap: 2px;
+  min-width: 120px;
+  z-index: 4;
+}
+.traffic-spark-tip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+}
+

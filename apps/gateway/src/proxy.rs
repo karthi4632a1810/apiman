@@ -1,7 +1,7 @@
 use crate::{
     analytics::{
-        GatewayRequestLogEntry, extract_wati_template_name, inspect_wati_response,
-        normalize_route_path, spawn_record_request_log,
+        GatewayRequestLogEntry, extract_wati_send_tracking, extract_wati_template_name,
+        inspect_wati_response, normalize_route_path, spawn_record_request_log,
     },
     config::GatewayConfig,
     database::Database,
@@ -1035,6 +1035,7 @@ fn emit_status_error_log(
             error_code: Some(error_code.to_owned()),
             failure_reason: Some(failure_reason.to_owned()),
             latency_ms: i32::try_from(call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
+            wati_tracking: None,
         },
     );
 }
@@ -1126,6 +1127,16 @@ async fn pump_upstream_body(
         )
     };
 
+    let wati_tracking = if inspect_body && success {
+        extract_wati_send_tracking(
+            &analytics_ctx.route_path,
+            analytics_ctx.upstream_status,
+            &preview,
+        )
+    } else {
+        None
+    };
+
     spawn_record_request_log(
         pool,
         GatewayRequestLogEntry {
@@ -1149,6 +1160,7 @@ async fn pump_upstream_body(
             failure_reason,
             latency_ms: i32::try_from(analytics_ctx.call_started.elapsed().as_millis())
                 .unwrap_or(i32::MAX),
+            wati_tracking,
         },
     );
 }

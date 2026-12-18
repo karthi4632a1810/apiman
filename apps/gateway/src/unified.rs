@@ -493,6 +493,7 @@ impl UnifiedRequestLog<'_> {
                 failure_reason: error.map(str::to_owned),
                 latency_ms: i32::try_from(self.call_started.elapsed().as_millis())
                     .unwrap_or(i32::MAX),
+                wati_tracking: None,
             },
         );
     }
@@ -688,6 +689,7 @@ async fn pump_unified_sse(
             failure_reason: (!stream_completed)
                 .then(|| "Unified chat stream did not finish cleanly".to_owned()),
             latency_ms: i32::try_from(ctx.call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
+            wati_tracking: None,
         },
     );
     if stream_completed {

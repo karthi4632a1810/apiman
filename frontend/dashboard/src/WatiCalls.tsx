@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { fetchAnalyticsRequests } from "./watiAnalytics";
+import { DeliveryBadge } from "./AnalyticsBreakdown";
 import { Alert, Clip, Pager, useResource, type Context, type App } from "./WatiControls";
 import type { Endpoint } from "./wati";
 
@@ -119,9 +120,10 @@ export function Calls({
           <details key={r.id} className="wa-call">
             <summary>
               <ChevronRight />
-              <span className={r.success ? "wa-ok" : "wa-bad"}>
+              <span className={r.success && r.deliveryStatus !== "failed" ? "wa-ok" : "wa-bad"}>
                 {r.httpStatus} {r.success ? "OK" : "Failed"}
               </span>
+              <DeliveryBadge status={r.deliveryStatus} detail={r.deliveryFailedDetail} />
               <span>
                 <strong>{operation?.name ?? r.routePath}</strong>
                 <small>
@@ -149,6 +151,18 @@ export function Calls({
                     : "No upstream status"}{" "}
                 {r.errorCode && " · " + r.errorCode}
               </p>
+              {(r.deliveryFailedDetail || r.failureReason || r.lastWebhookEvent) && (
+                <p>
+                  {r.deliveryFailedDetail ?? r.failureReason ?? ""}
+                  {r.lastWebhookEvent ? ` (${r.lastWebhookEvent})` : ""}
+                </p>
+              )}
+              {(r.watiMessageId || r.watiLocalMessageId) && (
+                <div className="wa-row">
+                  <code>{r.watiMessageId ?? r.watiLocalMessageId}</code>
+                  <Clip label="Copy WATI ID" value={(r.watiMessageId ?? r.watiLocalMessageId)!} />
+                </div>
+              )}
               <div className="wa-row">
                 <code>{r.requestId}</code>
                 <Clip label="Copy request ID" value={r.requestId} />
@@ -171,8 +185,8 @@ export function Calls({
         />
       )}
       <p className="wa-foot">
-        Authenticated gateway calls from {all ? "all applications" : app.name} across all connections. API
-        success doesn’t confirm WhatsApp delivery.
+        Authenticated gateway calls from {all ? "all applications" : app.name} across all connections,
+        updated with live WATI webhook delivery outcomes.
       </p>
     </>
   );

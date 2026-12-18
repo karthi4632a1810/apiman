@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ArrowLeft, ChartSpline, ChevronRight, History, Search, Table2 } from "lucide-react";
 import { changeView, SharedElement } from "./viewTransition";
 import { Sparkline } from "./CallCharts";
+import { SERVICE_LINE_META, SERVICE_SERIES_ORDER } from "./providers";
 import { fillSeries, preset, successRate, sumCalls } from "./analyticsTime";
 import {
   fetchApplicationTraffic,
@@ -19,6 +20,7 @@ type Props = {
   expire: () => void;
   checkedAt?: number;
   active?: boolean;
+  onServiceThemeChange?: (serviceSlug: string) => void;
 };
 
 type TrafficPeriod = "today" | "yesterday" | "week" | "day";
@@ -58,6 +60,7 @@ function AppDetailPage({
   org,
   expire,
   active = true,
+  onServiceThemeChange,
   back,
 }: Props & { detail: Detail; back: () => void }) {
   const [section, setSection] = useState<DetailSection>("trend");
@@ -117,6 +120,7 @@ function AppDetailPage({
                 org={org}
                 expire={expire}
                 active={active}
+                onServiceThemeChange={onServiceThemeChange}
                 application={detail.app}
                 initial={detail}
                 shared
@@ -146,10 +150,21 @@ function AppDetailPage({
   );
 }
 
-export function ApplicationTraffic({ org, expire, checkedAt, active = true }: Props) {
+export function ApplicationTraffic({
+  org,
+  expire,
+  checkedAt,
+  active = true,
+  onServiceThemeChange,
+}: Props) {
   const [period, setPeriod] = useState<TrafficPeriod>("day");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Detail>();
+  useEffect(() => {
+    if (active && !selected) {
+      onServiceThemeChange?.("");
+    }
+  }, [active, selected, onServiceThemeChange]);
   const returnScroll = useRef<number | null>(null);
   const load = useCallback(async () => {
     // Each completed health check refreshes traffic. Use the current time when
@@ -190,6 +205,7 @@ export function ApplicationTraffic({ org, expire, checkedAt, active = true }: Pr
         expire={expire}
         checkedAt={checkedAt}
         active={active}
+        onServiceThemeChange={onServiceThemeChange}
         detail={selected}
         back={() => changeView("traffic", () => setSelected(undefined))}
       />
@@ -251,6 +267,17 @@ export function ApplicationTraffic({ org, expire, checkedAt, active = true }: Pr
             </p>
           ) : (
             <>
+              <div className="traffic-service-bar" aria-label="Service line colors">
+                {SERVICE_SERIES_ORDER.map((key) => {
+                  const spec = SERVICE_LINE_META[key];
+                  return (
+                    <span key={spec.key} className="traffic-service-chip">
+                      <i style={{ background: spec.cssVar }} aria-hidden />
+                      {spec.label}
+                    </span>
+                  );
+                })}
+              </div>
               <div className="traffic-row traffic-columns" aria-hidden>
                 <span>Application</span>
                 <SharedElement name="traffic-label-daily" when="traffic" motion="shared-label">
@@ -289,13 +316,16 @@ export function ApplicationTraffic({ org, expire, checkedAt, active = true }: Pr
                       }
                     >
                       <AppName app={app} />
-                      {totals.totalCalls ? (
+                      {totals.totalCalls || app.serviceSeries.some((s) => s.totalCalls > 0) ? (
                         <SharedElement
                           name={`traffic-graph-${app.applicationId}`}
                           when="traffic"
                           motion="shared-graph"
                         >
-                          <Sparkline series={fillSeries(app.series, data.range)} />
+                          <Sparkline
+                            series={fillSeries(app.series, data.range)}
+                            serviceSeries={app.serviceSeries}
+                          />
                         </SharedElement>
                       ) : (
                         <span className="traffic-idle">No calls</span>

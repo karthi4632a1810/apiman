@@ -1,6 +1,7 @@
 import type { ControlFailure, ControlResult } from "./controlPlane";
 
 export const providerSlugs = ["wati", "sarvam", "openrouter", "gemini", "groq"] as const;
+export type ProviderSlug = (typeof providerSlugs)[number];
 
 export const providerNames: Record<string, string> = {
   wati: "WATI",
@@ -9,6 +10,102 @@ export const providerNames: Record<string, string> = {
   gemini: "Google Gemini",
   groq: "Groq",
 };
+
+export type ServiceSeriesKey =
+  | "wati_sent"
+  | "wati_webhook"
+  | "gemini"
+  | "groq"
+  | "openrouter"
+  | "sarvam";
+
+export const SERVICE_SERIES_ORDER: readonly ServiceSeriesKey[] = [
+  "wati_sent",
+  "wati_webhook",
+  "gemini",
+  "groq",
+  "openrouter",
+  "sarvam",
+];
+
+export type ServiceLineSpec = {
+  key: ServiceSeriesKey;
+  providerSlug: ProviderSlug;
+  label: string;
+  shortLabel: string;
+  cssVar: string;
+  darkColor: string;
+  lightColor: string;
+};
+
+export const SERVICE_LINE_META: Record<ServiceSeriesKey, ServiceLineSpec> = {
+  wati_sent: {
+    key: "wati_sent",
+    providerSlug: "wati",
+    label: "WATI · Sent",
+    shortLabel: "WATI Sent",
+    cssVar: "var(--svc-wati-sent)",
+    darkColor: "#22c55e",
+    lightColor: "#15803d",
+  },
+  wati_webhook: {
+    key: "wati_webhook",
+    providerSlug: "wati",
+    label: "WATI · Webhook",
+    shortLabel: "WATI Webhook",
+    cssVar: "var(--svc-wati-webhook)",
+    darkColor: "#22d3ee",
+    lightColor: "#0284c7",
+  },
+  gemini: {
+    key: "gemini",
+    providerSlug: "gemini",
+    label: "Google Gemini",
+    shortLabel: "Gemini",
+    cssVar: "var(--svc-gemini)",
+    darkColor: "#60a5fa",
+    lightColor: "#1d4ed8",
+  },
+  groq: {
+    key: "groq",
+    providerSlug: "groq",
+    label: "Groq",
+    shortLabel: "Groq",
+    cssVar: "var(--svc-groq)",
+    darkColor: "#fb7185",
+    lightColor: "#be123c",
+  },
+  openrouter: {
+    key: "openrouter",
+    providerSlug: "openrouter",
+    label: "OpenRouter",
+    shortLabel: "OpenRouter",
+    cssVar: "var(--svc-openrouter)",
+    darkColor: "#c084fc",
+    lightColor: "#7e22ce",
+  },
+  sarvam: {
+    key: "sarvam",
+    providerSlug: "sarvam",
+    label: "Sarvam AI",
+    shortLabel: "Sarvam",
+    cssVar: "var(--svc-sarvam)",
+    darkColor: "#fb923c",
+    lightColor: "#c2410c",
+  },
+};
+
+export function getServiceLineSpec(key: string): ServiceLineSpec | undefined {
+  return Object.hasOwn(SERVICE_LINE_META, key)
+    ? SERVICE_LINE_META[key as ServiceSeriesKey]
+    : undefined;
+}
+
+export function getSeriesKeysForProvider(slug?: string): ServiceSeriesKey[] {
+  if (!slug) return [...SERVICE_SERIES_ORDER];
+  if (slug === "wati") return ["wati_sent", "wati_webhook"];
+  return SERVICE_SERIES_ORDER.filter((key) => SERVICE_LINE_META[key].providerSlug === slug);
+}
 
 export function isAllowedProviderSlug(slug: string | null | undefined) {
   return !!slug && (providerSlugs as readonly string[]).includes(slug);

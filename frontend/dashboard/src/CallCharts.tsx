@@ -1,8 +1,49 @@
-import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { ChartSpline, Table2 } from "lucide-react";
 import { label, successRate } from "./analyticsTime";
+import { SERVICE_LINE_META, SERVICE_SERIES_ORDER, type ServiceSeriesKey, type ServiceLineSpec } from "./providers";
 import { SharedElement } from "./viewTransition";
-import type { CallBucket, Interval } from "./watiAnalytics";
+import type { CallBucket, Interval, ServiceSeriesPoint } from "./watiAnalytics";
+
+type PlottedLine = {
+  spec: ServiceLineSpec;
+  counts: number[];
+  total: number;
+};
+
+function buildPlottedLines(
+  series: CallBucket[],
+  serviceSeries?: ServiceSeriesPoint[],
+  seriesKeys?: ServiceSeriesKey[],
+): PlottedLine[] {
+  if (!serviceSeries || serviceSeries.length === 0) {
+    if (!seriesKeys || seriesKeys.length === 0) return [];
+  }
+  const byKey = new Map<string, Map<string, number>>();
+  for (const pt of serviceSeries ?? []) {
+    let inner = byKey.get(pt.seriesKey);
+    if (!inner) {
+      inner = new Map<string, number>();
+      byKey.set(pt.seriesKey, inner);
+    }
+    inner.set(pt.bucket, (inner.get(pt.bucket) ?? 0) + pt.totalCalls);
+  }
+  const candidateKeys: ServiceSeriesKey[] = seriesKeys
+    ? seriesKeys
+    : SERVICE_SERIES_ORDER.filter((key) => {
+        const inner = byKey.get(key);
+        if (!inner) return false;
+        for (const v of inner.values()) if (v > 0) return true;
+        return false;
+      });
+  return candidateKeys.map((key) => {
+    const spec = SERVICE_LINE_META[key];
+    const inner = byKey.get(key);
+    const counts = series.map((b) => inner?.get(b.bucket) ?? 0);
+    const total = counts.reduce((acc, n) => acc + n, 0);
+    return { spec, counts, total };
+  });
+}
 
 type Point = { x: number; y: number };
 
@@ -27,17 +68,42 @@ function LineGradient({ id }: { id: string }) {
   );
 }
 
-export function Sparkline({ series }: { series: CallBucket[] }) {
+export function Sparkline({
+  series,
+  serviceSeries,
+}: {
+  series: CallBucket[];
+  serviceSeries?: ServiceSeriesPoint[];
+}) {
   const id = useId();
   const [hover, setHover] = useState<number>();
-  const peak = Math.max(1, ...series.map((item) => item.totalCalls));
+  const lines = useMemo(() => buildPlottedLines(series, serviceSeries), [series, serviceSeries]);
+  const multi = lines.length > 0;
+  const peak = Math.max(
+    1,
+    ...series.map((item) => item.totalCalls),
+    ...(multi ? lines.flatMap((l) => l.counts) : []),
+  );
+  const denom = Math.max(1, series.length - 1);
   const points = series.map(({ totalCalls }, i) => ({
-    x: 4 + (i * 192) / (series.length - 1),
+    x: 4 + (i * 192) / denom,
     y: 38 - (totalCalls * 32) / peak,
   }));
+  const multiPaths = useMemo(
+    () =>
+      lines.map((line) => {
+        const pts = line.counts.map((c, i) => ({
+          x: 4 + (i * 192) / denom,
+          y: 38 - (c * 32) / peak,
+        }));
+        return { spec: line.spec, counts: line.counts, pts, d: curve(pts) };
+      }),
+    [lines, denom, peak],
+  );
   const path = curve(points);
   const active = hover !== undefined ? series[hover] : undefined;
   const point = points[hover ?? -1] ?? points.at(-1);
+  const activeIndex = hover ?? series.length - 1;
   return (
     <span
       className="traffic-spark"
@@ -46,7 +112,7 @@ export function Sparkline({ series }: { series: CallBucket[] }) {
       onPointerMove={(e) => {
         const { x, width } = e.currentTarget.getBoundingClientRect();
         setHover(
-          Math.round(Math.min(1, Math.max(0, ((e.clientX - x) / width - 0.02) / 0.96)) * (series.length - 1)),
+          Math.round(Math.min(1, Math.max(0, ((e.clientX - x) / width - 0.02) / 0.96)) * denom),
         );
       }}
     >
@@ -58,22 +124,64 @@ export function Sparkline({ series }: { series: CallBucket[] }) {
             <stop offset="1" stopColor="var(--line-start)" stopOpacity="0" />
           </linearGradient>
         </defs>
-        <path d={path + " L196 44 H4 Z"} fill={`url(#${id}fill)`} />
-        <path d={path} stroke={`url(#${id})`} strokeWidth="2" vectorEffect="non-scaling-stroke" fill="none" />
-        {point && (
-          <circle
-            cx={point.x}
-            cy={point.y}
-            r="3.5"
-            fill="var(--line-end)"
-            stroke="var(--panel-solid)"
-            strokeWidth="1.5"
-          />
+        {multi ? (
+          <>
+            {multiPaths.map((line) => {
+              const pt = line.pts[activeIndex];
+              return (
+                <g key={line.spec.key}>
+                  <path
+                    d={line.d}
+                    stroke={line.spec.cssVar}
+                    strokeWidth="2"
+                    vectorEffect="non-scaling-stroke"
+                    fill="none"
+                  />
+                  {pt && (
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r="3"
+                      fill={line.spec.cssVar}
+                      stroke="var(--panel-solid)"
+                      strokeWidth="1.2"
+                    />
+                  )}
+                </g>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            <path d={path + " L196 44 H4 Z"} fill={`url(#${id}fill)`} />
+            <path d={path} stroke={`url(#${id})`} strokeWidth="2" vectorEffect="non-scaling-stroke" fill="none" />
+            {point && (
+              <circle
+                cx={point.x}
+                cy={point.y}
+                r="3.5"
+                fill="var(--line-end)"
+                stroke="var(--panel-solid)"
+                strokeWidth="1.5"
+              />
+            )}
+          </>
         )}
       </svg>
       {active && (
         <span className="traffic-spark-tip">
-          {label(active.bucket, "day", true)} · {active.totalCalls.toLocaleString()}
+          <span>
+            {label(active.bucket, "day", true)} · {active.totalCalls.toLocaleString()}
+          </span>
+          {multi &&
+            multiPaths
+              .filter((line) => (line.counts[hover ?? 0] ?? 0) > 0)
+              .map((line) => (
+                <span key={line.spec.key} className="traffic-spark-tip-row">
+                  <span style={{ color: line.spec.cssVar }}>{line.spec.shortLabel}</span>
+                  <b>{(line.counts[hover ?? 0] ?? 0).toLocaleString()}</b>
+                </span>
+              ))}
         </span>
       )}
     </span>
@@ -92,9 +200,22 @@ function scale(max: number) {
   );
 }
 
-type Props = { series: CallBucket[]; interval: Interval };
+type Props = {
+  series: CallBucket[];
+  serviceSeries?: ServiceSeriesPoint[];
+  seriesKeys?: ServiceSeriesKey[];
+  interval: Interval;
+};
 
-function CallPlot({ series, interval }: Props) {
+function CallPlot({
+  series,
+  interval,
+  lines,
+}: {
+  series: CallBucket[];
+  interval: Interval;
+  lines: PlottedLine[];
+}) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(700);
@@ -105,17 +226,33 @@ function CallPlot({ series, interval }: Props) {
     return () => observer.disconnect();
   }, []);
 
-  const max = Math.max(...series.map((item) => item.totalCalls));
+  const multi = lines.length > 0;
+  const max = Math.max(
+    1,
+    ...series.map((item) => item.totalCalls),
+    ...(multi ? lines.flatMap((l) => l.counts) : []),
+  );
   const tick = scale(max);
   const rows = Math.min(4, Math.max(1, Math.ceil(max / tick)));
   const top = 14,
     bottom = 194,
     left = 46;
   const plotWidth = Math.max(width - left - 15, 1);
-  const slot = plotWidth / series.length;
+  const slot = plotWidth / Math.max(1, series.length);
   const bar = Math.min(52, slot * 0.59);
   const y = (v: number) => bottom - (v / (tick * rows)) * (bottom - top);
   const points = series.map((b, i) => ({ x: left + slot * (i + 0.5), y: y(b.totalCalls) }));
+  const linePaths = useMemo(
+    () =>
+      lines.map((line) => {
+        const pts = line.counts.map((c, i) => ({
+          x: left + slot * (i + 0.5),
+          y: y(c),
+        }));
+        return { spec: line.spec, counts: line.counts, pts, d: curve(pts) };
+      }),
+    [lines, left, slot, tick, rows],
+  );
   const selected = hover === undefined ? undefined : series[hover];
   const position = hover === undefined ? undefined : points[hover];
   const numLabels = Math.max(2, Math.min(series.length, Math.floor(plotWidth / 76)));
@@ -210,6 +347,7 @@ function CallPlot({ series, interval }: Props) {
                   height={split - high}
                   rx={cap}
                   fill={`url(#${id}success)`}
+                  opacity={lines.length > 1 ? 0.36 : 0.72}
                 />
               )}
               {point.failedCalls > 0 && (
@@ -220,6 +358,7 @@ function CallPlot({ series, interval }: Props) {
                   height={bottom - split}
                   rx={Math.min(4, bar * 0.23)}
                   fill={`url(#${id}failed)`}
+                  opacity={lines.length > 1 ? 0.5 : 0.85}
                 />
               )}
               {labels.has(i) && (
@@ -230,20 +369,50 @@ function CallPlot({ series, interval }: Props) {
             </g>
           );
         })}
-        <path d={curve(points)} stroke={`url(#${id})`} strokeWidth="2.5" fill="none" strokeLinejoin="round" />
-        {points.map(
-          ({ x, y }, i) =>
-            (slot >= 24 || hover === i) && (
-              <circle
-                key={i}
-                cx={x}
-                cy={y}
-                r={hover === i ? 5 : 3}
-                stroke="var(--line-end)"
-                fill="var(--panel-solid)"
-                strokeWidth="2"
+        {multi ? (
+          linePaths.map((line) => (
+            <g key={line.spec.key}>
+              <path
+                d={line.d}
+                stroke={line.spec.cssVar}
+                strokeWidth="2.5"
+                fill="none"
+                strokeLinejoin="round"
               />
-            ),
+              {line.pts.map(
+                ({ x, y: py }, i) =>
+                  (slot >= 24 || hover === i) && (
+                    <circle
+                      key={i}
+                      cx={x}
+                      cy={py}
+                      r={hover === i ? 5 : 3}
+                      stroke={line.spec.cssVar}
+                      fill="var(--panel-solid)"
+                      strokeWidth="2"
+                    />
+                  ),
+              )}
+            </g>
+          ))
+        ) : (
+          <>
+            <path d={curve(points)} stroke={`url(#${id})`} strokeWidth="2.5" fill="none" strokeLinejoin="round" />
+            {points.map(
+              ({ x, y }, i) =>
+                (slot >= 24 || hover === i) && (
+                  <circle
+                    key={i}
+                    cx={x}
+                    cy={y}
+                    r={hover === i ? 5 : 3}
+                    stroke="var(--line-end)"
+                    fill="var(--panel-solid)"
+                    strokeWidth="2"
+                  />
+                ),
+            )}
+          </>
         )}
       </svg>
       {selected && position && (
@@ -252,7 +421,7 @@ function CallPlot({ series, interval }: Props) {
           style={{
             left: Math.max(
               0,
-              Math.min(width - 186, position.x < width / 2 ? position.x + 12 : position.x - 198),
+              Math.min(width - 200, position.x < width / 2 ? position.x + 12 : position.x - 210),
             ),
           }}
         >
@@ -266,26 +435,59 @@ function CallPlot({ series, interval }: Props) {
           <span className="traffic-red">
             Failed <b>{selected.failedCalls.toLocaleString()}</b>
           </span>
+          {multi &&
+            hover !== undefined &&
+            linePaths
+              .filter((line) => linePaths.length <= 2 || (line.counts[hover] ?? 0) > 0)
+              .map((line) => (
+                <span key={line.spec.key}>
+                  <span style={{ color: line.spec.cssVar }}>{line.spec.label}</span>
+                  <b>{(line.counts[hover] ?? 0).toLocaleString()}</b>
+                </span>
+              ))}
         </div>
       )}
     </div>
   );
 }
 
-export function CallChart({ series, interval, shared }: Props & { shared?: boolean }) {
+export function CallChart({
+  series,
+  serviceSeries,
+  seriesKeys,
+  interval,
+  shared,
+}: Props & { shared?: boolean }) {
   const [table, setTable] = useState(false);
+  const lines = useMemo(
+    () => buildPlottedLines(series, serviceSeries, seriesKeys),
+    [series, serviceSeries, seriesKeys],
+  );
+  const hasData = series.some((b) => b.totalCalls) || lines.some((l) => l.total > 0);
   return (
     <>
       <div className="traffic-legend">
-        <span className="traffic-line">
-          {shared ? (
-            <SharedElement name="traffic-label-daily" when="traffic" motion="shared-label">
-              <em className="traffic-legend-label">{intervals[interval]} calls</em>
-            </SharedElement>
-          ) : (
-            `${intervals[interval]} calls`
-          )}
-        </span>
+        {lines.length > 0 ? (
+          lines.map(({ spec }) => (
+            <span
+              key={spec.key}
+              className="traffic-series-item"
+              style={{ "--series-color": spec.cssVar } as CSSProperties}
+            >
+              {spec.label}
+            </span>
+          ))
+        ) : (
+          <span className="traffic-line">
+            {shared ? (
+              <SharedElement name="traffic-label-daily" when="traffic" motion="shared-label">
+                <em className="traffic-legend-label">{intervals[interval]} calls</em>
+              </SharedElement>
+            ) : (
+              `${intervals[interval]} calls`
+            )}
+          </span>
+        )}
         <span className="traffic-success">Succeeded</span>
         <span className="traffic-failed">Failed</span>
         <button
@@ -326,8 +528,8 @@ export function CallChart({ series, interval, shared }: Props & { shared?: boole
             </tbody>
           </table>
         </div>
-      ) : series.some((b) => b.totalCalls) ? (
-        <CallPlot series={series} interval={interval} />
+      ) : hasData ? (
+        <CallPlot series={series} interval={interval} lines={lines} />
       ) : (
         <p className="traffic-message">
           No gateway calls in this period. Try another range or clear a filter.

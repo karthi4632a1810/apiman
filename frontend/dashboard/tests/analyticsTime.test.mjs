@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { customRange, fillSeries, preset, successRate, sumCalls } from "../src/analyticsTime.ts";
+import { customRange, fillSeries, fillServiceSeries, preset, successRate, sumCalls } from "../src/analyticsTime.ts";
 
 test("presets use local calendar boundaries, including the current day on a leap year", () => {
   const now = new Date(2024, 2, 31, 14, 0);
@@ -61,4 +61,40 @@ test("hourly labels respect local clock changes and match repeated SQL hours", (
     if (local === undefined) delete process.env.TZ;
     else process.env.TZ = local;
   }
+});
+
+test("fillServiceSeries aligns multiple services and zero-fills requested keys", () => {
+  const range = customRange("2026-12-16T09:00", "2026-12-18T12:00");
+  const mapped = fillServiceSeries(
+    [
+      {
+        bucket: "2026-12-17T00:00:00",
+        seriesKey: "wati_sent",
+        totalCalls: 4,
+        successCalls: 4,
+        failedCalls: 0,
+      },
+      {
+        bucket: "2026-12-18T00:00:00",
+        seriesKey: "gemini",
+        totalCalls: 7,
+        successCalls: 6,
+        failedCalls: 1,
+      },
+    ],
+    range,
+    ["wati_sent", "wati_webhook", "gemini"],
+  );
+  assert.deepEqual(
+    mapped.get("wati_sent")?.map((b) => b.totalCalls),
+    [0, 4, 0],
+  );
+  assert.deepEqual(
+    mapped.get("wati_webhook")?.map((b) => b.totalCalls),
+    [0, 0, 0],
+  );
+  assert.deepEqual(
+    mapped.get("gemini")?.map((b) => b.totalCalls),
+    [0, 0, 7],
+  );
 });

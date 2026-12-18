@@ -1,4 +1,4 @@
-import type { CallBucket, CallCounts, Interval, TimeRange } from "./watiAnalytics";
+import type { CallBucket, CallCounts, Interval, ServiceSeriesPoint, TimeRange } from "./watiAnalytics";
 
 export type Period = "day" | "month" | "year" | "week" | "today" | "yesterday" | "24h";
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -55,6 +55,46 @@ export function customRange(start: string, end: string): TimeRange | string {
     to,
     span <= 2 * day ? "hour" : span <= 92 * day ? "day" : span <= 3 * 366 * day ? "month" : "year",
   );
+}
+
+export function bucketList(window: TimeRange): string[] {
+  return fillSeries([], window).map((b) => b.bucket);
+}
+
+export function fillServiceSeries(
+  serviceSeries: ServiceSeriesPoint[],
+  window: TimeRange,
+  includeKeys?: string[],
+): Map<string, CallBucket[]> {
+  const buckets = bucketList(window);
+  const byKey = new Map<string, Map<string, CallBucket>>();
+  for (const pt of serviceSeries) {
+    let inner = byKey.get(pt.seriesKey);
+    if (!inner) {
+      inner = new Map<string, CallBucket>();
+      byKey.set(pt.seriesKey, inner);
+    }
+    const prev = inner.get(pt.bucket);
+    inner.set(pt.bucket, {
+      bucket: pt.bucket,
+      totalCalls: (prev?.totalCalls ?? 0) + pt.totalCalls,
+      successCalls: (prev?.successCalls ?? 0) + pt.successCalls,
+      failedCalls: (prev?.failedCalls ?? 0) + pt.failedCalls,
+    });
+  }
+  const keys = includeKeys ?? Array.from(byKey.keys());
+  const result = new Map<string, CallBucket[]>();
+  for (const key of keys) {
+    const inner = byKey.get(key);
+    result.set(
+      key,
+      buckets.map(
+        (bucket) =>
+          inner?.get(bucket) ?? { bucket, totalCalls: 0, successCalls: 0, failedCalls: 0 },
+      ),
+    );
+  }
+  return result;
 }
 
 export function fillSeries(series: CallBucket[], window: TimeRange): CallBucket[] {

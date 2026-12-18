@@ -3,6 +3,17 @@ import { useEffect, useLayoutEffect, useState } from "react";
 type Theme = "light" | "dark";
 const STORAGE_KEY = "apiman-theme";
 const THEME_COLORS = { dark: "#06080f", light: "#eef1f8" };
+const SERVICE_THEME_VALUES = new Set(["wati", "sarvam", "openrouter", "gemini", "groq"]);
+
+export function applyServiceTheme(slug?: string | null) {
+  if (typeof document === "undefined") return;
+  const clean = slug?.trim().toLowerCase();
+  if (clean && SERVICE_THEME_VALUES.has(clean)) {
+    document.documentElement.dataset.service = clean;
+  } else {
+    delete document.documentElement.dataset.service;
+  }
+}
 
 function readStoredTheme(): Theme | null {
   try {

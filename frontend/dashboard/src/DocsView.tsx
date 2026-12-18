@@ -155,11 +155,13 @@ export function DocsView({
   active = true,
   onSessionInvalid,
   onTrack,
+  onServiceThemeChange,
 }: {
   activeOrg?: OrganizationMembership;
   active?: boolean;
   onSessionInvalid: () => void;
   onTrack?: AuditTrackFn;
+  onServiceThemeChange?: (serviceSlug: string) => void;
 }) {
   const [selectedSlug, setSelectedSlug] = useState<ServiceDocSpec["slug"]>("wati");
   const [search, setSearch] = useState("");
@@ -194,6 +196,12 @@ export function DocsView({
       void loadApps();
     }
   }, [active, loadApps]);
+
+  useEffect(() => {
+    if (active) {
+      onServiceThemeChange?.(selectedSlug === "unified" ? "" : selectedSlug);
+    }
+  }, [active, selectedSlug, onServiceThemeChange]);
 
   const selectedService =
     SERVICE_DOCS.find((s) => s.slug === selectedSlug) ?? SERVICE_DOCS[0];

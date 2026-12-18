@@ -64,12 +64,14 @@ export function ProvidersView({
   active = true,
   onSessionInvalid,
   onTrack,
+  onServiceThemeChange,
 }: {
   session: AuthSession;
   activeOrg: OrganizationMembership;
   active?: boolean;
   onSessionInvalid: () => void;
   onTrack?: AuditTrackFn;
+  onServiceThemeChange?: (serviceSlug: string) => void;
 }) {
   const [services, setServices] = useState<OrgServiceSummary[]>([]);
   const [selectedServiceId, setSelectedServiceId] = useState<string | null>(null);
@@ -158,6 +160,11 @@ export function ProvidersView({
   }, [selectedServiceId, loadServiceApplications]);
 
   const selectedService = services.find((s) => s.id === selectedServiceId) ?? null;
+  useEffect(() => {
+    if (active) {
+      onServiceThemeChange?.(selectedService?.slug ?? "");
+    }
+  }, [active, selectedService?.slug, onServiceThemeChange]);
   const openedApp =
     openedAppId !== null
       ? (appUsages.find((item) => item.applicationId === openedAppId) ?? null)

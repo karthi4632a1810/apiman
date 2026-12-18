@@ -23,11 +23,49 @@ export type CallCounts = { totalCalls: number; successCalls: number; failedCalls
 export type CallBucket = CallCounts & { bucket: string };
 export type Interval = "hour" | "day" | "month" | "year";
 export type TimeRange = { from: string; to: string; timezone: string; interval: Interval };
+export type ServiceSeriesPoint = {
+  bucket: string;
+  seriesKey: string;
+  totalCalls: number;
+  successCalls: number;
+  failedCalls: number;
+};
+
+export type WatiDeliverySummary = {
+  queued: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  replied: number;
+  failed: number;
+  webhookEvents: number;
+};
+
+export type WatiWebhookEventItem = {
+  id: string;
+  applicationId: string | null;
+  applicationSlug: string | null;
+  requestId: string | null;
+  eventType: string;
+  statusString: string | null;
+  normalizedStatus: string | null;
+  localMessageId: string | null;
+  watiMessageId: string | null;
+  whatsappMessageId: string | null;
+  templateName: string | null;
+  failedCode: string | null;
+  failedDetail: string | null;
+  receivedAt: string;
+};
+
+export type WatiChannelFilter = "all" | "sent" | "webhook" | "sent_webhook";
+
 export type ApplicationTraffic = {
   applicationId: string;
   name: string;
   slug: string;
   series: CallBucket[];
+  serviceSeries: ServiceSeriesPoint[];
 };
 export type ProviderUsage = CallCounts & { providerSlug: string; avgLatencyMs: number };
 export type ApiUsage = ProviderUsage & {
@@ -41,6 +79,8 @@ export type AnalyticsSummary = {
   windowDays: number;
   totals: CallCounts & { successRatePct: number; avgLatencyMs: number };
   series: CallBucket[];
+  serviceSeries: ServiceSeriesPoint[];
+  watiDelivery: WatiDeliverySummary;
   byProvider: ProviderUsage[];
   byApplication: Array<ProviderUsage & { applicationId: string; applicationSlug: string }>;
   byTemplate: Array<ProviderUsage & { templateName: string; lastCalledAt: string }>;
@@ -72,6 +112,14 @@ export type RequestLogItem = {
   errorCode: string | null;
   failureReason: string | null;
   latencyMs: number;
+  deliveryStatus: string | null;
+  watiLocalMessageId: string | null;
+  watiMessageId: string | null;
+  whatsappMessageId: string | null;
+  deliveryFailedCode: string | null;
+  deliveryFailedDetail: string | null;
+  lastWebhookEvent: string | null;
+  webhookReceivedAt: string | null;
   createdAt: string;
 };
 
@@ -272,6 +320,59 @@ function parseSeries(raw: unknown) {
   });
 }
 
+function parseServiceSeries(raw: unknown): ServiceSeriesPoint[] | undefined {
+  if (raw === undefined || raw === null) return [];
+  return parseRows(raw, (r) => {
+    const value = counts(r);
+    const bucket = asStr(r.bucket);
+    const seriesKey = asStr(r.series_key);
+    if (!value || !bucket || !seriesKey || !/^\d{4}-\d{2}-\d{2}T\d{2}:00:00$/.test(bucket)) return;
+    return { ...value, bucket, seriesKey };
+  });
+}
+
+function parseWatiDelivery(raw: unknown): WatiDeliverySummary {
+  const o = asObj(raw);
+  const num = (k: string) => {
+    const v = asNum(o?.[k]);
+    return v !== undefined && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+  };
+  return {
+    queued: num("queued"),
+    sent: num("sent"),
+    delivered: num("delivered"),
+    read: num("read"),
+    replied: num("replied"),
+    failed: num("failed"),
+    webhookEvents: num("webhook_events"),
+  };
+}
+
+function parseWatiWebhookEvent(raw: unknown): WatiWebhookEventItem | undefined {
+  const o = asObj(raw);
+  if (!o) return undefined;
+  const id = asStr(o.id);
+  const eventType = asStr(o.event_type);
+  const receivedAt = asStr(o.received_at);
+  if (!id || !eventType || !receivedAt) return undefined;
+  return {
+    id,
+    applicationId: asNullableStr(o.application_id) ?? null,
+    applicationSlug: asNullableStr(o.application_slug) ?? null,
+    requestId: asNullableStr(o.request_id) ?? null,
+    eventType,
+    statusString: asNullableStr(o.status_string) ?? null,
+    normalizedStatus: asNullableStr(o.normalized_status) ?? null,
+    localMessageId: asNullableStr(o.local_message_id) ?? null,
+    watiMessageId: asNullableStr(o.wati_message_id) ?? null,
+    whatsappMessageId: asNullableStr(o.whatsapp_message_id) ?? null,
+    templateName: asNullableStr(o.template_name) ?? null,
+    failedCode: asNullableStr(o.failed_code) ?? null,
+    failedDetail: asNullableStr(o.failed_detail) ?? null,
+    receivedAt,
+  };
+}
+
 function providerUsage(row: Row): ProviderUsage | undefined {
   const value = counts(row);
   const providerSlug = asStr(row.provider_slug);
@@ -291,6 +392,8 @@ function parseAnalyticsSummary(raw: unknown): AnalyticsSummary | undefined {
     return;
 
   const series = parseSeries(o.series);
+  const serviceSeries = parseServiceSeries(o.service_series);
+  const watiDelivery = parseWatiDelivery(o.wati_delivery);
   const byProvider = parseRows(o.by_provider, providerUsage);
   const byApplication = parseRows(o.by_application, (r) => {
     const usage = providerUsage(r);
@@ -326,11 +429,13 @@ function parseAnalyticsSummary(raw: unknown): AnalyticsSummary | undefined {
       return { errorCode, failureReason, count, lastSeenAt };
     }
   });
-  if (!series || !byProvider || !byApplication || !byTemplate || !byEndpoint || !byFailure) return;
+  if (!series || !serviceSeries || !byProvider || !byApplication || !byTemplate || !byEndpoint || !byFailure) return;
   return {
     windowDays,
     totals: { ...total, successRatePct, avgLatencyMs },
     series,
+    serviceSeries,
+    watiDelivery,
     byProvider,
     byApplication,
     byTemplate,
@@ -399,6 +504,14 @@ function parseRequestLog(raw: unknown): RequestLogItem | undefined {
     errorCode,
     failureReason,
     latencyMs,
+    deliveryStatus: asNullableStr(o.delivery_status) ?? null,
+    watiLocalMessageId: asNullableStr(o.wati_local_message_id) ?? null,
+    watiMessageId: asNullableStr(o.wati_message_id) ?? null,
+    whatsappMessageId: asNullableStr(o.whatsapp_message_id) ?? null,
+    deliveryFailedCode: asNullableStr(o.delivery_failed_code) ?? null,
+    deliveryFailedDetail: asNullableStr(o.delivery_failed_detail) ?? null,
+    lastWebhookEvent: asNullableStr(o.last_webhook_event) ?? null,
+    webhookReceivedAt: asNullableStr(o.webhook_received_at) ?? null,
     createdAt,
   };
 }
@@ -514,6 +627,7 @@ export type AnalyticsFilters = {
   applicationId?: string;
   providerSlug?: string;
   operation?: string;
+  watiChannel?: WatiChannelFilter;
   range?: TimeRange;
 };
 
@@ -522,6 +636,14 @@ function analyticsParams(filters: AnalyticsFilters) {
   if (filters.providerSlug) params.set("provider_slug", filters.providerSlug);
   if (filters.applicationId) params.set("application_id", filters.applicationId);
   if (filters.operation) params.set("operation", filters.operation);
+  if (
+    filters.providerSlug === "wati" &&
+    !filters.operation &&
+    filters.watiChannel &&
+    filters.watiChannel !== "all"
+  ) {
+    params.set("wati_channel", filters.watiChannel);
+  }
   if (filters.range) {
     params.set("from", filters.range.from);
     params.set("to", filters.range.to);
@@ -616,7 +738,10 @@ export function fetchApplicationTraffic(organizationId: string, range: TimeRange
           const name = asStr(r.name);
           const slug = asStr(r.slug);
           const series = parseSeries(r.series);
-          if (applicationId && name && slug && series) return { applicationId, name, slug, series };
+          const serviceSeries = parseServiceSeries(r.service_series);
+          if (applicationId && name && slug && series && serviceSeries) {
+            return { applicationId, name, slug, series, serviceSeries };
+          }
         });
       },
     },
@@ -669,4 +794,50 @@ export function prefetchAnalyticsRequests(
   } = {},
 ) {
   void fetchAnalyticsRequests(organizationId, filters);
+}
+
+export type WatiWebhookFilters = {
+  applicationId?: string;
+  includeUnmatched?: boolean;
+  eventType?: string;
+  status?: string;
+  range?: TimeRange;
+  beforeId?: string;
+  limit?: number;
+};
+
+export function watiWebhooksPath(organizationId: string, filters: WatiWebhookFilters = {}) {
+  const params = new URLSearchParams();
+  if (filters.applicationId) params.set("application_id", filters.applicationId);
+  if (filters.includeUnmatched !== undefined) {
+    params.set("include_unmatched", String(filters.includeUnmatched));
+  }
+  if (filters.eventType) params.set("event_type", filters.eventType);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.range) {
+    params.set("from", filters.range.from);
+    params.set("to", filters.range.to);
+  }
+  if (filters.beforeId) params.set("before_id", filters.beforeId);
+  if (filters.limit) params.set("limit", String(filters.limit));
+  const qs = params.toString();
+  return `/organizations/${encodeURIComponent(organizationId)}/analytics/wati-webhooks${qs ? `?${qs}` : ""}`;
+}
+
+export function watiWebhooksKey(organizationId: string, filters: WatiWebhookFilters = {}) {
+  return watiWebhooksPath(organizationId, filters);
+}
+
+export function fetchWatiWebhookEvents(
+  organizationId: string,
+  filters: WatiWebhookFilters = {},
+): Promise<ControlResult<WatiWebhookEventItem[]>> {
+  return cachedAnalyticsGet(watiWebhooksPath(organizationId, filters), (raw) => {
+    const o = asObj(raw);
+    if (!o || !Array.isArray(o.items)) return undefined;
+    const items = o.items
+      .map(parseWatiWebhookEvent)
+      .filter((x): x is WatiWebhookEventItem => Boolean(x));
+    return items.length === o.items.length ? items : undefined;
+  });
 }

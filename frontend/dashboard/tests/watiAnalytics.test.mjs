@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  clearAnalyticsCache,
   createProviderApp,
   fetchAnalyticsRequests,
   fetchApplicationTraffic,
   fetchAnalyticsSummary,
+  fetchWatiWebhookEvents,
   listProviderApps,
   updateAppPassword,
 } from "../src/watiAnalytics.ts";
@@ -252,4 +254,93 @@ test("inconsistent daily totals never appear as zero traffic", async (t) => {
   );
   const response = await fetchApplicationTraffic("org", { from: "a", to: "b", timezone: "UTC" });
   assert.equal(response.code, "INVALID_RESPONSE");
+});
+
+test("WATI channel filters, delivery telemetry, service_series and webhook events parse cleanly", async (t) => {
+  clearAnalyticsCache();
+  const seenUrls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    seenUrls.push(new URL(url, "http://localhost"));
+    if (String(url).includes("/analytics/wati-webhooks")) {
+      return jsonResponse({
+        items: [
+          {
+            id: "11111111-1111-4111-8111-111111111111",
+            application_id: "app-1",
+            application_slug: "ip-report",
+            request_id: "22222222-2222-4222-8222-222222222222",
+            event_type: "templateMessageFailed",
+            status_string: "FAILED",
+            normalized_status: "failed",
+            local_message_id: "loc-1",
+            wati_message_id: "wati-1",
+            whatsapp_message_id: null,
+            template_name: "ip_alert",
+            failed_code: "131026",
+            failed_detail: "403 Forbidden",
+            received_at: "2026-12-18T10:00:00Z",
+          },
+        ],
+      });
+    }
+    return jsonResponse({
+      window_days: 7,
+      totals: {
+        total_calls: 2,
+        success_calls: 1,
+        failed_calls: 1,
+        success_rate_pct: 50,
+        avg_latency_ms: 120,
+      },
+      series: [{ bucket: "2026-12-18T00:00:00", total_calls: 2, success_calls: 1, failed_calls: 1 }],
+      service_series: [
+        { bucket: "2026-12-18T00:00:00", series_key: "wati_sent", total_calls: 2, success_calls: 1, failed_calls: 1 },
+        { bucket: "2026-12-18T00:00:00", series_key: "wati_webhook", total_calls: 3, success_calls: 2, failed_calls: 1 },
+      ],
+      wati_delivery: {
+        queued: 0,
+        sent: 1,
+        delivered: 0,
+        read: 0,
+        replied: 0,
+        failed: 1,
+        webhook_events: 3,
+      },
+      by_provider: [],
+      by_application: [],
+      by_template: [],
+      by_endpoint: [],
+      by_failure: [],
+    });
+  });
+
+  const watiRes = await fetchAnalyticsSummary("org-wati", {
+    providerSlug: "wati",
+    watiChannel: "sent_webhook",
+    days: 7,
+  });
+  assert.equal(watiRes.ok, true);
+  assert.equal(seenUrls[0].searchParams.get("wati_channel"), "sent_webhook");
+  assert.equal(watiRes.data.serviceSeries.length, 2);
+  assert.equal(watiRes.data.serviceSeries[1].seriesKey, "wati_webhook");
+  assert.equal(watiRes.data.watiDelivery.webhookEvents, 3);
+
+  // Non-WATI provider must never attach wati_channel.
+  await fetchAnalyticsSummary("org-gem", {
+    providerSlug: "gemini",
+    watiChannel: "sent_webhook",
+    days: 7,
+  });
+  assert.equal(seenUrls[1].searchParams.has("wati_channel"), false);
+
+  const hooks = await fetchWatiWebhookEvents("org-wati", {
+    applicationId: "app-1",
+    includeUnmatched: false,
+    status: "failed",
+  });
+  assert.equal(hooks.ok, true);
+  assert.equal(hooks.data[0].normalizedStatus, "failed");
+  assert.equal(hooks.data[0].failedDetail, "403 Forbidden");
+  assert.equal(seenUrls[2].searchParams.get("include_unmatched"), "false");
+  assert.equal(seenUrls[2].searchParams.get("status"), "failed");
 });

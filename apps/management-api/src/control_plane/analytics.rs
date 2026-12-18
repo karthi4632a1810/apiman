@@ -54,6 +54,10 @@ pub fn router(state: AuthState) -> Router {
             "/organizations/{organization_id}/analytics/requests",
             get(list_analytics_requests),
         )
+        .route(
+            "/organizations/{organization_id}/analytics/wati-webhooks",
+            get(list_wati_webhook_events),
+        )
         .with_state(state)
 }
 
@@ -85,6 +89,7 @@ struct AnalyticsSummaryQuery {
     provider_slug: Option<String>,
     application_id: Option<Uuid>,
     operation: Option<String>,
+    wati_channel: Option<String>,
     days: Option<i64>,
     from: Option<String>,
     to: Option<String>,
@@ -108,6 +113,20 @@ struct AnalyticsRequestsQuery {
     template_name: Option<String>,
     outcome: Option<String>,
     operation: Option<String>,
+    wati_channel: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    before_id: Option<Uuid>,
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatiWebhookEventsQuery {
+    application_id: Option<Uuid>,
+    include_unmatched: Option<bool>,
+    event_type: Option<String>,
+    status: Option<String>,
     from: Option<String>,
     to: Option<String>,
     before_id: Option<Uuid>,
@@ -155,6 +174,15 @@ struct SeriesPoint {
     failed_calls: i64,
 }
 
+#[derive(Serialize, Deserialize, FromRow)]
+struct ServiceSeriesPoint {
+    bucket: String,
+    series_key: String,
+    total_calls: i64,
+    success_calls: i64,
+    failed_calls: i64,
+}
+
 #[derive(Serialize, FromRow)]
 struct ApplicationActivity {
     application_id: Uuid,
@@ -162,6 +190,8 @@ struct ApplicationActivity {
     slug: String,
     #[sqlx(json)]
     series: Vec<SeriesPoint>,
+    #[sqlx(json)]
+    service_series: Vec<ServiceSeriesPoint>,
 }
 
 #[derive(Serialize)]
@@ -237,11 +267,24 @@ struct FailureBreakdownItem {
     last_seen_at: OffsetDateTime,
 }
 
+#[derive(Serialize, Default, FromRow)]
+struct WatiDeliverySummary {
+    queued: i64,
+    sent: i64,
+    delivered: i64,
+    read: i64,
+    replied: i64,
+    failed: i64,
+    webhook_events: i64,
+}
+
 #[derive(Serialize)]
 struct AnalyticsSummaryResponse {
     window_days: i64,
     totals: AnalyticsTotals,
     series: Vec<SeriesPoint>,
+    service_series: Vec<ServiceSeriesPoint>,
+    wati_delivery: WatiDeliverySummary,
     by_provider: Vec<ProviderBreakdownItem>,
     by_application: Vec<AppBreakdownItem>,
     by_template: Vec<TemplateBreakdownItem>,
@@ -269,6 +312,15 @@ struct RequestLogItem {
     error_code: Option<String>,
     failure_reason: Option<String>,
     latency_ms: i32,
+    delivery_status: Option<String>,
+    wati_local_message_id: Option<String>,
+    wati_message_id: Option<String>,
+    whatsapp_message_id: Option<String>,
+    delivery_failed_code: Option<String>,
+    delivery_failed_detail: Option<String>,
+    last_webhook_event: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    webhook_received_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
 }
@@ -276,6 +328,30 @@ struct RequestLogItem {
 #[derive(Serialize)]
 struct AnalyticsRequestsResponse {
     items: Vec<RequestLogItem>,
+}
+
+#[derive(Serialize, FromRow)]
+struct WatiWebhookEventItem {
+    id: Uuid,
+    application_id: Option<Uuid>,
+    application_slug: Option<String>,
+    request_id: Option<Uuid>,
+    event_type: String,
+    status_string: Option<String>,
+    normalized_status: Option<String>,
+    local_message_id: Option<String>,
+    wati_message_id: Option<String>,
+    whatsapp_message_id: Option<String>,
+    template_name: Option<String>,
+    failed_code: Option<String>,
+    failed_detail: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    received_at: OffsetDateTime,
+}
+
+#[derive(Serialize)]
+struct WatiWebhookEventsResponse {
+    items: Vec<WatiWebhookEventItem>,
 }
 
 #[derive(FromRow)]
@@ -1004,6 +1080,19 @@ impl CallWindow {
     }
 }
 
+fn normalize_wati_channel(
+    provider: Option<&str>,
+    raw: Option<&str>,
+) -> Result<Option<&'static str>, ApiError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("all") => Ok(None),
+        Some("sent") if provider == Some("wati") => Ok(Some("sent")),
+        Some("webhook") if provider == Some("wati") => Ok(Some("webhook")),
+        Some("sent_webhook") if provider == Some("wati") => Ok(Some("sent_webhook")),
+        _ => Err(ApiError::BadRequest),
+    }
+}
+
 fn operation_filter(
     provider: Option<&str>,
     operation: Option<&str>,
@@ -1073,32 +1162,89 @@ async fn get_application_activity(
         .await
         .map_err(|e| e.response(ids))?;
     // Aggregate before joining so apps without calls are present, and multiple
-    // provider connections can never duplicate an application's traffic.
+    // provider connections or service buckets can never duplicate an application's traffic.
     let items = timeout(
         DB_QUERY_TIMEOUT,
         sqlx::query_as::<_, ApplicationActivity>(
-            r#"WITH daily AS (
-                   SELECT application_id, date_trunc('day', created_at AT TIME ZONE $4) AS bucket,
+            r#"WITH base_logs AS (
+                   SELECT application_id,
+                          date_trunc('day', created_at AT TIME ZONE $4) AS bucket,
+                          CASE
+                            WHEN provider_slug = 'wati' AND route_path IN (
+                                '/api/ext/v3/webhooks',
+                                '/api/ext/v3/webhooks/{id}',
+                                '/api/ext/v3/webhooks/logs',
+                                '/api/ext/v3/webhooks/test',
+                                '/api/v2/webhookEndpoints'
+                            ) THEN 'wati_webhook'
+                            WHEN provider_slug = 'wati' THEN 'wati_sent'
+                            ELSE provider_slug
+                          END AS series_key,
+                          success
+                   FROM gateway_request_logs
+                   WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+               ),
+               daily AS (
+                   SELECT application_id, bucket,
                           count(*) AS total_calls,
                           count(*) FILTER (WHERE success) AS success_calls,
                           count(*) FILTER (WHERE NOT success) AS failed_calls
-                   FROM gateway_request_logs
-                   WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                   FROM base_logs
                    GROUP BY application_id, bucket
+               ),
+               daily_agg AS (
+                   SELECT application_id,
+                          sum(total_calls)::bigint AS app_total,
+                          json_agg(json_build_object(
+                              'bucket', to_char(bucket, 'YYYY-MM-DD"T"HH24:MI:SS'),
+                              'total_calls', total_calls,
+                              'success_calls', success_calls,
+                              'failed_calls', failed_calls
+                          ) ORDER BY bucket) AS series
+                   FROM daily
+                   GROUP BY application_id
+               ),
+               svc_events AS (
+                   SELECT application_id, bucket, series_key, success FROM base_logs
+                   UNION ALL
+                   SELECT application_id,
+                          date_trunc('day', received_at AT TIME ZONE $4) AS bucket,
+                          'wati_webhook' AS series_key,
+                          (normalized_status IS DISTINCT FROM 'failed') AS success
+                   FROM wati_webhook_events
+                   WHERE organization_id = $1
+                     AND application_id IS NOT NULL
+                     AND received_at >= $2 AND received_at < $3
+               ),
+               svc_bucket AS (
+                   SELECT application_id, bucket, series_key,
+                          count(*) AS total_calls,
+                          count(*) FILTER (WHERE success) AS success_calls,
+                          count(*) FILTER (WHERE NOT success) AS failed_calls
+                   FROM svc_events
+                   GROUP BY application_id, bucket, series_key
+               ),
+               svc_agg AS (
+                   SELECT application_id,
+                          json_agg(json_build_object(
+                              'bucket', to_char(bucket, 'YYYY-MM-DD"T"HH24:MI:SS'),
+                              'series_key', series_key,
+                              'total_calls', total_calls,
+                              'success_calls', success_calls,
+                              'failed_calls', failed_calls
+                          ) ORDER BY bucket, series_key) AS service_series
+                   FROM svc_bucket
+                   GROUP BY application_id
                )
                SELECT a.id AS application_id, a.name, a.slug,
-                      coalesce(json_agg(json_build_object(
-                          'bucket', to_char(d.bucket, 'YYYY-MM-DD"T"HH24:MI:SS'),
-                          'total_calls', d.total_calls,
-                          'success_calls', d.success_calls,
-                          'failed_calls', d.failed_calls
-                      ) ORDER BY d.bucket) FILTER (WHERE d.bucket IS NOT NULL), '[]') AS series
+                      coalesce(d.series, '[]'::json) AS series,
+                      coalesce(s.service_series, '[]'::json) AS service_series
                FROM applications a
-               LEFT JOIN daily d ON d.application_id = a.id
+               LEFT JOIN daily_agg d ON d.application_id = a.id
+               LEFT JOIN svc_agg s ON s.application_id = a.id
                WHERE a.organization_id = $1
                  AND a.deleted_at IS NULL
-               GROUP BY a.id
-               ORDER BY coalesce(sum(d.total_calls), 0) DESC, a.name, a.id"#,
+               ORDER BY coalesce(d.app_total, 0) DESC, a.name, a.id"#,
         )
         .bind(organization_id)
         .bind(window.from)
@@ -1140,14 +1286,25 @@ async fn get_analytics_summary(
         .transpose()?;
     let operation = operation_filter(provider.as_deref(), query.operation.as_deref())
         .map_err(|e| e.response(ids))?;
+    let wati_channel = normalize_wati_channel(provider.as_deref(), query.wati_channel.as_deref())
+        .map_err(|e| e.response(ids))?;
+    let effective_wati_channel = if operation.is_some() {
+        None
+    } else {
+        wati_channel
+    };
     let pool = state.db.pool();
     let zone = calendar_zone(pool, query.timezone.as_deref())
         .await
         .map_err(|e| e.response(ids))?;
+    let interval = query.interval.as_deref().unwrap_or("day");
+    let include_webhook_events = (provider.is_none() || provider.as_deref() == Some("wati"))
+        && operation.is_none()
+        && !matches!(effective_wati_channel, Some("sent"));
 
-    // One snapshot and one filtered scan for every chart and breakdown. The
-    // empty grouping set produces the zero-call total even for an empty range.
-    let summary = timeout(
+    // Run the filtered grouping-sets scan, per-service line series, and WATI delivery status
+    // summary concurrently under the DB query timeout.
+    let summary_fut = timeout(
         DB_QUERY_TIMEOUT,
         sqlx::query(
             r#"WITH calls AS (
@@ -1161,6 +1318,45 @@ async fn get_analytics_summary(
                      AND ($4::text IS NULL OR provider_slug = $4)
                      AND ($5::uuid IS NULL OR application_id = $5)
                      AND ($6::text IS NULL OR (method = $6 AND route_path = $7))
+                     AND (
+                          $10::text IS NULL
+                       OR ($10 = 'sent' AND provider_slug = 'wati' AND route_path IN (
+                              '/api/v1/sendTemplateMessage', '/api/v1/sendTemplateMessages',
+                              '/api/v2/sendTemplateMessage', '/api/v2/sendTemplateMessages',
+                              '/api/ext/v3/messageTemplates/send', '/api/ext/v3/messageTemplates/schedule',
+                              '/api/v1/sendSessionMessage/{target}', '/api/v1/sendSessionFile/{target}',
+                              '/api/v1/sendSessionFileViaUrl/{target}', '/api/ext/v3/conversations/messages/text',
+                              '/api/ext/v3/conversations/messages/file', '/api/ext/v3/conversations/messages/fileViaUrl',
+                              '/api/ext/v3/conversations/messages/interactive', '/api/v1/sendDirectSendMessage/{whatsappNumber}',
+                              '/api/v1/sendDirectSendMessages', '/api/v1/sendInteractiveCtaUrlMessage',
+                              '/api/v1/sendInteractiveButtonsMessage', '/api/v1/sendInteractiveListMessage',
+                              '/api/v1/order_details', '/api/v1/order_details_template',
+                              '/api/v1/checkout_button_template', '/api/v1/broadcast/scheduleBroadcast',
+                              '/api/v1/scheduleBroadcastFromSegment', '/api/v1/sendTemplateMessageCSV'
+                          ))
+                       OR ($10 = 'webhook' AND provider_slug = 'wati' AND route_path IN (
+                              '/api/ext/v3/webhooks', '/api/ext/v3/webhooks/{id}',
+                              '/api/ext/v3/webhooks/logs', '/api/ext/v3/webhooks/test',
+                              '/api/v2/webhookEndpoints'
+                          ))
+                       OR ($10 = 'sent_webhook' AND provider_slug = 'wati' AND route_path IN (
+                              '/api/v1/sendTemplateMessage', '/api/v1/sendTemplateMessages',
+                              '/api/v2/sendTemplateMessage', '/api/v2/sendTemplateMessages',
+                              '/api/ext/v3/messageTemplates/send', '/api/ext/v3/messageTemplates/schedule',
+                              '/api/v1/sendSessionMessage/{target}', '/api/v1/sendSessionFile/{target}',
+                              '/api/v1/sendSessionFileViaUrl/{target}', '/api/ext/v3/conversations/messages/text',
+                              '/api/ext/v3/conversations/messages/file', '/api/ext/v3/conversations/messages/fileViaUrl',
+                              '/api/ext/v3/conversations/messages/interactive', '/api/v1/sendDirectSendMessage/{whatsappNumber}',
+                              '/api/v1/sendDirectSendMessages', '/api/v1/sendInteractiveCtaUrlMessage',
+                              '/api/v1/sendInteractiveButtonsMessage', '/api/v1/sendInteractiveListMessage',
+                              '/api/v1/order_details', '/api/v1/order_details_template',
+                              '/api/v1/checkout_button_template', '/api/v1/broadcast/scheduleBroadcast',
+                              '/api/v1/scheduleBroadcastFromSegment', '/api/v1/sendTemplateMessageCSV',
+                              '/api/ext/v3/webhooks', '/api/ext/v3/webhooks/{id}',
+                              '/api/ext/v3/webhooks/logs', '/api/ext/v3/webhooks/test',
+                              '/api/v2/webhookEndpoints'
+                          ))
+                     )
                )
                SELECT CASE
                         WHEN grouping(local_bucket) = 0 THEN 'series'
@@ -1192,25 +1388,181 @@ async fn get_analytics_summary(
         .bind(organization_id)
         .bind(window.from)
         .bind(window.to)
-        .bind(provider)
+        .bind(&provider)
         .bind(query.application_id)
         .bind(operation.map(|op| op.method))
         .bind(operation.map(|op| op.path))
-        .bind(query.interval.as_deref().unwrap_or("day"))
+        .bind(interval)
         .bind(zone)
+        .bind(effective_wati_channel)
         .fetch_all(pool),
-    )
-    .await
-    .map_err(|_| ApiError::ServiceUnavailable.response(ids))?
-    .and_then(|rows| summarize(rows, window.days()))
-    .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+    );
+
+    let service_series_fut = timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, ServiceSeriesPoint>(
+            r#"WITH combined AS (
+                   SELECT date_trunc($8, created_at AT TIME ZONE $9) AS local_bucket,
+                          CASE
+                            WHEN provider_slug = 'wati' AND route_path IN (
+                                '/api/ext/v3/webhooks', '/api/ext/v3/webhooks/{id}',
+                                '/api/ext/v3/webhooks/logs', '/api/ext/v3/webhooks/test',
+                                '/api/v2/webhookEndpoints'
+                            ) THEN 'wati_webhook'
+                            WHEN provider_slug = 'wati' THEN 'wati_sent'
+                            ELSE provider_slug
+                          END AS series_key,
+                          success
+                   FROM gateway_request_logs
+                   WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                     AND ($4::text IS NULL OR provider_slug = $4)
+                     AND ($5::uuid IS NULL OR application_id = $5)
+                     AND ($6::text IS NULL OR (method = $6 AND route_path = $7))
+                     AND (
+                          $10::text IS NULL
+                       OR ($10 = 'sent' AND provider_slug = 'wati' AND route_path IN (
+                              '/api/v1/sendTemplateMessage', '/api/v1/sendTemplateMessages',
+                              '/api/v2/sendTemplateMessage', '/api/v2/sendTemplateMessages',
+                              '/api/ext/v3/messageTemplates/send', '/api/ext/v3/messageTemplates/schedule',
+                              '/api/v1/sendSessionMessage/{target}', '/api/v1/sendSessionFile/{target}',
+                              '/api/v1/sendSessionFileViaUrl/{target}', '/api/ext/v3/conversations/messages/text',
+                              '/api/ext/v3/conversations/messages/file', '/api/ext/v3/conversations/messages/fileViaUrl',
+                              '/api/ext/v3/conversations/messages/interactive', '/api/v1/sendDirectSendMessage/{whatsappNumber}',
+                              '/api/v1/sendDirectSendMessages', '/api/v1/sendInteractiveCtaUrlMessage',
+                              '/api/v1/sendInteractiveButtonsMessage', '/api/v1/sendInteractiveListMessage',
+                              '/api/v1/order_details', '/api/v1/order_details_template',
+                              '/api/v1/checkout_button_template', '/api/v1/broadcast/scheduleBroadcast',
+                              '/api/v1/scheduleBroadcastFromSegment', '/api/v1/sendTemplateMessageCSV'
+                          ))
+                       OR ($10 = 'webhook' AND provider_slug = 'wati' AND route_path IN (
+                              '/api/ext/v3/webhooks', '/api/ext/v3/webhooks/{id}',
+                              '/api/ext/v3/webhooks/logs', '/api/ext/v3/webhooks/test',
+                              '/api/v2/webhookEndpoints'
+                          ))
+                       OR ($10 = 'sent_webhook' AND provider_slug = 'wati' AND route_path IN (
+                              '/api/v1/sendTemplateMessage', '/api/v1/sendTemplateMessages',
+                              '/api/v2/sendTemplateMessage', '/api/v2/sendTemplateMessages',
+                              '/api/ext/v3/messageTemplates/send', '/api/ext/v3/messageTemplates/schedule',
+                              '/api/v1/sendSessionMessage/{target}', '/api/v1/sendSessionFile/{target}',
+                              '/api/v1/sendSessionFileViaUrl/{target}', '/api/ext/v3/conversations/messages/text',
+                              '/api/ext/v3/conversations/messages/file', '/api/ext/v3/conversations/messages/fileViaUrl',
+                              '/api/ext/v3/conversations/messages/interactive', '/api/v1/sendDirectSendMessage/{whatsappNumber}',
+                              '/api/v1/sendDirectSendMessages', '/api/v1/sendInteractiveCtaUrlMessage',
+                              '/api/v1/sendInteractiveButtonsMessage', '/api/v1/sendInteractiveListMessage',
+                              '/api/v1/order_details', '/api/v1/order_details_template',
+                              '/api/v1/checkout_button_template', '/api/v1/broadcast/scheduleBroadcast',
+                              '/api/v1/scheduleBroadcastFromSegment', '/api/v1/sendTemplateMessageCSV',
+                              '/api/ext/v3/webhooks', '/api/ext/v3/webhooks/{id}',
+                              '/api/ext/v3/webhooks/logs', '/api/ext/v3/webhooks/test',
+                              '/api/v2/webhookEndpoints'
+                          ))
+                     )
+                   UNION ALL
+                   SELECT date_trunc($8, received_at AT TIME ZONE $9) AS local_bucket,
+                          'wati_webhook' AS series_key,
+                          (normalized_status IS DISTINCT FROM 'failed') AS success
+                   FROM wati_webhook_events
+                   WHERE $11::boolean
+                     AND organization_id = $1
+                     AND received_at >= $2 AND received_at < $3
+                     AND ($5::uuid IS NULL OR application_id = $5)
+               )
+               SELECT to_char(local_bucket, 'YYYY-MM-DD"T"HH24:MI:SS') AS bucket,
+                      series_key,
+                      count(*) AS total_calls,
+                      count(*) FILTER (WHERE success) AS success_calls,
+                      count(*) FILTER (WHERE NOT success) AS failed_calls
+               FROM combined
+               GROUP BY local_bucket, series_key
+               ORDER BY local_bucket, series_key"#,
+        )
+        .bind(organization_id)
+        .bind(window.from)
+        .bind(window.to)
+        .bind(&provider)
+        .bind(query.application_id)
+        .bind(operation.map(|op| op.method))
+        .bind(operation.map(|op| op.path))
+        .bind(interval)
+        .bind(zone)
+        .bind(effective_wati_channel)
+        .bind(include_webhook_events)
+        .fetch_all(pool),
+    );
+
+    let wati_delivery_fut = timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, WatiDeliverySummary>(
+            r#"SELECT
+                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'queued')
+                             FROM gateway_request_logs
+                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                               AND provider_slug = 'wati'
+                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS queued,
+                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'sent')
+                             FROM gateway_request_logs
+                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                               AND provider_slug = 'wati'
+                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS sent,
+                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'delivered')
+                             FROM gateway_request_logs
+                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                               AND provider_slug = 'wati'
+                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS delivered,
+                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'read')
+                             FROM gateway_request_logs
+                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                               AND provider_slug = 'wati'
+                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS read,
+                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'replied')
+                             FROM gateway_request_logs
+                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                               AND provider_slug = 'wati'
+                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS replied,
+                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'failed')
+                             FROM gateway_request_logs
+                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
+                               AND provider_slug = 'wati'
+                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS failed,
+                   coalesce((SELECT count(*)
+                             FROM wati_webhook_events
+                             WHERE organization_id = $1 AND received_at >= $2 AND received_at < $3
+                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS webhook_events"#,
+        )
+        .bind(organization_id)
+        .bind(window.from)
+        .bind(window.to)
+        .bind(query.application_id)
+        .fetch_one(pool),
+    );
+
+    let (summary_res, service_series_res, wati_delivery_res) =
+        tokio::join!(summary_fut, service_series_fut, wati_delivery_fut);
+
+    let rows = summary_res
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+    let service_series = service_series_res
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+    let wati_delivery = wati_delivery_res
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+
+    let summary = summarize(rows, window.days(), service_series, wati_delivery)
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
 
     let mut response = Json(summary).into_response();
     attach_refreshed_cookie(&mut response, &session);
     Ok(response)
 }
 
-fn summarize(rows: Vec<PgRow>, window_days: i64) -> Result<AnalyticsSummaryResponse, sqlx::Error> {
+fn summarize(
+    rows: Vec<PgRow>,
+    window_days: i64,
+    service_series: Vec<ServiceSeriesPoint>,
+    wati_delivery: WatiDeliverySummary,
+) -> Result<AnalyticsSummaryResponse, sqlx::Error> {
     let mut totals = None;
     let mut series = Vec::new();
     let mut by_provider = Vec::new();
@@ -1251,6 +1603,8 @@ fn summarize(rows: Vec<PgRow>, window_days: i64) -> Result<AnalyticsSummaryRespo
         window_days,
         totals,
         series,
+        service_series,
+        wati_delivery,
         by_provider,
         by_application,
         by_template,
@@ -1307,6 +1661,17 @@ async fn list_analytics_requests(
         Ok(op) => op,
         Err(e) => return e.response(ids),
     };
+    let wati_channel =
+        match normalize_wati_channel(provider_slug.as_deref(), query.wati_channel.as_deref()) {
+            Ok(c) => {
+                if operation.is_some() {
+                    None
+                } else {
+                    c
+                }
+            }
+            Err(e) => return e.response(ids),
+        };
     let window = match CallWindow::parse(query.from.as_deref(), query.to.as_deref()) {
         Ok(window) => window,
         Err(e) => return e.response(ids),
@@ -1318,7 +1683,10 @@ async fn list_analytics_requests(
                 id, request_id, correlation_id, application_id, application_slug, provider_connection_id, environment_id,
                 provider_slug, mode, method, route_path, template_name,
                 http_status, upstream_status, success, error_code, failure_reason,
-                latency_ms, created_at
+                latency_ms,
+                delivery_status, wati_local_message_id, wati_message_id, whatsapp_message_id,
+                delivery_failed_code, delivery_failed_detail, last_webhook_event, webhook_received_at,
+                created_at
              FROM gateway_request_logs
              WHERE organization_id = $1
                AND ($2::text IS NULL OR provider_slug = $2)
@@ -1330,6 +1698,45 @@ async fn list_analytics_requests(
                AND ($11::timestamptz IS NULL OR created_at < $11)
                AND ($9::uuid IS NULL OR (created_at, id) < (
                    SELECT created_at, id FROM gateway_request_logs WHERE organization_id=$1 AND id=$9))
+               AND (
+                    $12::text IS NULL
+                 OR ($12 = 'sent' AND provider_slug = 'wati' AND route_path IN (
+                        '/api/v1/sendTemplateMessage', '/api/v1/sendTemplateMessages',
+                        '/api/v2/sendTemplateMessage', '/api/v2/sendTemplateMessages',
+                        '/api/ext/v3/messageTemplates/send', '/api/ext/v3/messageTemplates/schedule',
+                        '/api/v1/sendSessionMessage/{target}', '/api/v1/sendSessionFile/{target}',
+                        '/api/v1/sendSessionFileViaUrl/{target}', '/api/ext/v3/conversations/messages/text',
+                        '/api/ext/v3/conversations/messages/file', '/api/ext/v3/conversations/messages/fileViaUrl',
+                        '/api/ext/v3/conversations/messages/interactive', '/api/v1/sendDirectSendMessage/{whatsappNumber}',
+                        '/api/v1/sendDirectSendMessages', '/api/v1/sendInteractiveCtaUrlMessage',
+                        '/api/v1/sendInteractiveButtonsMessage', '/api/v1/sendInteractiveListMessage',
+                        '/api/v1/order_details', '/api/v1/order_details_template',
+                        '/api/v1/checkout_button_template', '/api/v1/broadcast/scheduleBroadcast',
+                        '/api/v1/scheduleBroadcastFromSegment', '/api/v1/sendTemplateMessageCSV'
+                    ))
+                 OR ($12 = 'webhook' AND provider_slug = 'wati' AND route_path IN (
+                        '/api/ext/v3/webhooks', '/api/ext/v3/webhooks/{id}',
+                        '/api/ext/v3/webhooks/logs', '/api/ext/v3/webhooks/test',
+                        '/api/v2/webhookEndpoints'
+                    ))
+                 OR ($12 = 'sent_webhook' AND provider_slug = 'wati' AND route_path IN (
+                        '/api/v1/sendTemplateMessage', '/api/v1/sendTemplateMessages',
+                        '/api/v2/sendTemplateMessage', '/api/v2/sendTemplateMessages',
+                        '/api/ext/v3/messageTemplates/send', '/api/ext/v3/messageTemplates/schedule',
+                        '/api/v1/sendSessionMessage/{target}', '/api/v1/sendSessionFile/{target}',
+                        '/api/v1/sendSessionFileViaUrl/{target}', '/api/ext/v3/conversations/messages/text',
+                        '/api/ext/v3/conversations/messages/file', '/api/ext/v3/conversations/messages/fileViaUrl',
+                        '/api/ext/v3/conversations/messages/interactive', '/api/v1/sendDirectSendMessage/{whatsappNumber}',
+                        '/api/v1/sendDirectSendMessages', '/api/v1/sendInteractiveCtaUrlMessage',
+                        '/api/v1/sendInteractiveButtonsMessage', '/api/v1/sendInteractiveListMessage',
+                        '/api/v1/order_details', '/api/v1/order_details_template',
+                        '/api/v1/checkout_button_template', '/api/v1/broadcast/scheduleBroadcast',
+                        '/api/v1/scheduleBroadcastFromSegment', '/api/v1/sendTemplateMessageCSV',
+                        '/api/ext/v3/webhooks', '/api/ext/v3/webhooks/{id}',
+                        '/api/ext/v3/webhooks/logs', '/api/ext/v3/webhooks/test',
+                        '/api/v2/webhookEndpoints'
+                    ))
+               )
              ORDER BY created_at DESC, id DESC
              LIMIT $6",
         )
@@ -1344,6 +1751,7 @@ async fn list_analytics_requests(
         .bind(query.before_id)
         .bind(window.map(|w| w.from))
         .bind(window.map(|w| w.to))
+        .bind(wati_channel)
         .fetch_all(state.db.pool()),
     )
     .await
@@ -1353,6 +1761,105 @@ async fn list_analytics_requests(
     };
 
     let mut response = (StatusCode::OK, Json(AnalyticsRequestsResponse { items })).into_response();
+    attach_refreshed_cookie(&mut response, &session);
+    response
+}
+
+async fn list_wati_webhook_events(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path(organization_id): Path<Uuid>,
+    Query(query): Query<WatiWebhookEventsQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match authenticate_session(&state, ids, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_org_permission(
+        &state,
+        ids,
+        &session,
+        organization_id,
+        OrganizationPermission::UsageRead,
+    )
+    .await
+    {
+        return r;
+    }
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let include_unmatched = query.include_unmatched.unwrap_or(false);
+    let event_type = query
+        .event_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 80)
+        .map(str::to_owned);
+    let status = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 40)
+        .map(|s| s.to_ascii_lowercase());
+    let window = match CallWindow::parse(query.from.as_deref(), query.to.as_deref()) {
+        Ok(w) => w,
+        Err(e) => return e.response(ids),
+    };
+
+    let items: Vec<WatiWebhookEventItem> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, WatiWebhookEventItem>(
+            "SELECT
+                w.id,
+                w.application_id,
+                a.slug AS application_slug,
+                w.request_id,
+                w.event_type,
+                w.status_string,
+                w.normalized_status,
+                w.local_message_id,
+                w.wati_message_id,
+                w.whatsapp_message_id,
+                w.template_name,
+                w.failed_code,
+                w.failed_detail,
+                w.received_at
+             FROM wati_webhook_events AS w
+             LEFT JOIN applications AS a ON a.id = w.application_id
+             WHERE w.organization_id = $1
+               AND (
+                    $2::uuid IS NULL
+                 OR w.application_id = $2
+                 OR ($3::boolean AND w.application_id IS NULL)
+               )
+               AND ($4::text IS NULL OR w.event_type = $4)
+               AND ($5::text IS NULL OR w.normalized_status = $5)
+               AND ($7::timestamptz IS NULL OR w.received_at >= $7)
+               AND ($8::timestamptz IS NULL OR w.received_at < $8)
+               AND ($9::uuid IS NULL OR (w.received_at, w.id) < (
+                   SELECT received_at, id FROM wati_webhook_events WHERE organization_id = $1 AND id = $9))
+             ORDER BY w.received_at DESC, w.id DESC
+             LIMIT $6",
+        )
+        .bind(organization_id)
+        .bind(query.application_id)
+        .bind(include_unmatched)
+        .bind(&event_type)
+        .bind(&status)
+        .bind(limit)
+        .bind(window.map(|w| w.from))
+        .bind(window.map(|w| w.to))
+        .bind(query.before_id)
+        .fetch_all(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+
+    let mut response = (StatusCode::OK, Json(WatiWebhookEventsResponse { items })).into_response();
     attach_refreshed_cookie(&mut response, &session);
     response
 }
@@ -1427,6 +1934,24 @@ mod tests {
         let list = operation_filter(Some("wati"), id).unwrap().unwrap();
         assert_eq!(list.method, "GET");
         assert_eq!(list.path, "/api/ext/v3/messageTemplates");
+
+        assert_eq!(
+            normalize_wati_channel(Some("wati"), Some("sent_webhook")).unwrap(),
+            Some("sent_webhook")
+        );
+        assert_eq!(
+            normalize_wati_channel(Some("wati"), Some("sent")).unwrap(),
+            Some("sent")
+        );
+        assert_eq!(
+            normalize_wati_channel(Some("wati"), Some("webhook")).unwrap(),
+            Some("webhook")
+        );
+        assert_eq!(
+            normalize_wati_channel(Some("wati"), Some("all")).unwrap(),
+            None
+        );
+        assert!(normalize_wati_channel(Some("gemini"), Some("sent")).is_err());
     }
 
     #[test]

@@ -15,6 +15,14 @@ pub async fn drain() {
     let _permits = ANALYTICS_SLOTS.acquire_many(MAX_INSERTS).await;
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct WatiSendTracking {
+    pub delivery_status: Option<&'static str>,
+    pub local_message_ids: Vec<String>,
+    pub wati_message_ids: Vec<String>,
+    pub whatsapp_message_ids: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct GatewayRequestLogEntry {
     pub organization_id: Uuid,
@@ -36,6 +44,7 @@ pub struct GatewayRequestLogEntry {
     pub error_code: Option<String>,
     pub failure_reason: Option<String>,
     pub latency_ms: i32,
+    pub wati_tracking: Option<WatiSendTracking>,
 }
 
 pub fn normalize_route_path(suffix_path: &str) -> String {
@@ -131,6 +140,126 @@ pub fn inspect_wati_response(
     (true, None, None)
 }
 
+pub fn is_wati_send_route(route_path: &str) -> bool {
+    matches!(
+        route_path,
+        "/api/v1/sendTemplateMessage"
+            | "/api/v1/sendTemplateMessages"
+            | "/api/v2/sendTemplateMessage"
+            | "/api/v2/sendTemplateMessages"
+            | "/api/ext/v3/messageTemplates/send"
+            | "/api/ext/v3/messageTemplates/schedule"
+            | "/api/v1/sendSessionMessage/{target}"
+            | "/api/v1/sendSessionFile/{target}"
+            | "/api/v1/sendSessionFileViaUrl/{target}"
+            | "/api/ext/v3/conversations/messages/text"
+            | "/api/ext/v3/conversations/messages/file"
+            | "/api/ext/v3/conversations/messages/fileViaUrl"
+            | "/api/ext/v3/conversations/messages/interactive"
+            | "/api/v1/sendDirectSendMessage/{whatsappNumber}"
+            | "/api/v1/sendDirectSendMessages"
+            | "/api/v1/sendInteractiveCtaUrlMessage"
+            | "/api/v1/sendInteractiveButtonsMessage"
+            | "/api/v1/sendInteractiveListMessage"
+            | "/api/v1/order_details"
+            | "/api/v1/order_details_template"
+            | "/api/v1/checkout_button_template"
+            | "/api/v1/broadcast/scheduleBroadcast"
+            | "/api/v1/scheduleBroadcastFromSegment"
+            | "/api/v1/sendTemplateMessageCSV"
+    )
+}
+
+pub fn extract_wati_send_tracking(
+    route_path: &str,
+    upstream_status: u16,
+    body: &[u8],
+) -> Option<WatiSendTracking> {
+    if !is_wati_send_route(route_path) || !(200..300).contains(&upstream_status) {
+        return None;
+    }
+    let mut tracking = WatiSendTracking {
+        delivery_status: Some("queued"),
+        local_message_ids: Vec::new(),
+        wati_message_ids: Vec::new(),
+        whatsapp_message_ids: Vec::new(),
+    };
+    if let Ok(json) = serde_json::from_slice::<Value>(body) {
+        collect_tracking_ids(&json, &mut tracking, 0);
+    }
+    Some(tracking)
+}
+
+fn push_unique_id(list: &mut Vec<String>, raw: &str, max_len: usize) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > max_len
+        || !trimmed.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'=' | b'+' | b'/')
+        })
+    {
+        return;
+    }
+    if list.len() < 100 && !list.iter().any(|existing| existing == trimmed) {
+        list.push(trimmed.to_owned());
+    }
+}
+
+fn collect_tracking_ids(val: &Value, out: &mut WatiSendTracking, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                match k.as_str() {
+                    "localMessageId" | "local_message_id" => {
+                        if let Some(s) = v.as_str() {
+                            push_unique_id(&mut out.local_message_ids, s, 128);
+                        }
+                    }
+                    "ids" => {
+                        if let Some(arr) = v.as_array() {
+                            for item in arr {
+                                if let Some(s) = item.as_str() {
+                                    push_unique_id(&mut out.local_message_ids, s, 128);
+                                }
+                            }
+                        }
+                    }
+                    "messageId" | "message_id" => {
+                        if let Some(s) = v.as_str() {
+                            push_unique_id(&mut out.wati_message_ids, s, 128);
+                        }
+                    }
+                    "id" if depth > 0 => {
+                        // Top-level object id may belong to contact; prefer nested message/result ids
+                        if let Some(s) = v.as_str() {
+                            push_unique_id(&mut out.wati_message_ids, s, 128);
+                        }
+                    }
+                    "whatsappMessageId" | "whatsapp_message_id" => {
+                        if let Some(s) = v.as_str() {
+                            push_unique_id(&mut out.whatsapp_message_ids, s, 256);
+                        }
+                    }
+                    "model" | "message" | "data" | "result" | "receivers" | "recipients"
+                    | "items" => {
+                        collect_tracking_ids(v, out, depth + 1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter().take(100) {
+                collect_tracking_ids(item, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
     let Ok(slot) = ANALYTICS_SLOTS.try_acquire() else {
         tracing::error!(service = "gateway", request_id = %entry.request_id, "request analytics capacity exceeded");
@@ -138,6 +267,14 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
     };
     tokio::spawn(async move {
         let _slot = slot;
+        let tracking = entry.wati_tracking.as_ref();
+        let initial_delivery_status = tracking.and_then(|t| t.delivery_status);
+        let first_local_id = tracking.and_then(|t| t.local_message_ids.first()).cloned();
+        let first_wati_id = tracking.and_then(|t| t.wati_message_ids.first()).cloned();
+        let first_wa_id = tracking
+            .and_then(|t| t.whatsapp_message_ids.first())
+            .cloned();
+
         let result = timeout(
             ANALYTICS_INSERT_TIMEOUT,
             sqlx::query(
@@ -146,14 +283,16 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
                     provider_connection_id, request_id, correlation_id,
                     provider_slug, application_slug, mode, method, route_path,
                     template_name, http_status, upstream_status, success,
-                    error_code, failure_reason, latency_ms
+                    error_code, failure_reason, latency_ms,
+                    delivery_status, wati_local_message_id, wati_message_id, whatsapp_message_id
                  )
                  VALUES (
                     $1, $2, $3, $4,
                     $5, $6, $7,
                     $8, $9, $10, $11, $12,
                     $13, $14, $15, $16,
-                    $17, $18, $19
+                    $17, $18, $19,
+                    $20, $21, $22, $23
                  )",
             )
             .bind(entry.organization_id)
@@ -175,6 +314,10 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
             .bind(&entry.error_code)
             .bind(&entry.failure_reason)
             .bind(entry.latency_ms.max(0))
+            .bind(initial_delivery_status)
+            .bind(&first_local_id)
+            .bind(&first_wati_id)
+            .bind(&first_wa_id)
             .execute(&pool),
         )
         .await;
@@ -185,8 +328,120 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
                 request_id = %entry.request_id,
                 "failed to persist gateway request analytics log"
             );
+            return;
+        }
+
+        if let Some(ref tracking) = entry.wati_tracking {
+            persist_wati_send_messages(&pool, &entry.request_id, &entry, tracking).await;
         }
     });
+}
+
+async fn persist_wati_send_messages(
+    pool: &PgPool,
+    request_id: &Uuid,
+    entry: &GatewayRequestLogEntry,
+    tracking: &WatiSendTracking,
+) {
+    let count = tracking
+        .local_message_ids
+        .len()
+        .max(tracking.wati_message_ids.len())
+        .max(tracking.whatsapp_message_ids.len());
+    if count == 0 {
+        return;
+    }
+
+    for i in 0..count {
+        let local_id = tracking.local_message_ids.get(i).cloned();
+        let wati_id = tracking.wati_message_ids.get(i).cloned();
+        let wa_id = tracking.whatsapp_message_ids.get(i).cloned();
+
+        let _ = timeout(
+            ANALYTICS_INSERT_TIMEOUT,
+            sqlx::query(
+                "INSERT INTO gateway_wati_messages (
+                    organization_id, application_id, request_id, provider_connection_id,
+                    template_name, local_message_id, wati_message_id, whatsapp_message_id,
+                    delivery_status
+                 )
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'queued')",
+            )
+            .bind(entry.organization_id)
+            .bind(entry.application_id)
+            .bind(*request_id)
+            .bind(entry.provider_connection_id)
+            .bind(&entry.template_name)
+            .bind(&local_id)
+            .bind(&wati_id)
+            .bind(&wa_id)
+            .execute(pool),
+        )
+        .await;
+
+        // Reconcile if a webhook event arrived slightly faster than our async insert.
+        if let Ok(Ok(Some((event_type, Some(status), failed_code, failed_detail)))) = timeout(
+            ANALYTICS_INSERT_TIMEOUT,
+            sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
+                "SELECT event_type, normalized_status, failed_code, failed_detail
+                 FROM wati_webhook_events
+                 WHERE received_at >= now() - interval '2 minutes'
+                   AND (
+                        ($1::text IS NOT NULL AND local_message_id = $1)
+                     OR ($2::text IS NOT NULL AND wati_message_id = $2)
+                     OR ($3::text IS NOT NULL AND whatsapp_message_id = $3)
+                   )
+                 ORDER BY received_at DESC
+                 LIMIT 1",
+            )
+            .bind(&local_id)
+            .bind(&wati_id)
+            .bind(&wa_id)
+            .fetch_optional(pool),
+        )
+        .await
+        {
+            let _ = timeout(
+                ANALYTICS_INSERT_TIMEOUT,
+                sqlx::query(
+                    "UPDATE gateway_wati_messages
+                     SET delivery_status = $2,
+                         failed_code = COALESCE($3, failed_code),
+                         failed_detail = COALESCE($4, failed_detail),
+                         last_event_type = $5,
+                         last_event_at = now()
+                     WHERE request_id = $1",
+                )
+                .bind(*request_id)
+                .bind(&status)
+                .bind(&failed_code)
+                .bind(&failed_detail)
+                .bind(&event_type)
+                .execute(pool),
+            )
+            .await;
+
+            let _ = timeout(
+                ANALYTICS_INSERT_TIMEOUT,
+                sqlx::query(
+                    "UPDATE gateway_request_logs
+                     SET delivery_status = $2,
+                         delivery_failed_code = COALESCE($3, delivery_failed_code),
+                         delivery_failed_detail = COALESCE($4, delivery_failed_detail),
+                         last_webhook_event = $5,
+                         webhook_received_at = now()
+                     WHERE request_id = $1",
+                )
+                .bind(*request_id)
+                .bind(&status)
+                .bind(&failed_code)
+                .bind(&failed_detail)
+                .bind(&event_type)
+                .execute(pool),
+            )
+            .await;
+        }
+    }
 }
 
 fn sanitize_identifier(raw: &str, max_len: usize) -> Option<String> {
@@ -297,5 +552,21 @@ mod tests {
                 Some("Invalid whatsappNumber".to_owned())
             )
         );
+    }
+
+    #[test]
+    fn extracts_wati_tracking_ids_from_send_template_response() {
+        let resp = br#"{
+            "result": true,
+            "contact": { "id": "6a3f4502b8fda855a21e50d8" },
+            "model": { "ids": ["387f852c-2dc2-4caf-9495-3333b92781f9"] }
+        }"#;
+        let tr = extract_wati_send_tracking("/api/v1/sendTemplateMessage", 200, resp).unwrap();
+        assert_eq!(tr.delivery_status, Some("queued"));
+        assert_eq!(
+            tr.local_message_ids,
+            vec!["387f852c-2dc2-4caf-9495-3333b92781f9"]
+        );
+        assert!(extract_wati_send_tracking("/api/ext/v3/webhooks", 200, resp).is_none());
     }
 }

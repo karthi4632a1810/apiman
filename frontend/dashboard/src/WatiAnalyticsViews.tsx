@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { RefreshCw, X } from "lucide-react";
 import type { OrganizationMembership } from "./auth";
 import { listApplications, type ApplicationSummary } from "./controlPlane";
@@ -9,9 +9,10 @@ import {
   LoadError,
   ProviderBreakdown,
   RecentCalls,
+  WatiWebhookFeed,
   type Operation,
 } from "./AnalyticsBreakdown";
-import { providerNames as providers } from "./providers";
+import { getSeriesKeysForProvider, providerNames as providers, type ServiceSeriesKey } from "./providers";
 import {
   customRange,
   describeRange,
@@ -29,6 +30,8 @@ import {
   invalidateAnalyticsSummary,
   type AnalyticsSummary,
   type TimeRange,
+  type WatiChannelFilter,
+  type WatiDeliverySummary,
 } from "./watiAnalytics";
 import "./analytics.css";
 
@@ -201,6 +204,41 @@ function Totals({ totals, appId }: { totals: AnalyticsSummary["totals"]; appId?:
   );
 }
 
+function WatiDeliveryStrip({ delivery }: { delivery: WatiDeliverySummary }) {
+  return (
+    <div className="traffic-wati-strip" role="group" aria-label="WATI live delivery status">
+      <span className="traffic-status-chip">
+        <span>Queued</span>
+        <b>{delivery.queued.toLocaleString()}</b>
+      </span>
+      <span className="traffic-status-chip" data-tone="sent">
+        <span>Sent</span>
+        <b>{delivery.sent.toLocaleString()}</b>
+      </span>
+      <span className="traffic-status-chip" data-tone="delivered">
+        <span>Delivered</span>
+        <b>{delivery.delivered.toLocaleString()}</b>
+      </span>
+      <span className="traffic-status-chip" data-tone="read">
+        <span>Read</span>
+        <b>{delivery.read.toLocaleString()}</b>
+      </span>
+      <span className="traffic-status-chip" data-tone="replied">
+        <span>Replied</span>
+        <b>{delivery.replied.toLocaleString()}</b>
+      </span>
+      <span className="traffic-status-chip" data-tone="failed">
+        <span>Failed</span>
+        <b>{delivery.failed.toLocaleString()}</b>
+      </span>
+      <span className="traffic-status-chip" data-tone="delivered">
+        <span>Webhook events</span>
+        <b>{delivery.webhookEvents.toLocaleString()}</b>
+      </span>
+    </div>
+  );
+}
+
 type Props = {
   org: string;
   expire: () => void;
@@ -211,6 +249,7 @@ type Props = {
   shared?: boolean;
   section?: "trend" | "breakdown" | "calls";
   active?: boolean;
+  onServiceThemeChange?: (serviceSlug: string) => void;
 };
 
 export function CallAnalytics({
@@ -223,25 +262,58 @@ export function CallAnalytics({
   shared,
   section,
   active = true,
+  onServiceThemeChange,
 }: Props) {
   const wati = !!watiCatalog;
   const [app, setApp] = useState(application?.applicationId ?? "");
   const [provider, setProvider] = useState(wati ? "wati" : "");
   const [operation, setOperation] = useState<Operation>();
+  const [watiSent, setWatiSent] = useState(true);
+  const [watiWebhook, setWatiWebhook] = useState(true);
   const [selection, select] = useState<WindowSelection>(
     () => initial ?? { period: "day", range: preset("day") },
   );
   const { range, period } = selection;
   const top = useRef<HTMLDivElement>(null);
+  const effectiveProvider = operation ? "wati" : provider || undefined;
+  const isWati = effectiveProvider === "wati";
+  const watiChannel: WatiChannelFilter | undefined =
+    isWati && !operation
+      ? watiSent && watiWebhook
+        ? "sent_webhook"
+        : watiSent
+          ? "sent"
+          : watiWebhook
+            ? "webhook"
+            : "all"
+      : undefined;
+  const seriesKeys: ServiceSeriesKey[] | undefined = useMemo(() => {
+    if (!effectiveProvider) return undefined;
+    if (effectiveProvider === "wati") {
+      if (operation) return ["wati_sent"];
+      if (watiSent && watiWebhook) return ["wati_sent", "wati_webhook"];
+      if (watiSent) return ["wati_sent"];
+      if (watiWebhook) return ["wati_webhook"];
+      return ["wati_sent", "wati_webhook"];
+    }
+    return getSeriesKeysForProvider(effectiveProvider);
+  }, [effectiveProvider, operation, watiSent, watiWebhook]);
+
   const filters = useMemo(
     () => ({
       applicationId: app || undefined,
-      providerSlug: operation ? "wati" : provider || undefined,
+      providerSlug: effectiveProvider,
       operation: operation?.id,
+      watiChannel,
       range,
     }),
-    [app, provider, operation, range],
+    [app, effectiveProvider, operation, watiChannel, range],
   );
+  useEffect(() => {
+    if (active) {
+      onServiceThemeChange?.(effectiveProvider ?? "");
+    }
+  }, [active, effectiveProvider, onServiceThemeChange]);
   const load = useCallback(() => fetchAnalyticsSummary(org, filters), [org, filters]);
   const summaryKey = analyticsSummaryKey(org, filters);
   const { data, loading, error, reload } = useResource(load, expire, false, summaryKey);
@@ -249,6 +321,14 @@ export function CallAnalytics({
   function showTrend() {
     top.current?.scrollIntoView({ block: "start" });
     top.current?.focus({ preventScroll: true });
+  }
+  function selectProvider(slug: string) {
+    setProvider(slug);
+    setOperation(undefined);
+    if (slug === "wati") {
+      setWatiSent(true);
+      setWatiWebhook(true);
+    }
   }
   const refresh = useCallback(() => {
     invalidateAnalyticsSummary(org, filters);
@@ -285,10 +365,7 @@ export function CallAnalytics({
             <select
               value={filters.providerSlug ?? ""}
               aria-label="Filter provider"
-              onChange={(e) => {
-                setProvider(e.target.value);
-                setOperation(undefined);
-              }}
+              onChange={(e) => selectProvider(e.target.value)}
             >
               <option value="">All providers</option>
               {Object.entries(providers).map(([slug, name]) => (
@@ -307,13 +384,47 @@ export function CallAnalytics({
               aria-label="Filter analytics by API"
               onChange={(e) => setOperation(watiCatalog.find((op) => op.id === e.target.value))}
             >
-              <option value="">All WATI APIs</option>
+              <option value="">
+                {watiChannel === "sent_webhook" ? "SENT + WEBHOOK (Default)" : "All WATI APIs"}
+              </option>
               {watiCatalog.map((op) => (
                 <option key={op.id} value={op.id}>
                   {op.name}
                 </option>
               ))}
             </select>
+          )}
+          {isWati && !operation && (
+            <div className="traffic-wati-checks" role="group" aria-label="WATI traffic focus">
+              <label
+                className="traffic-wati-check"
+                data-checked={watiSent}
+                style={{ "--check-color": "var(--svc-wati-sent)" } as CSSProperties}
+                title="Track /api/v1/sendTemplateMessage"
+              >
+                <input
+                  type="checkbox"
+                  checked={watiSent}
+                  onChange={(e) => setWatiSent(e.target.checked)}
+                />
+                <i className="traffic-wati-dot" aria-hidden />
+                <span>SENT</span>
+              </label>
+              <label
+                className="traffic-wati-check"
+                data-checked={watiWebhook}
+                style={{ "--check-color": "var(--svc-wati-webhook)" } as CSSProperties}
+                title="Track /api/ext/v3/webhooks & incoming WATI webhook events"
+              >
+                <input
+                  type="checkbox"
+                  checked={watiWebhook}
+                  onChange={(e) => setWatiWebhook(e.target.checked)}
+                />
+                <i className="traffic-wati-dot" aria-hidden />
+                <span>WEBHOOK</span>
+              </label>
+            </div>
           )}
           <button
             className="traffic-icon"
@@ -329,6 +440,16 @@ export function CallAnalytics({
       <div className="traffic-context">
         <span>
           Showing {describeRange(range, period === "custom")} · {timezone}
+          {isWati && !operation && watiChannel !== "all" && (
+            <>
+              {" · Focus: "}
+              {watiChannel === "sent_webhook"
+                ? "/api/v1/sendTemplateMessage + /api/ext/v3/webhooks"
+                : watiChannel === "sent"
+                  ? "/api/v1/sendTemplateMessage"
+                  : "/api/ext/v3/webhooks + webhook events"}
+            </>
+          )}
         </span>
         {operation && (
           <button onClick={() => setOperation(undefined)} aria-label={"Clear " + operation.name + " filter"}>
@@ -348,6 +469,7 @@ export function CallAnalytics({
           {section === "trend" && (
             <div className="traffic-split-main">
               <Totals totals={data.totals} appId={sharedAppId} />
+              {isWati && <WatiDeliveryStrip delivery={data.watiDelivery} />}
               {sharedAppId ? (
                 <SharedElement
                   name={`traffic-graph-${sharedAppId}`}
@@ -357,19 +479,26 @@ export function CallAnalytics({
                   <div className="traffic-graph">
                     <CallChart
                       series={fillSeries(data.series, range)}
+                      serviceSeries={data.serviceSeries}
+                      seriesKeys={seriesKeys}
                       interval={range.interval}
                       shared
                     />
                   </div>
                 </SharedElement>
               ) : (
-                <CallChart series={fillSeries(data.series, range)} interval={range.interval} />
+                <CallChart
+                  series={fillSeries(data.series, range)}
+                  serviceSeries={data.serviceSeries}
+                  seriesKeys={seriesKeys}
+                  interval={range.interval}
+                />
               )}
               {!filters.providerSlug && (
                 <ProviderBreakdown
                   data={data}
                   choose={(slug) => {
-                    setProvider(slug);
+                    selectProvider(slug);
                     showTrend();
                   }}
                 />
@@ -396,6 +525,7 @@ export function CallAnalytics({
               ) : (
                 <p className="traffic-message">No calls in this period.</p>
               )}
+              {isWati && <WatiWebhookFeed org={org} expire={expire} filters={filters} />}
               <p className="traffic-note">
                 Recorded gateway calls across all connections.{" "}
                 {(!filters.providerSlug || filters.providerSlug === "wati") &&
@@ -409,6 +539,7 @@ export function CallAnalytics({
           <div className="traffic-split">
             <div className="traffic-split-main">
               <Totals totals={data.totals} appId={sharedAppId} />
+              {isWati && <WatiDeliveryStrip delivery={data.watiDelivery} />}
               {sharedAppId ? (
                 <SharedElement
                   name={`traffic-graph-${sharedAppId}`}
@@ -418,19 +549,26 @@ export function CallAnalytics({
                   <div className="traffic-graph">
                     <CallChart
                       series={fillSeries(data.series, range)}
+                      serviceSeries={data.serviceSeries}
+                      seriesKeys={seriesKeys}
                       interval={range.interval}
                       shared
                     />
                   </div>
                 </SharedElement>
               ) : (
-                <CallChart series={fillSeries(data.series, range)} interval={range.interval} />
+                <CallChart
+                  series={fillSeries(data.series, range)}
+                  serviceSeries={data.serviceSeries}
+                  seriesKeys={seriesKeys}
+                  interval={range.interval}
+                />
               )}
               {!filters.providerSlug && (
                 <ProviderBreakdown
                   data={data}
                   choose={(slug) => {
-                    setProvider(slug);
+                    selectProvider(slug);
                     showTrend();
                   }}
                 />
@@ -450,10 +588,11 @@ export function CallAnalytics({
             )}
           </div>
           {data.totals.totalCalls > 0 && <RecentCalls org={org} expire={expire} filters={filters} />}
+          {isWati && <WatiWebhookFeed org={org} expire={expire} filters={filters} />}
           <p className="traffic-note">
             Recorded gateway calls across all connections.{" "}
             {(!filters.providerSlug || filters.providerSlug === "wati") &&
-              "WATI batches count once. Success doesn’t confirm delivery. Dashboard template actions appear in Audit."}
+              "WATI sends update automatically from /webhook events."}
           </p>
         </>
       ))}
@@ -465,10 +604,12 @@ export function AnalyticsView({
   activeOrg,
   active = true,
   onSessionInvalid,
+  onServiceThemeChange,
 }: {
   activeOrg: OrganizationMembership;
   active?: boolean;
   onSessionInvalid: () => void;
+  onServiceThemeChange?: (serviceSlug: string) => void;
 }) {
   const org = activeOrg.organizationId;
   const getApps = useCallback(() => listApplications(org), [org]);
@@ -485,7 +626,13 @@ export function AnalyticsView({
       </div>
       {apps.error && <LoadError error={apps.error} retry={apps.reload} />}
       <div className="traffic-panel">
-        <CallAnalytics org={org} expire={onSessionInvalid} apps={apps.data ?? []} active={active} />
+        <CallAnalytics
+          org={org}
+          expire={onSessionInvalid}
+          apps={apps.data ?? []}
+          active={active}
+          onServiceThemeChange={onServiceThemeChange}
+        />
       </div>
     </section>
   );
