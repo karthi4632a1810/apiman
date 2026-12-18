@@ -94,26 +94,28 @@ function RangePicker({
           </button>
         ))}
       </div>
-      <label>
-        From
-        <input
-          type="datetime-local"
-          name="from"
-          aria-label="From date and time"
-          value={draft.from}
-          onChange={(e) => changeField("from", e.target.value)}
-        />
-      </label>
-      <label>
-        To
-        <input
-          type="datetime-local"
-          name="to"
-          aria-label="To date and time"
-          value={draft.to}
-          onChange={(e) => changeField("to", e.target.value)}
-        />
-      </label>
+      <div className="traffic-dates">
+        <label>
+          From
+          <input
+            type="datetime-local"
+            name="from"
+            aria-label="From date and time"
+            value={draft.from}
+            onChange={(e) => changeField("from", e.target.value)}
+          />
+        </label>
+        <label>
+          To
+          <input
+            type="datetime-local"
+            name="to"
+            aria-label="To date and time"
+            value={draft.to}
+            onChange={(e) => changeField("to", e.target.value)}
+          />
+        </label>
+      </div>
       {error && <span role="alert">{error}</span>}
     </div>
   );
@@ -345,55 +347,66 @@ export function CallAnalytics({
       <div className="traffic-toolbar">
         <RangePicker selection={selection} select={select} />
         <div className="traffic-actions">
-          {apps && (
-            <select value={app} aria-label="Filter application" onChange={(e) => setApp(e.target.value)}>
-              <option value="">All applications</option>
-              {apps.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
+          <div className="traffic-actions-row">
+            {apps && (
+              <select value={app} aria-label="Filter application" onChange={(e) => setApp(e.target.value)}>
+                <option value="">All applications</option>
+                {apps.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {wati && application && (
+              <select value={app} aria-label="WATI analytics source" onChange={(e) => setApp(e.target.value)}>
+                <option value={application.applicationId}>{application.name}</option>
+                <option value="">All applications</option>
+              </select>
+            )}
+            {!wati && (
+              <select
+                value={filters.providerSlug ?? ""}
+                aria-label="Filter provider"
+                onChange={(e) => selectProvider(e.target.value)}
+              >
+                <option value="">All providers</option>
+                {Object.entries(providers).map(([slug, name]) => (
+                  <option key={slug} value={slug}>
+                    {name}
+                  </option>
+                ))}
+                {provider && !Object.hasOwn(providers, provider) && (
+                  <option value={provider}>{provider}</option>
+                )}
+              </select>
+            )}
+            {watiCatalog && (
+              <select
+                value={operation?.id ?? ""}
+                aria-label="Filter analytics by API"
+                onChange={(e) => setOperation(watiCatalog.find((op) => op.id === e.target.value))}
+              >
+                <option value="">
+                  {watiChannel === "sent_webhook" ? "SENT + WEBHOOK (Default)" : "All WATI APIs"}
                 </option>
-              ))}
-            </select>
-          )}
-          {wati && application && (
-            <select value={app} aria-label="WATI analytics source" onChange={(e) => setApp(e.target.value)}>
-              <option value={application.applicationId}>{application.name}</option>
-              <option value="">All applications</option>
-            </select>
-          )}
-          {!wati && (
-            <select
-              value={filters.providerSlug ?? ""}
-              aria-label="Filter provider"
-              onChange={(e) => selectProvider(e.target.value)}
+                {watiCatalog.map((op) => (
+                  <option key={op.id} value={op.id}>
+                    {op.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              className="traffic-icon"
+              onClick={refresh}
+              disabled={loading}
+              title="Refresh analytics"
+              aria-label="Refresh analytics"
             >
-              <option value="">All providers</option>
-              {Object.entries(providers).map(([slug, name]) => (
-                <option key={slug} value={slug}>
-                  {name}
-                </option>
-              ))}
-              {provider && !Object.hasOwn(providers, provider) && (
-                <option value={provider}>{provider}</option>
-              )}
-            </select>
-          )}
-          {watiCatalog && (
-            <select
-              value={operation?.id ?? ""}
-              aria-label="Filter analytics by API"
-              onChange={(e) => setOperation(watiCatalog.find((op) => op.id === e.target.value))}
-            >
-              <option value="">
-                {watiChannel === "sent_webhook" ? "SENT + WEBHOOK (Default)" : "All WATI APIs"}
-              </option>
-              {watiCatalog.map((op) => (
-                <option key={op.id} value={op.id}>
-                  {op.name}
-                </option>
-              ))}
-            </select>
-          )}
+              <RefreshCw size={15} aria-hidden />
+            </button>
+          </div>
           {isWati && !operation && (
             <div className="traffic-wati-checks" role="group" aria-label="WATI traffic focus">
               <label
@@ -426,15 +439,6 @@ export function CallAnalytics({
               </label>
             </div>
           )}
-          <button
-            className="traffic-icon"
-            onClick={refresh}
-            disabled={loading}
-            title="Refresh analytics"
-            aria-label="Refresh analytics"
-          >
-            <RefreshCw size={15} aria-hidden />
-          </button>
         </div>
       </div>
       <div className="traffic-context">

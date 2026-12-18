@@ -33,6 +33,7 @@
   gap: 10px;
 }
 .traffic-heading, .traffic-toolbar { justify-content: space-between; }
+.traffic-toolbar { align-items: flex-start; gap: 12px 20px; }
 .traffic-heading h2 { display: flex; gap: 10px; align-items: center; font-size: 21px; }
 .traffic-heading h2 small {
   background: var(--input-bg);
@@ -207,8 +208,28 @@
 }
 /* Line the breakdown up with the totals rule above it. */
 .traffic-split-side > .traffic-section { margin-top: 17px; }
-.traffic-toolbar > .traffic-actions { gap: 8px; }
+.traffic-toolbar > .traffic-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  margin-left: auto;
+}
+.traffic-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .traffic-toolbar > .traffic-range-inline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.traffic-dates {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -359,7 +380,9 @@
   .traffic-totals > div + div { border: none; padding-left: 0; }
   .traffic-totals dt { font-size: 12px; }
   .traffic-legend { gap: 10px; }
-  .traffic-toolbar > .traffic-actions { width: 100%; }
+  .traffic-toolbar > .traffic-actions { width: 100%; align-items: flex-start; margin-left: 0; }
+  .traffic-actions-row { width: 100%; justify-content: flex-start; }
+  .traffic-toolbar .traffic-wati-checks { justify-content: flex-start; }
   .traffic-toolbar select { flex: 1 1 100px; max-width: none; }
   .traffic-tabs { gap: 14px; }
   .traffic-providers { gap: 8px; }
@@ -378,6 +401,7 @@
   .traffic-totals dd { font-size: 18px; }
   .traffic-totals { gap: 12px 5px; }
   .traffic-range-inline { width: 100%; }
+  .traffic-dates { width: 100%; }
   .traffic-range-inline label { flex: 1 1 100%; }
   .traffic .traffic-range-inline input { flex: 1; width: auto; }
   .traffic-section .traffic-heading { padding: 9px 0; }
@@ -442,7 +466,7 @@
   .traffic-table code { font-weight: 400; }
 }
 @container (max-width: 340px) {
-  .traffic-toolbar > .traffic-actions { display: grid; grid-template-columns: minmax(0, 1fr) 36px; }
+  .traffic-toolbar .traffic-actions-row { display: grid; grid-template-columns: minmax(0, 1fr) 36px; width: 100%; }
   .traffic-toolbar select { width: 100%; grid-column: 1; }
   .traffic-toolbar .traffic-icon { grid-area: 1 / 2; }
   .traffic-toolbar select + select { grid-column: span 2; }
@@ -452,6 +476,7 @@
 .traffic-wati-checks {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
 }
@@ -542,8 +567,8 @@
 .traffic-status-chip b { color: var(--text); font-weight: 650; }
 .traffic-status-chip[data-tone="sent"] b { color: var(--svc-wati-sent); }
 .traffic-status-chip[data-tone="delivered"] b { color: var(--svc-wati-webhook); }
-.traffic-status-chip[data-tone="read"] b { color: #38bdf8; }
-.traffic-status-chip[data-tone="replied"] b { color: #c084fc; }
+.traffic-status-chip[data-tone="read"] b { color: var(--svc-gemini); }
+.traffic-status-chip[data-tone="replied"] b { color: var(--svc-openrouter); }
 .traffic-status-chip[data-tone="failed"] b { color: var(--bad); }
 
 .delivery-badge {
@@ -562,8 +587,8 @@
 .delivery-badge[data-status="queued"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
 .delivery-badge[data-status="sent"] { color: var(--svc-wati-sent); border-color: color-mix(in srgb, var(--svc-wati-sent) 42%, transparent); }
 .delivery-badge[data-status="delivered"] { color: var(--svc-wati-webhook); border-color: color-mix(in srgb, var(--svc-wati-webhook) 45%, transparent); }
-.delivery-badge[data-status="read"],
-.delivery-badge[data-status="replied"] { color: #38bdf8; border-color: rgba(56, 189, 248, 0.45); }
+.delivery-badge[data-status="read"] { color: var(--svc-gemini); border-color: color-mix(in srgb, var(--svc-gemini) 45%, transparent); }
+.delivery-badge[data-status="replied"] { color: var(--svc-openrouter); border-color: color-mix(in srgb, var(--svc-openrouter) 45%, transparent); }
 .delivery-badge[data-status="failed"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 
 .traffic-providers .provider-swatches {
