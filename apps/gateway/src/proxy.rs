@@ -11,6 +11,7 @@ use crate::{
         extract_transparent_model, load_applicable_usage_policies, reconcile_budgets,
         reserve_budgets,
     },
+    wati_media::{WatiTemplateCache, verify_wati_media_urls},
 };
 use apiman_shared::{
     crypto::{CredentialAad, hash_api_key, hash_app_password},
@@ -55,6 +56,7 @@ pub struct GatewayState {
     pub config: Arc<GatewayConfig>,
     pub limiter: Arc<ConcurrencyLimiter>,
     pub dragonfly: Option<Arc<DragonflyClient>>,
+    pub(crate) wati_template_cache: WatiTemplateCache,
 }
 
 pub struct ConcurrencyLimiter {
@@ -483,7 +485,7 @@ async fn handle_transparent_proxy(
         return ApiError::ProviderDisabled.response(ids);
     };
     let allow_loopback = state.config.allow_loopback_upstreams;
-    let Ok(base_url) = validate_base_url(raw_base, allow_loopback) else {
+    let Ok(conn_base_url) = validate_base_url(raw_base, allow_loopback) else {
         emit_api_error_log(
             &state,
             ids,
@@ -515,9 +517,9 @@ async fn handle_transparent_proxy(
             );
             return ApiError::BadRequest.response(ids);
         }
-        apiman_shared::wati::base_for(base_url, &suffix_path)
+        apiman_shared::wati::base_for(conn_base_url.clone(), &suffix_path)
     } else {
-        base_url
+        conn_base_url.clone()
     };
     // Upstream credential administration is never an application operation.
     if provider == "wati"
@@ -606,6 +608,45 @@ async fn handle_transparent_proxy(
             call_started,
         );
         return err.response(ids);
+    }
+
+    if provider == "wati" {
+        if let Err(failure) = verify_wati_media_urls(
+            &state,
+            ids,
+            &key_ctx,
+            &selected,
+            &conn_base_url,
+            allow_loopback,
+            &method,
+            operation.map(|op| op.id),
+            &route_path,
+            &uri,
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            &body_bytes,
+            template_name.as_deref(),
+        )
+        .await
+        {
+            let (status, code) = failure.error.status_and_code();
+            emit_status_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                template_name,
+                status,
+                code,
+                &failure.log_reason,
+                call_started,
+            );
+            return failure.error.response(ids);
+        }
     }
 
     let usage_policies = match load_applicable_usage_policies(

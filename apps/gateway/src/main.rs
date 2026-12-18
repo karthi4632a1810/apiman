@@ -6,6 +6,7 @@ mod dragonfly;
 mod policy;
 mod proxy;
 mod unified;
+mod wati_media;
 
 use axum::{
     Json, Router,
@@ -22,6 +23,7 @@ use proxy::{
 };
 use serde::Serialize;
 use std::sync::Arc;
+use wati_media::WatiTemplateCache;
 
 #[derive(Serialize)]
 struct HealthResponse {
@@ -108,6 +110,7 @@ async fn serve(
         config: Arc::new(config),
         limiter: limiter.clone(),
         dragonfly,
+        wati_template_cache: WatiTemplateCache::default(),
     };
 
     let address = runtime.address;
@@ -180,6 +183,7 @@ mod tests {
                 config.max_concurrent_per_org,
             )),
             dragonfly: None,
+            wati_template_cache: WatiTemplateCache::default(),
         };
         let app = router(state);
         let get = |uri| Request::get(uri).body(Body::empty()).unwrap();

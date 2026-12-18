@@ -94,6 +94,11 @@ pub enum ApiError {
     QuotaExceeded { retry_after_secs: u64 },
     ConcurrencyLimited { retry_after_secs: u64 },
     SpendLimitExceeded,
+    MediaUrlInvalid,
+    MediaUrlNotFound,
+    MediaUrlForbidden,
+    MediaUrlInvalidContent,
+    MediaUrlUnavailable,
     UpstreamUnavailable,
     UpstreamTimeout,
     ServiceUnavailable,
@@ -208,6 +213,31 @@ impl ApiError {
                 StatusCode::PAYMENT_REQUIRED,
                 "SPEND_LIMIT_EXCEEDED",
                 "The configured spend budget limit has been exceeded.",
+            ),
+            Self::MediaUrlInvalid => (
+                StatusCode::BAD_REQUEST,
+                "INVALID_FILE_URL",
+                "The supplied file or media URL is invalid or disallowed.",
+            ),
+            Self::MediaUrlNotFound => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "FILE_URL_NOT_FOUND",
+                "The supplied file URL was not found online before calling the provider.",
+            ),
+            Self::MediaUrlForbidden => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "FILE_URL_FORBIDDEN",
+                "The supplied file URL denied access (HTTP 401/403) before calling the provider.",
+            ),
+            Self::MediaUrlInvalidContent => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "FILE_URL_INVALID_CONTENT",
+                "The supplied file URL returned empty or invalid non-file content before calling the provider.",
+            ),
+            Self::MediaUrlUnavailable => (
+                StatusCode::FAILED_DEPENDENCY,
+                "FILE_URL_UNAVAILABLE",
+                "The supplied file URL could not be reached online or timed out before calling the provider.",
             ),
             Self::UpstreamUnavailable => (
                 StatusCode::BAD_GATEWAY,
@@ -579,6 +609,36 @@ mod tests {
                     }),
                 )
                 .route(
+                    "/gw-file-bad",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::MediaUrlInvalid.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-file-404",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::MediaUrlNotFound.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-file-403",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::MediaUrlForbidden.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-file-content",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::MediaUrlInvalidContent.response(ids)
+                    }),
+                )
+                .route(
+                    "/gw-file-unavail",
+                    get(|Extension(ids): Extension<RequestIds>| async move {
+                        ApiError::MediaUrlUnavailable.response(ids)
+                    }),
+                )
+                .route(
                     "/gw-quota",
                     get(|Extension(ids): Extension<RequestIds>| async move {
                         ApiError::QuotaExceeded {
@@ -602,6 +662,27 @@ mod tests {
                 "/gw-spend",
                 StatusCode::PAYMENT_REQUIRED,
                 "SPEND_LIMIT_EXCEEDED",
+            ),
+            ("/gw-file-bad", StatusCode::BAD_REQUEST, "INVALID_FILE_URL"),
+            (
+                "/gw-file-404",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "FILE_URL_NOT_FOUND",
+            ),
+            (
+                "/gw-file-403",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "FILE_URL_FORBIDDEN",
+            ),
+            (
+                "/gw-file-content",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "FILE_URL_INVALID_CONTENT",
+            ),
+            (
+                "/gw-file-unavail",
+                StatusCode::FAILED_DEPENDENCY,
+                "FILE_URL_UNAVAILABLE",
             ),
             (
                 "/gw-up-err",
