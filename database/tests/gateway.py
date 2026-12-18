@@ -297,6 +297,24 @@ class GatewayTest(unittest.TestCase):
                     )
 
                 path_only = self.path.split("?", 1)[0]
+                if path_only in ("/echo/api/ext/v3/messageTemplates", "/echo/api/v1/whatsApp/templates"):
+                    result = {"ok": True, "result": {"id": "submitted"}} if self.command == "POST" else {
+                        "templates": [{
+                            "name": "order_update", "status": "APPROVED", "category": "UTILITY",
+                            "language_option": {"value": "en"}, "body": "Hello {{name}}",
+                            "custom_params": [{"name": "name", "value": "private-example"}],
+                            "private": lower_headers.get("authorization"),
+                        }, {"name": "new_offer", "status": "PENDING", "body": "New offer"}],
+                        "total": 2,
+                    }
+                    payload = json.dumps(result).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
                 if path_only == "/echo/slow-headers":
                     time.sleep(0.8)
                     payload = json.dumps({"late": True}).encode()
@@ -382,6 +400,14 @@ class GatewayTest(unittest.TestCase):
                         self.end_headers()
                         self.wfile.write(err_body)
                         return
+                    if req_json.get("model") == "invalid-json":
+                        err_body = b"upstream-malformed-secret-sentinel"
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(err_body)))
+                        self.end_headers()
+                        self.wfile.write(err_body)
+                        return
                     if req_json.get("stream"):
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream")
@@ -460,6 +486,29 @@ class GatewayTest(unittest.TestCase):
                     self.send_header("Content-Length", str(len(ok_body)))
                     self.end_headers()
                     self.wfile.write(ok_body)
+                    return
+
+                if path_only.endswith("/api/v1/sendTemplateMessage"):
+                    body_text = raw_body.decode("utf-8", errors="replace")
+                    if "fail-soft" in body_text:
+                        wati_body = json.dumps(
+                            {"result": False, "info": "Template not approved"}
+                        ).encode()
+                        self.send_response(200)
+                    elif "fail-http" in body_text:
+                        wati_body = json.dumps(
+                            {"result": False, "info": "Invalid whatsappNumber"}
+                        ).encode()
+                        self.send_response(400)
+                    else:
+                        wati_body = json.dumps(
+                            {"result": True, "info": "Message sent"}
+                        ).encode()
+                        self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(wati_body)))
+                    self.end_headers()
+                    self.wfile.write(wati_body)
                     return
 
                 payload = json.dumps(
@@ -1259,6 +1308,7 @@ class GatewayTest(unittest.TestCase):
                 system_sentinel,
                 "upstream-rate-secret-sentinel",
                 "upstream-500-secret-sentinel",
+                "upstream-malformed-secret-sentinel",
             ]
             with self.gateway_service(fx["db_url"], secret_sentinels=sentinels) as gw_port:
                 self.wait_gateway_ready(gw_port)
@@ -1489,6 +1539,17 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(json.loads(body)["error"]["code"], "UPSTREAM_UNAVAILABLE")
                 self.assertNotIn(b"upstream-500-secret-sentinel", body)
 
+                c, _, body = unified(
+                    {
+                        "provider": "openrouter",
+                        "model": "invalid-json",
+                        "messages": [{"role": "user", "content": prompt_sentinel}],
+                    }
+                )
+                self.assertEqual(c, 502)
+                self.assertEqual(json.loads(body)["error"]["code"], "UPSTREAM_UNAVAILABLE")
+                self.assertNotIn(b"upstream-malformed-secret-sentinel", body)
+
                 # 5. Multi-connection ambiguity -> 409 CONFLICT, disambiguated via X-APIMAN-Connection-ID
                 with self.management_service(fx["db_url"]) as mgmt_port:
                     conn = HTTPConnection("127.0.0.1", mgmt_port, timeout=6)
@@ -1544,6 +1605,32 @@ class GatewayTest(unittest.TestCase):
             msg_names = {ev.get("message") for ev in self.gateway_events}
             self.assertIn("unified_chat_response", msg_names)
             self.assertIn("unified_chat_stream_completed", msg_names)
+
+            # Graceful shutdown drains the asynchronous inserts. Each validated
+            # request, including a failed HTTP 200 upstream reply, counts once.
+            logs = self.sql(
+                "SELECT json_agg(g) FROM gateway_request_logs AS g WHERE mode = 'unified'",
+                fx["db_name"],
+            )
+            for sentinel in sentinels:
+                if sentinel in logs:
+                    self.fail("Sensitive data appeared in unified request analytics")
+            rows = json.loads(logs)
+            self.assertEqual(len(rows), len({row["request_id"] for row in rows}))
+            self.assertEqual(sum(row["success"] for row in rows), 9)
+            self.assertCountEqual(
+                [(r["error_code"], r["http_status"], r["upstream_status"]) for r in rows if not r["success"]],
+                [
+                    ("INVALID_REQUEST", 400, None),  # Gemini rejected the model name.
+                    ("SCOPE_DENIED", 403, None),
+                    ("UNSUPPORTED_CAPABILITY", 400, None),
+                    ("CONNECTION_RESOLUTION_FAILED", 403, None),
+                    ("RATE_LIMITED", 429, 429),
+                    ("UPSTREAM_UNAVAILABLE", 502, 500),
+                    ("UPSTREAM_UNAVAILABLE", 502, 200),
+                    ("CONNECTION_RESOLUTION_FAILED", 409, None),
+                ],
+            )
 
     def test_policies_rate_limits_quotas_budgets_multi_instance_and_cache_outage(self):
         with self.mock_upstream() as mock:
@@ -1845,6 +1932,396 @@ class GatewayTest(unittest.TestCase):
                     self.assertEqual(json.loads(b_over)["error"]["code"], "SPEND_LIMIT_EXCEEDED")
                     self.assertEqual(len(mock["observed"]), before_budget + 1)
 
+    def test_app_scoped_wati_proxy_bearer_password_and_analytics(self):
+        with self.mock_upstream() as mock:
+            fx = self.provision_fixture("gw_wati_app_db", mock["base_url"])
+            ipreport_pw_1 = "IpReportSecret!111"
+            ipreport_pw_2 = "IpReportSecret!222"
+            sentinels = [
+                ipreport_pw_1,
+                ipreport_pw_2,
+                fx["key_a_all"],
+                *fx["secrets"].values(),
+            ]
+
+            with self.management_service(fx["db_url"]) as mgmt_port:
+                conn = HTTPConnection("127.0.0.1", mgmt_port, timeout=6)
+                conn.request(
+                    "POST",
+                    "/api/v1/auth/login",
+                    body=json.dumps({"email": "alpha-admin@apiman.test", "password": fx["admin_pw"]}),
+                    headers={"Content-Type": "application/json", "Origin": "http://localhost:1008"},
+                )
+                r = conn.getresponse()
+                csrf = json.loads(r.read())["csrf_token"]
+                cookie = extract_cookie(r.headers)
+                conn.close()
+
+                def mgmt_api(path, method="GET", body=None):
+                    hdrs = {
+                        "Origin": "http://localhost:1008",
+                        "Cookie": f"apiman_session={cookie}",
+                    }
+                    if method != "GET":
+                        hdrs["X-CSRF-Token"] = csrf
+                    if body is not None:
+                        hdrs["Content-Type"] = "application/json"
+                    c, _, b = http_call(
+                        mgmt_port,
+                        path,
+                        method=method,
+                        body=json.dumps(body) if body is not None else None,
+                        headers=hdrs,
+                    )
+                    return c, json.loads(b) if b else None
+
+                # Provision second-level WATI app ("ipreport") with custom password via management API.
+                c, app_obj = mgmt_api(
+                    f"/api/v1/organizations/{fx['org_a']}/provider-apps",
+                    "POST",
+                    {
+                        "provider_slug": "wati",
+                        "name": "ipreport",
+                        "password": ipreport_pw_1,
+                    },
+                )
+                self.assertEqual(c, 201)
+                self.assertEqual(app_obj["slug"], "ipreport")
+                self.assertEqual(app_obj["gateway_path_prefix"], "/wati/ipreport/api/")
+                ipreport_id = app_obj["application_id"]
+
+                with self.gateway_service(fx["db_url"], secret_sentinels=sentinels) as gw_port:
+                    self.wait_gateway_ready(gw_port)
+
+                    # 1. Wrong Bearer password -> 401 INVALID_API_KEY; key from alpha-app on ipreport -> 403 FORBIDDEN.
+                    c, _, b = http_call(
+                        gw_port,
+                        "/wati/ipreport/api/v1/getMessageTemplates",
+                        "GET",
+                        headers={"Authorization": "Bearer wrong-password-123"},
+                    )
+                    self.assertEqual(c, 401)
+                    self.assertEqual(json.loads(b)["error"]["code"], "INVALID_API_KEY")
+
+                    c, _, b = http_call(
+                        gw_port,
+                        "/wati/ipreport/api/v1/getMessageTemplates",
+                        "GET",
+                        headers={"Authorization": f"Bearer {fx['key_a_all']}"},
+                    )
+                    self.assertEqual(c, 403)
+                    self.assertEqual(json.loads(b)["error"]["code"], "FORBIDDEN")
+
+                    # 2. Successful GET & POST template calls via /wati/ipreport/api/...
+                    c, _, body_ok = http_call(
+                        gw_port,
+                        "/wati/ipreport/api/v1/sendTemplateMessage?whatsappNumber=911234567890",
+                        "POST",
+                        json.dumps({"template_name": "ip_alert_v1", "broadcast_name": "b1"}),
+                        {
+                            "Authorization": f"Bearer {ipreport_pw_1}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    self.assertEqual(c, 200)
+                    self.assertTrue(json.loads(body_ok)["result"])
+                    last_mock = mock["observed"][-1]
+                    self.assertEqual(
+                        last_mock["path"],
+                        "/echo/api/v1/sendTemplateMessage?whatsappNumber=911234567890",
+                    )
+                    self.assertEqual(
+                        last_mock["headers"].get("authorization"),
+                        f"Bearer {fx['secrets']['wati']}",
+                    )
+
+                    # 3. WATI soft failure (HTTP 200 with result: false) and HTTP 400 failure.
+                    c, _, _ = http_call(
+                        gw_port,
+                        "/wati/ipreport/api/v1/sendTemplateMessage?whatsappNumber=911234567890",
+                        "POST",
+                        json.dumps({"template_name": "ip_broken_v1", "broadcast_name": "fail-soft"}),
+                        {
+                            "Authorization": f"Bearer {ipreport_pw_1}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    self.assertEqual(c, 200)
+
+                    c, _, _ = http_call(
+                        gw_port,
+                        "/wati/ipreport/api/v1/sendTemplateMessage?whatsappNumber=0000",
+                        "POST",
+                        json.dumps({"template_name": "ip_broken_v1", "broadcast_name": "fail-http"}),
+                        {
+                            "Authorization": f"Bearer {ipreport_pw_1}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    self.assertEqual(c, 400)
+
+                    # Rotate app password -> old password immediately returns 401, new password works!
+                    c, _ = mgmt_api(
+                        f"/api/v1/organizations/{fx['org_a']}/applications/{ipreport_id}/password",
+                        "POST",
+                        {"password": ipreport_pw_2},
+                    )
+                    self.assertEqual(c, 200)
+
+                    c, _, _ = http_call(
+                        gw_port,
+                        "/wati/ipreport/api/v1/getMessageTemplates",
+                        "GET",
+                        headers={"Authorization": f"Bearer {ipreport_pw_1}"},
+                    )
+                    self.assertEqual(c, 401)
+
+                    c, _, _ = http_call(
+                        gw_port,
+                        "/wati/ipreport/api/v1/getMessageTemplates",
+                        "GET",
+                        headers={"Authorization": f"Bearer {ipreport_pw_2}"},
+                    )
+                    self.assertEqual(c, 200)
+
+                # Poll briefly for spawned analytics inserts, then inspect management analytics endpoints.
+                summary = None
+                for _ in range(30):
+                    c_sum, summary = mgmt_api(
+                        f"/api/v1/organizations/{fx['org_a']}/analytics/summary?provider_slug=wati&application_id={ipreport_id}",
+                        "GET",
+                    )
+                    self.assertEqual(c_sum, 200)
+                    if summary["totals"]["total_calls"] >= 4:
+                        break
+                    time.sleep(0.1)
+
+                self.assertEqual(summary["totals"]["total_calls"], 4)
+                self.assertEqual(summary["totals"]["success_calls"], 2)
+                self.assertEqual(summary["totals"]["failed_calls"], 2)
+
+                # The send and list APIs have separate counters even though
+                # only sends carry a named template.
+                operations = {row["operation_id"]: row for row in summary["by_endpoint"]}
+                self.assertEqual(set(operations), {"sendtemplatemessage", "getmessagetemplates"})
+                self.assertEqual(operations["sendtemplatemessage"]["operation_name"], "Send template message (v1)")
+                self.assertEqual(operations["sendtemplatemessage"]["total_calls"], 3)
+                self.assertEqual(operations["sendtemplatemessage"]["failed_calls"], 2)
+                self.assertEqual(operations["getmessagetemplates"]["operation_name"], "List templates (v1)")
+                self.assertEqual(operations["getmessagetemplates"]["success_calls"], 1)
+
+                tpl_map = {t["template_name"]: t for t in summary["by_template"]}
+                self.assertEqual(tpl_map["ip_alert_v1"]["success_calls"], 1)
+                self.assertEqual(tpl_map["ip_alert_v1"]["failed_calls"], 0)
+                self.assertEqual(tpl_map["ip_broken_v1"]["total_calls"], 2)
+                self.assertEqual(tpl_map["ip_broken_v1"]["failed_calls"], 2)
+
+                err_codes = {f["error_code"]: f for f in summary["by_failure"]}
+                self.assertIn("WATI_RESULT_FALSE", err_codes)
+                self.assertEqual(err_codes["WATI_RESULT_FALSE"]["failure_reason"], "Template not approved")
+                self.assertIn("UPSTREAM_HTTP_400", err_codes)
+                self.assertEqual(err_codes["UPSTREAM_HTTP_400"]["failure_reason"], "Invalid whatsappNumber")
+
+                c_req, reqs = mgmt_api(
+                    f"/api/v1/organizations/{fx['org_a']}/analytics/requests?provider_slug=wati&application_id={ipreport_id}&outcome=failed",
+                    "GET",
+                )
+                self.assertEqual(c_req, 200)
+                self.assertEqual(len(reqs["items"]), 2)
+
+                org = f"/api/v1/organizations/{fx['org_a']}"
+                templates = (
+                    f"{org}/provider-connections/{fx['conns']['wati']}/wati/templates"
+                )
+                c, result = mgmt_api(templates)
+                self.assertEqual(c, 200)
+                self.assertEqual(result["items"][0]["parameters"], ["name"])
+                self.assertNotIn("private-example", str(result))
+                self.assertNotIn(fx["secrets"]["wati"], str(result))
+                self.assertIn(
+                    "page_number=1&page_size=20", mock["observed"][-1]["path"]
+                )
+                draft = {
+                    "name": "order_update",
+                    "category": "UTILITY",
+                    "language": "en",
+                    "body": "Hello {{name}}",
+                    "examples": {"name": "Sam"},
+                }
+                self.assertEqual(
+                    mgmt_api(templates, "POST", {**draft, "examples": {}})[0], 400
+                )
+                self.assertEqual(
+                    mgmt_api(templates, "POST", draft), (201, {"submitted": True})
+                )
+                self.assertEqual(
+                    json.loads(mock["observed"][-1]["body"])["customParams"],
+                    [{"paramName": "name", "paramValue": "Sam"}],
+                )
+                self.assertEqual(
+                    mock["observed"][-1]["headers"]["authorization"],
+                    f"Bearer {fx['secrets']['wati']}",
+                )
+                self.assertEqual(
+                    mgmt_api(templates.replace(fx["org_a"], fx["org_b"]))[0], 404
+                )
+                endpoints = f"{org}/applications/{ipreport_id}/wati/endpoints"
+                policy = {"operation": "sendsessionmessage", "requests_per_minute": 2}
+                for invalid in ({"requests_per_minute": 0}, {"operation": "bogus"}):
+                    self.assertEqual(
+                        mgmt_api(endpoints, "PUT", {**policy, **invalid})[0], 400
+                    )
+                self.assertEqual(mgmt_api(endpoints, "PUT", policy), (200, policy))
+                c, catalog = mgmt_api(endpoints)
+                self.assertEqual(c, 200)
+                by_id = {row["operation"]["id"]: row for row in catalog["items"]}
+                self.assertEqual(by_id["sendsessionmessage"]["requests_per_minute"], 2)
+                self.assertEqual(by_id["sendtemplatemessage"]["calls"], 3)
+                self.assertEqual(by_id["sendtemplatemessage"]["failed"], 2)
+
+                with self.gateway_service(
+                    fx["db_url"], secret_sentinels=sentinels
+                ) as gw:
+                    self.wait_gateway_ready(gw)
+
+                    def send(index):
+                        return http_call(
+                            gw,
+                            f"/wati/ipreport/api/v1/sendSessionMessage/91944433322{index}?messageText=hello",
+                            "POST",
+                            headers={"Authorization": f"Bearer {ipreport_pw_2}"},
+                        )[0]
+
+                    # Run away from the fixed window rollover.
+                    if time.time() % 60 > 56:
+                        time.sleep(4)
+                    before = len(mock["observed"])
+                    with ThreadPoolExecutor(max_workers=4) as workers:
+                        self.assertEqual(
+                            sorted(workers.map(send, range(4))), [200, 200, 429, 429]
+                        )
+                    self.assertEqual(len(mock["observed"]), before + 2)
+                    # A different application and an unrelated operation keep working.
+                    self.assertEqual(
+                        http_call(
+                            gw,
+                            "/api/wati/api/V1/sendSessionMessage/919411111111/",
+                            "POST",
+                            headers={"Authorization": f"Bearer {fx['key_a_all']}"},
+                        )[0],
+                        200,
+                    )
+                    self.assertEqual(
+                        http_call(
+                            gw,
+                            "/wati/ipreport/api/ext/v3/messageTemplates/send",
+                            "POST",
+                            json.dumps({"template_name": "order_update"}),
+                            {
+                                "Authorization": f"Bearer {ipreport_pw_2}",
+                                "Content-Type": "application/json",
+                            },
+                        )[0],
+                        200,
+                    )
+                    path = f"{org}/analytics/requests?provider_slug=wati&application_id={ipreport_id}&operation=sendsessionmessage"
+                    for _ in range(30):
+                        c, logs = mgmt_api(path)
+                        if c == 200 and len(logs["items"]) == 4:
+                            break
+                        time.sleep(0.1)
+                    self.assertEqual(len(logs["items"]), 4)
+                    self.assertNotIn("91944433322", str(logs))
+                    self.assertNotIn("messageText", str(logs))
+                    self.assertEqual(
+                        {row["application_slug"] for row in logs["items"]}, {"ipreport"}
+                    )
+                    self.assertEqual(
+                        sum(r["http_status"] == 429 for r in logs["items"]), 2
+                    )
+                    cursor = logs["items"][1]["id"]
+                    self.assertEqual(
+                        mgmt_api(path + "&before_id=" + cursor)[1]["items"],
+                        logs["items"][2:],
+                    )
+                    self.assertEqual(
+                        mgmt_api(
+                            endpoints, "PUT", {**policy, "requests_per_minute": None}
+                        )[0],
+                        200,
+                    )
+                    self.assertEqual(send(5), 200)
+                    before = len(mock["observed"])
+                    self.assertEqual(
+                        http_call(
+                            gw,
+                            "/wati/ipreport/api/v1/rotateToken",
+                            "POST",
+                            headers={"Authorization": f"Bearer {ipreport_pw_2}"},
+                        )[0],
+                        403,
+                    )
+                    self.assertEqual(len(mock["observed"]), before)
+                # Both gateway routes contribute to the same operation even
+                # when the case, trailing slash and recipient differ.
+                c, sessions = mgmt_api(
+                    f"{org}/analytics/summary?provider_slug=wati&operation=sendsessionmessage"
+                )
+                self.assertEqual(c, 200)
+                self.assertEqual(sessions["totals"]["total_calls"], 6)
+                self.assertEqual(sessions["totals"]["failed_calls"], 2)
+                self.assertEqual(len(sessions["by_application"]), 2)
+                self.assertEqual(
+                    [row["route_path"] for row in sessions["by_endpoint"]],
+                    ["/api/v1/sendSessionMessage/{target}"],
+                )
+                self.assertNotIn("919411111111", str(sessions))
+                self.assertEqual(
+                    self.sql(
+                        "SELECT count(*) FROM audit_logs WHERE action='wati.endpoint_limit.updated'",
+                        fx["db_name"],
+                    ),
+                    "2",
+                )
+
+                # Per-service hourly rate limit configured via application_service enforces immediately
+                # and updates cleanly via usage-policies API.
+                c_svcs, svc_list = mgmt_api(f"{org}/applications/{ipreport_id}/services")
+                self.assertEqual(c_svcs, 200)
+                self.assertEqual(len(svc_list["items"]), 1)
+                wati_svc = svc_list["items"][0]
+                self.assertEqual(wati_svc["provider_slug"], "wati")
+                self.assertGreaterEqual(wati_svc["total_calls"], 6)
+                svc_pol_url = f"{org}/usage-policies/application_service/{wati_svc['id']}"
+                self.assertEqual(
+                    mgmt_api(svc_pol_url, "PUT", {"requests_per_hour": 1})[0],
+                    200,
+                )
+                with self.gateway_service(
+                    fx["db_url"], secret_sentinels=sentinels
+                ) as gw2:
+                    self.wait_gateway_ready(gw2)
+                    tpl_path = "/wati/ipreport/api/v1/sendTemplateMessage?whatsappNumber=919444333229"
+                    tpl_body = json.dumps(
+                        {"template_name": "ip_alert_v1", "parameters": []}
+                    )
+                    tpl_headers = {
+                        "Authorization": f"Bearer {ipreport_pw_2}",
+                        "Content-Type": "application/json",
+                    }
+                    self.assertEqual(
+                        http_call(gw2, tpl_path, "POST", tpl_body, tpl_headers)[0], 200
+                    )
+                    self.assertEqual(
+                        http_call(gw2, tpl_path, "POST", tpl_body, tpl_headers)[0], 429
+                    )
+                    self.assertEqual(
+                        mgmt_api(svc_pol_url, "PUT", {"requests_per_hour": 100})[0],
+                        200,
+                    )
+                    self.assertEqual(
+                        http_call(gw2, tpl_path, "POST", tpl_body, tpl_headers)[0], 200
+                    )
 
 
 if __name__ == "__main__":

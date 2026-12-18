@@ -1,0 +1,64 @@
+services:
+  postgres:
+    environment:
+      POSTGRES_DB: apiman
+      POSTGRES_USER: apiman
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_only}
+    ports: !override
+      - "127.0.0.1:4008:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/tls/postgres:/etc/postgresql/ssl:ro
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /tmp/pg-ssl &&
+        cp /etc/postgresql/ssl/ca.crt /etc/postgresql/ssl/server.crt /etc/postgresql/ssl/server.key /tmp/pg-ssl/ &&
+        chown 70:70 /tmp/pg-ssl/server.key &&
+        chmod 600 /tmp/pg-ssl/server.key &&
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/pg-ssl/server.crt -c ssl_key_file=/tmp/pg-ssl/server.key -c ssl_ca_file=/tmp/pg-ssl/ca.crt
+    restart: unless-stopped
+
+  dragonfly:
+    ports: !override
+      - "127.0.0.1:5008:6379"
+    restart: unless-stopped
+
+  rabbitmq:
+    environment:
+      RABBITMQ_DEFAULT_USER: apiman
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-change_me_local_only}
+    ports: !override
+      - "127.0.0.1:6008:5672"
+      - "127.0.0.1:7008:15672"
+    restart: unless-stopped
+
+  clickhouse:
+    ports: !override
+      - "127.0.0.1:8008:8123"
+      - "127.0.0.1:9008:9000"
+    restart: unless-stopped
+
+  gateway:
+    ports: !override
+      - "127.0.0.1:2008:2008"
+    volumes:
+      - ./deploy/tls/postgres/ca.crt:/etc/apiman-pg-ssl/ca.crt:ro
+    restart: unless-stopped
+
+  management-api:
+    ports: !override
+      - "127.0.0.1:3008:3008"
+    volumes:
+      - ./deploy/tls/postgres/ca.crt:/etc/apiman-pg-ssl/ca.crt:ro
+    restart: unless-stopped
+
+  usage-worker:
+    restart: unless-stopped
+
+  dashboard:
+    ports: !override
+      - "127.0.0.1:1008:1008"
+    command: sh -c "npm ci && npm run build && npm run preview -- --port 1008"
+    restart: unless-stopped

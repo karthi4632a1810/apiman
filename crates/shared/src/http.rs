@@ -101,14 +101,13 @@ pub enum ApiError {
 }
 
 impl ApiError {
-    pub fn response(self, ids: RequestIds) -> Response {
-        let retry_after = match self {
-            Self::TooManyRequests { retry_after_secs }
-            | Self::QuotaExceeded { retry_after_secs }
-            | Self::ConcurrencyLimited { retry_after_secs } => Some(retry_after_secs.max(1)),
-            _ => None,
-        };
-        let (status, code, message) = match self {
+    pub fn status_and_code(&self) -> (StatusCode, &'static str) {
+        let (status, code, _) = self.spec();
+        (status, code)
+    }
+
+    fn spec(&self) -> (StatusCode, &'static str, &'static str) {
+        match self {
             Self::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND", "Route not found."),
             Self::MethodNotAllowed => (
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -230,7 +229,17 @@ impl ApiError {
                 "INTERNAL_ERROR",
                 "An internal error occurred.",
             ),
+        }
+    }
+
+    pub fn response(self, ids: RequestIds) -> Response {
+        let retry_after = match self {
+            Self::TooManyRequests { retry_after_secs }
+            | Self::QuotaExceeded { retry_after_secs }
+            | Self::ConcurrencyLimited { retry_after_secs } => Some(retry_after_secs.max(1)),
+            _ => None,
         };
+        let (status, code, message) = self.spec();
         let error = ErrorBody { code, message, ids };
         let mut response = (status, Json(ErrorEnvelope { error })).into_response();
         if let Some(secs) = retry_after {

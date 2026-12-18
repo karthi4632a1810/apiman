@@ -8,13 +8,13 @@ DECLARE
 BEGIN
     SELECT count(*) INTO unified_count
     FROM providers
-    WHERE slug IN ('openrouter', 'sarvam', 'gemini', 'openai', 'openai-compatible')
+    WHERE slug IN ('openrouter', 'sarvam', 'gemini', 'groq', 'openai', 'openai-compatible')
       AND (capabilities->>'unified_chat')::boolean = true
       AND (capabilities->>'streaming')::boolean = true
       AND (capabilities->>'usage_extraction')::boolean = true;
 
-    IF unified_count <> 5 THEN
-        RAISE EXCEPTION 'Expected 5 unified-chat providers with streaming and usage_extraction, got %', unified_count;
+    IF unified_count <> 6 THEN
+        RAISE EXCEPTION 'Expected 6 unified-chat providers with streaming and usage_extraction, got %', unified_count;
     END IF;
 
     SELECT (capabilities->>'unified_chat')::boolean,

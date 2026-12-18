@@ -56,7 +56,7 @@ The binaries load an optional `.env` before starting Tokio. Existing process var
 | `GATEWAY_MAX_CONCURRENT_PER_ORG` | Per-organization in-flight request semaphore limit (1–10000, default 64, `<= GATEWAY_MAX_CONCURRENT_REQUESTS`). |
 | `APIMAN_DASHBOARD_NETWORK` | The Compose dashboard sets this to `compose` for service DNS. Leave unset when running Vite on the host. It is read by the Vite server only. |
 
-For a host process, use the same development URL with the host changed from `postgres` to `127.0.0.1`. This Bash example reads the URL without echoing it or putting it in shell history. Use a dedicated database. The API will apply [pending migrations](../database/schema.md) before binding its socket.
+For a host process, use the same development URLs with hosts changed to `127.0.0.1` and host ports `4008` (PostgreSQL) / `5008` (DragonflyDB). This Bash example reads the URL without echoing it or putting it in shell history. Use a dedicated database. The API will apply [pending migrations](../database/schema.md) before binding its socket.
 
 ```bash
 docker compose up -d --wait postgres
@@ -109,7 +109,9 @@ curl -fsS http://localhost:3008/health/ready
 curl -fsS http://localhost:1008/
 ```
 
-Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. Management readiness checks the latest PostgreSQL migration record with a two-second deadline; gateway readiness verifies that schema version `5` or newer is present in PostgreSQL with a two-second deadline (without running migrations itself). Failure or probe saturation returns 503 with status `not_ready`. Liveness remains available during a runtime database outage. Neither endpoint checks provider or queue access. The worker currently waits for Ctrl+C. The dashboard returns the sign-in screen until authenticated against `/api/v1/auth/login`.
+Both live probes return 204. Readiness returns HTTP 200 with the service name and `status` set to `ready`. The gateway also includes `environment`. Management readiness checks the latest embedded migration against PostgreSQL. The gateway checks for schema version `9` or newer and verifies DragonflyDB connectivity. Only management runs migrations. Each database probe has a two-second deadline. Failure or probe saturation returns 503 with status `not_ready`. Liveness remains available during a runtime database outage. Neither endpoint checks provider or queue access. The worker currently waits for Ctrl+C. The dashboard returns the sign-in screen until authenticated against `/api/v1/auth/login`.
+
+The dashboard reloads source edits while the Rust services run compiled images. After pulling changes that add WATI routes, follow the [service upgrade and catalog checks](../api/wati.md#upgrade) even if both existing containers report healthy.
 
 ## Dashboard connectivity
 

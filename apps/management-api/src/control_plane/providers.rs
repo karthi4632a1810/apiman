@@ -1,4 +1,7 @@
-use super::organizations::{clamp_limit, require_org_permission};
+use super::{
+    applications::sync_app_password_scopes_tx,
+    organizations::{clamp_limit, require_org_permission},
+};
 use crate::auth::{
     audit::{AuditEntry, write_audit_tx},
     bootstrap::clean_name,
@@ -320,8 +323,8 @@ fn default_probe_path(adapter_key: &str) -> &'static str {
     match adapter_key {
         "openrouter" | "openai" | "openai_compatible" => "/v1/models",
         "gemini" => "/v1beta/models",
-        "wati" => "/api/v1/getTemplates",
-        "sarvam" => "/",
+        "wati" => "/api/v1/getMessageTemplates",
+        "sarvam" => "/v2/models",
         _ => "/",
     }
 }
@@ -592,6 +595,61 @@ async fn create_connection(
         }
         Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
     };
+
+    let linked_apps: Vec<Uuid> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_scalar(
+            "UPDATE application_services
+             SET provider_connection_id = $1,
+                 updated_at = now()
+             WHERE organization_id = $2
+               AND provider_id = $3
+               AND status = 'active'
+               AND provider_connection_id IS NULL
+             RETURNING application_id",
+        )
+        .bind(inserted.id)
+        .bind(organization_id)
+        .bind(provider.id)
+        .fetch_all(&mut *tx),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+    if !linked_apps.is_empty() {
+        if !matches!(
+            timeout(
+                DB_QUERY_TIMEOUT,
+                sqlx::query(
+                    "INSERT INTO application_provider_connections
+                        (organization_id, application_id, provider_connection_id, status, created_by_user_id)
+                     SELECT $1, app_id, $2, 'active', $3
+                     FROM UNNEST($4::uuid[]) AS app_id
+                     ON CONFLICT (application_id, provider_connection_id) DO UPDATE
+                     SET status = 'active'",
+                )
+                .bind(organization_id)
+                .bind(inserted.id)
+                .bind(session.user_id)
+                .bind(&linked_apps)
+                .execute(&mut *tx),
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            return ApiError::ServiceUnavailable.response(ids);
+        }
+        for app_id in &linked_apps {
+            if sync_app_password_scopes_tx(&mut tx, organization_id, *app_id)
+                .await
+                .is_err()
+            {
+                return ApiError::ServiceUnavailable.response(ids);
+            }
+        }
+    }
 
     let audit = AuditEntry::with_ids(
         ids,
@@ -1347,10 +1405,10 @@ async fn assign_application_connection(
         Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
     };
 
-    let statuses: Option<(String, String, String, String, String)> = match timeout(
+    let statuses: Option<(String, String, String, Uuid, String, String)> = match timeout(
         DB_QUERY_TIMEOUT,
         sqlx::query_as(
-            "SELECT a.status, c.status, c.name, p.slug, p.display_name
+            "SELECT a.status, c.status, c.name, p.id, p.slug, p.display_name
              FROM applications AS a
              JOIN provider_connections AS c ON c.organization_id = a.organization_id
              JOIN providers AS p ON p.id = c.provider_id
@@ -1366,7 +1424,9 @@ async fn assign_application_connection(
         Ok(Ok(row)) => row,
         Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
     };
-    let Some((app_status, conn_status, conn_name, provider_slug, provider_name)) = statuses else {
+    let Some((app_status, conn_status, conn_name, provider_id, provider_slug, provider_name)) =
+        statuses
+    else {
         return ApiError::NotFound.response(ids);
     };
     if app_status != "active" || conn_status == "disabled" {
@@ -1397,6 +1457,40 @@ async fn assign_application_connection(
         }
         Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
     };
+
+    if !matches!(
+        timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query(
+                "INSERT INTO application_services
+                    (organization_id, application_id, provider_id, provider_connection_id, status, created_by_user_id)
+                 VALUES ($1, $2, $3, $4, 'active', $5)
+                 ON CONFLICT (application_id, provider_id) DO UPDATE
+                 SET status = 'active',
+                     provider_connection_id = COALESCE(
+                         application_services.provider_connection_id,
+                         EXCLUDED.provider_connection_id
+                     ),
+                     updated_at = now()",
+            )
+            .bind(organization_id)
+            .bind(application_id)
+            .bind(provider_id)
+            .bind(payload.provider_connection_id)
+            .bind(session.user_id)
+            .execute(&mut *tx),
+        )
+        .await,
+        Ok(Ok(_))
+    ) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+    if sync_app_password_scopes_tx(&mut tx, organization_id, application_id)
+        .await
+        .is_err()
+    {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
 
     let audit = AuditEntry::with_ids(
         ids,
@@ -1488,6 +1582,61 @@ async fn unassign_application_connection(
     let Some(deleted_id) = deleted_id else {
         return ApiError::NotFound.response(ids);
     };
+
+    if !matches!(
+        timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query(
+                "UPDATE application_services AS aps
+                 SET status = CASE
+                         WHEN EXISTS (
+                             SELECT 1
+                             FROM application_provider_connections AS apc
+                             JOIN provider_connections AS pc
+                               ON pc.organization_id = apc.organization_id
+                              AND pc.id = apc.provider_connection_id
+                             WHERE apc.organization_id = aps.organization_id
+                               AND apc.application_id = aps.application_id
+                               AND pc.provider_id = aps.provider_id
+                         ) THEN 'active'
+                         ELSE 'disabled'
+                     END,
+                     provider_connection_id = (
+                         SELECT apc.provider_connection_id
+                         FROM application_provider_connections AS apc
+                         JOIN provider_connections AS pc
+                           ON pc.organization_id = apc.organization_id
+                          AND pc.id = apc.provider_connection_id
+                         WHERE apc.organization_id = aps.organization_id
+                           AND apc.application_id = aps.application_id
+                           AND pc.provider_id = aps.provider_id
+                         ORDER BY apc.created_at ASC
+                         LIMIT 1
+                     ),
+                     updated_at = now()
+                 FROM provider_connections AS rel
+                 WHERE aps.organization_id = $1
+                   AND aps.application_id = $2
+                   AND rel.organization_id = $1
+                   AND rel.id = $3
+                   AND aps.provider_id = rel.provider_id",
+            )
+            .bind(organization_id)
+            .bind(application_id)
+            .bind(connection_id)
+            .execute(&mut *tx),
+        )
+        .await,
+        Ok(Ok(_))
+    ) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+    if sync_app_password_scopes_tx(&mut tx, organization_id, application_id)
+        .await
+        .is_err()
+    {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
 
     let audit = AuditEntry::with_ids(
         ids,

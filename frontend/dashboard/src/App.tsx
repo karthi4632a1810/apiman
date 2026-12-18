@@ -1,253 +1,103 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
-  Building2,
-  Check,
   ChevronDown,
-  ChevronRight,
   CircleAlert,
-  Clock3,
-  Copy,
-  Database,
   KeyRound,
   Layers3,
   LogOut,
-  Network,
   PlugZap,
   RefreshCw,
   ScrollText,
-  Server,
-  ShieldCheck,
-  UserCheck,
-  Users,
+  Trash2,
 } from "lucide-react";
-import { ApplicationsView, AuditView, MembersView } from "./ControlPlaneViews";
+import iconUrl from "./assets/icon.png";
+import logoUrl from "./assets/logo.png";
+import { useAuditActivity } from "./auditTracker";
+import type { AuditMenu } from "./controlPlane";
+import { ApplicationsView, AuditView } from "./ControlPlaneViews";
+import { TrashView } from "./TrashView";
 import { LoginView } from "./LoginView";
 import { ProvidersView } from "./ProvidersView";
-import { historyLimit, labels, serviceKeys, services } from "./health";
-import type { Check as HealthCheck, Round, Service } from "./health";
+import { AnalyticsView } from "./WatiAnalyticsViews";
+import { ApplicationTraffic } from "./ApplicationTraffic";
 import { useAuth } from "./useAuth";
-import { useHealth } from "./useHealth";
+import { ThemeToggle } from "./ThemeToggle";
+import { clearAnalyticsCache } from "./watiAnalytics";
 
-const clock = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
-const duration = (check: HealthCheck) => (check.elapsed > 0 ? `${check.elapsed} ms` : "<1 ms");
-const tone = (check?: HealthCheck) => (!check ? "pending" : check.result === "ready" ? "good" : "bad");
-
-function Status({ check }: { check?: HealthCheck }) {
-  return (
-    <span className={`status ${tone(check)}`}>
-      <i className="dot" />
-      {check ? labels[check.result] : "Checking"}
-    </span>
-  );
-}
-
-function diagnosis(check: HealthCheck) {
-  switch (check.result) {
-    case "not_ready":
-      return check.service === "management-api"
-        ? "Check PostgreSQL connectivity, migration history and probe capacity."
-        : "The gateway reported it is not ready.";
-    case "timeout":
-      return "No response within 5 seconds. Check the service and network.";
-    case "unavailable":
-      return "No readiness result. Check the service and dashboard proxy.";
-    case "invalid":
-      return "Unexpected readiness response. Check the proxy destination.";
-  }
-}
-
-function ServicePanel({ service, history }: { service: Service; history: Round[] }) {
-  const { name, port, scope } = services[service];
-  const Icon = service === "gateway" ? Network : Database;
-  const samples = history.map((round) => ({
-    time: round.time,
-    check: round.checks.find((check) => check.service === service)!,
-  }));
-  const latest = samples[0]?.check;
-  return (
-    <article className="service" aria-label={name}>
-      <div className="service-heading">
-        <div className={`icon ${service}`}>
-          <Icon size={23} aria-hidden />
-        </div>
-        <div>
-          <h2>{name}</h2>
-          <p>{scope}</p>
-        </div>
-        <Status check={latest} />
-      </div>
-      <div className="endpoint">
-        <span>GET</span> /health/ready <small>Port {port}</small>
-      </div>
-      <div className="measurements">
-        <div>
-          <p>HTTP status</p>
-          <strong>{latest?.status ?? "—"}</strong>
-        </div>
-        <div>
-          <p>Response time</p>
-          <strong>{latest?.status ? duration(latest) : "—"}</strong>
-        </div>
-        <div className="samples">
-          <p>Last {historyLimit} checks</p>
-          <div className="track" aria-hidden>
-            {Array.from({ length: historyLimit }, (_, i) => {
-              const sample = samples[historyLimit - 1 - i];
-              return (
-                <i
-                  key={i}
-                  className={tone(sample?.check)}
-                  title={
-                    sample
-                      ? `${clock.format(sample.time)} · ${labels[sample.check.result]}`
-                      : "No sample"
-                  }
-                />
-              );
-            })}
-          </div>
-        </div>
-      </div>
-      {latest && latest.result !== "ready" && <p className="diagnosis">{diagnosis(latest)}</p>}
-    </article>
-  );
-}
-
-function Identifier({ label, value }: { label: string; value?: string }) {
-  const [feedback, setFeedback] = useState("");
-  async function copy() {
-    if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setFeedback("Copied");
-    } catch {
-      setFeedback("Select the ID to copy it manually.");
-    }
-  }
-  return (
-    <div className="identifier">
-      <span>{label}</span>
-      <div>
-        <code>{value ?? "Unavailable"}</code>
-        {value && (
-          <button onClick={copy} aria-label={`Copy ${label.toLowerCase()}`}>
-            {feedback === "Copied" ? <Check size={15} /> : <Copy size={15} />}
-          </button>
-        )}
-      </div>
-      <small role="status">{feedback}</small>
-    </div>
-  );
-}
-
-function CheckHistory({ history, checking }: { history: Round[]; checking: boolean }) {
-  const [service, setService] = useState("all");
-  const [issuesOnly, setIssuesOnly] = useState(false);
-  const rows = history.flatMap(({ time, checks }) =>
-    checks
-      .filter((check) => service === "all" || check.service === service)
-      .filter((check) => !issuesOnly || check.result !== "ready")
-      .map((check) => ({ time, check })),
-  );
-
-  return (
-    <section id="history" aria-labelledby="history-title">
-      <div className="history-heading">
-        <h2 id="history-title">Check history</h2>
-        <div className="filters">
-          <label>
-            <input
-              type="checkbox"
-              checked={issuesOnly}
-              onChange={(e) => setIssuesOnly(e.target.checked)}
-            />{" "}
-            Issues only
-          </label>
-          <div className="select">
-            <select
-              aria-label="Filter by service"
-              value={service}
-              onChange={(e) => setService(e.target.value)}
-            >
-              <option value="all">All services</option>
-              {serviceKeys.map((key) => (
-                <option key={key} value={key}>
-                  {services[key].name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} aria-hidden />
-          </div>
-        </div>
-      </div>
-      <div className="history-table">
-        <div className="row headings" aria-hidden>
-          <span>Time</span>
-          <span>Service</span>
-          <span>Readiness</span>
-          <span>HTTP</span>
-          <span>Response time</span>
-          <span>Request ID</span>
-        </div>
-        {rows.map(({ time, check }) => (
-          <details key={time + check.service}>
-            <summary className="row">
-              <time dateTime={new Date(time).toISOString()} title={new Date(time).toLocaleString()}>
-                {clock.format(time)}
-              </time>
-              <span className="name">{services[check.service].name}</span>
-              <Status check={check} />
-              <code className="http">{check.status ?? "—"}</code>
-              <span className="timing">
-                {check.status && <span className="mobile-status">HTTP {check.status} · </span>}
-                {check.status ? duration(check) : "—"}
-              </span>
-              <code className="short-id">
-                {check.requestId ? check.requestId.slice(0, 8) + "…" : "—"}
-              </code>
-              <ChevronRight size={16} aria-hidden />
-            </summary>
-            <div className="expanded">
-              <Identifier label="Request ID" value={check.requestId} />
-              <Identifier label="Correlation ID" value={check.correlationId} />
-              <p>
-                {diagnosis(check) ||
-                  `GET /health/ready on port ${services[check.service].port} returned HTTP ${check.status} in ${duration(check)}.`}
-              </p>
-            </div>
-          </details>
-        ))}
-        {!rows.length && (
-          <p className="empty">
-            {!history.length
-              ? checking
-                ? "Checking both services…"
-                : "Run a check to see results."
-              : "No issues in the selected checks."}
-          </p>
-        )}
-      </div>
-      <div className="history-caption">
-        <Clock3 size={14} aria-hidden />
-        Last {historyLimit} checks per service in this tab. Reloading clears history.
-      </div>
-    </section>
-  );
-}
-
-type Tab = "overview" | "applications" | "providers" | "members" | "audit";
+type Tab = AuditMenu | "trash";
 
 export default function App() {
   const auth = useAuth();
   const [tab, setTab] = useState<Tab>("overview");
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const gliderRef = useRef<HTMLSpanElement>(null);
   const isAuthenticated = auth.status === "authenticated" && auth.session !== null;
-  const { history, checking, failed, automatic, setAutomatic, refresh } = useHealth(isAuthenticated);
+  const adminMode = new URLSearchParams(window.location.search).get("admin") === "1";
+
+  const session = auth.session;
+  const activeOrg = session
+    ? (session.organizations.find((org) => org.organizationId === session.activeOrganizationId) ??
+      session.organizations[0])
+    : undefined;
+  const canViewApps = activeOrg?.permissions.includes("applications:read") ?? false;
+  const canViewProviders = activeOrg?.permissions.includes("providers:read") ?? false;
+  const canViewAnalytics = activeOrg?.permissions.includes("usage:read") ?? false;
+  const canViewAudit = activeOrg?.permissions.includes("audit:read") ?? false;
+  const sections = [
+    { id: "overview", label: "Overview", Icon: Activity, enabled: true },
+    { id: "applications", label: "Applications", Icon: KeyRound, enabled: canViewApps },
+    { id: "services", label: "Services", Icon: PlugZap, enabled: canViewProviders },
+    { id: "analytics", label: "Analytics", Icon: Layers3, enabled: canViewAnalytics },
+    { id: "audit", label: "Audit", Icon: ScrollText, enabled: canViewAudit },
+    { id: "trash", label: "Trash", Icon: Trash2, enabled: adminMode && canViewApps },
+  ] as const;
+  const visibleSections = sections.filter((section) => section.enabled);
+  const currentTab = visibleSections.find((section) => section.id === tab)?.id ?? "overview";
+
+  const { tabState, track, flushSessionEnd, activitySeq } = useAuditActivity({
+    organizationId: activeOrg?.organizationId,
+    csrfToken: session?.csrfToken,
+    menu: currentTab === "trash" ? "applications" : currentTab,
+    enabled: isAuthenticated && Boolean(activeOrg?.organizationId),
+  });
+
+  // Liquid tab switch: slide a glass gradient pill under the active workspace tab.
+  useLayoutEffect(() => {
+    const host = tabsRef.current;
+    const indicator = gliderRef.current;
+    if (!host || !indicator) return;
+    const measure = () => {
+      const active = host.querySelector<HTMLButtonElement>("button.active");
+      if (!active) {
+        indicator.style.opacity = "0";
+        return;
+      }
+      indicator.style.width = `${active.offsetWidth}px`;
+      indicator.style.height = `${active.offsetHeight}px`;
+      indicator.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+      indicator.style.opacity = "1";
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(host);
+    const frame = requestAnimationFrame(measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [currentTab, auth.session]);
+
+  // Subtle ripple & settle effect on tab switches.
+  useEffect(() => {
+    const el = gliderRef.current;
+    if (!el) return;
+    el.classList.remove("is-drop");
+    void el.offsetWidth;
+    el.classList.add("is-drop");
+  }, [currentTab]);
 
   if (auth.status === "loading") {
     return (
@@ -255,7 +105,7 @@ export default function App() {
         <section className="auth-card" aria-busy="true">
           <div className="auth-brand">
             <div className="auth-badge" aria-hidden>
-              <Layers3 size={22} />
+              <img src={iconUrl} alt="" />
             </div>
             <div>
               <p className="auth-eyebrow">APIMAN Control Plane</p>
@@ -274,7 +124,7 @@ export default function App() {
         <section className="auth-card">
           <div className="auth-brand">
             <div className="auth-badge" aria-hidden>
-              <Layers3 size={22} />
+              <img src={iconUrl} alt="" />
             </div>
             <div>
               <p className="auth-eyebrow">APIMAN Control Plane</p>
@@ -299,7 +149,7 @@ export default function App() {
     );
   }
 
-  if (!isAuthenticated || !auth.session) {
+  if (!isAuthenticated || !session) {
     return (
       <LoginView
         busy={auth.busy}
@@ -310,91 +160,37 @@ export default function App() {
     );
   }
 
-  const session = auth.session;
-  const activeOrg =
-    session.organizations.find((org) => org.organizationId === session.activeOrganizationId) ??
-    session.organizations[0];
-  const canViewApps = activeOrg?.permissions.includes("applications:read") ?? false;
-  const canViewProviders = activeOrg?.permissions.includes("providers:read") ?? false;
-  const canViewMembers =
-    (activeOrg?.permissions.includes("members:read") ?? false) ||
-    session.user.platformRole === "super_admin";
-  const canViewAudit = activeOrg?.permissions.includes("audit:read") ?? false;
-  const currentTab: Tab =
-    (tab === "applications" && canViewApps) ||
-    (tab === "providers" && canViewProviders) ||
-    (tab === "members" && canViewMembers) ||
-    (tab === "audit" && canViewAudit)
-      ? tab
-      : "overview";
-  const latest = history[0];
-  const count = latest?.checks.filter((c) => c.result === "ready").length;
-  const environment = latest?.checks.find((c) => c.service === "gateway")?.environment;
-  const summary = failed
-    ? "Check failed. Retry to update these results."
-    : !latest
-      ? "Checking readiness…"
-      : count === 2
-        ? "Both services ready"
-        : count === 1
-          ? "1 service needs attention"
-          : "Neither service is ready";
-
   return (
     <>
-      <header className="site-header" id="overview">
-        <div className="wrap header-inner">
-          <a className="brand" href="#overview">
-            <Layers3 size={25} aria-hidden />
-            APIMAN
+      <main className="wrap" id="overview">
+        <header className="session-bar" aria-label="Signed-in operator and navigation">
+          <a
+            className="session-logo"
+            href="#overview"
+            onClick={() => setTab("overview")}
+            aria-label="APIMAN Overview"
+          >
+            <img className="brand-logo" src={logoUrl} alt="APIMAN" />
           </a>
-          <nav aria-label="Dashboard">
-            <a href="#overview">
-              <Activity size={16} aria-hidden /> Overview
-            </a>
-            <a href="#history">
-              <Clock3 size={16} aria-hidden /> Check history
-            </a>
+
+          <nav className="workspace-nav" ref={tabsRef} aria-label="Control plane sections">
+            <span className="workspace-nav-glider" ref={gliderRef} aria-hidden />
+            {visibleSections.map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className={currentTab === id ? "active" : ""}
+                aria-label={label}
+                title={label}
+                aria-current={currentTab === id ? "page" : undefined}
+                onClick={() => setTab(id)}
+              >
+                <Icon size={18} aria-hidden />
+              </button>
+            ))}
           </nav>
-          <div className="header-meta">
-            <span className="environment" title="Environment reported by the gateway">
-              <Server size={15} aria-hidden />
-              {environment ?? "Environment unknown"}
-            </span>
-            <button
-              type="button"
-              className="signout"
-              disabled={auth.busy}
-              onClick={auth.logout}
-            >
-              <LogOut size={15} aria-hidden />
-              {auth.busy ? "Signing out…" : "Sign out"}
-            </button>
-          </div>
-        </div>
-      </header>
-      <main className="wrap">
-        <section className="session-bar" aria-label="Signed-in operator">
-          <div className="session-user">
-            <UserCheck size={17} aria-hidden />
-            <div>
-              <strong>{session.user.displayName}</strong>
-              <span>{session.user.email}</span>
-            </div>
-          </div>
-          <div className="session-roles">
-            {session.user.platformRole === "super_admin" && (
-              <span className="role-pill platform">
-                <ShieldCheck size={14} aria-hidden />
-                Super Admin
-              </span>
-            )}
-            {activeOrg && (
-              <span className="role-pill org">
-                <Building2 size={14} aria-hidden />
-                {activeOrg.organizationName} · {activeOrg.roleLabel}
-              </span>
-            )}
+
+          <div className="session-actions">
             {session.organizations.length > 1 && (
               <div className="select">
                 <select
@@ -412,54 +208,22 @@ export default function App() {
                 <ChevronDown size={14} aria-hidden />
               </div>
             )}
+            <ThemeToggle />
+            <button
+              type="button"
+              className="signout"
+              disabled={auth.busy}
+              onClick={() => {
+                flushSessionEnd();
+                clearAnalyticsCache();
+                void auth.logout();
+              }}
+            >
+              <LogOut size={15} aria-hidden />
+              {auth.busy ? "Signing out…" : "Sign out"}
+            </button>
           </div>
-        </section>
-
-        <nav className="workspace-nav" aria-label="Control plane sections">
-          <button
-            type="button"
-            className={currentTab === "overview" ? "active" : ""}
-            onClick={() => setTab("overview")}
-          >
-            <Activity size={15} aria-hidden /> Overview
-          </button>
-          {canViewApps && (
-            <button
-              type="button"
-              className={currentTab === "applications" ? "active" : ""}
-              onClick={() => setTab("applications")}
-            >
-              <KeyRound size={15} aria-hidden /> Applications &amp; Keys
-            </button>
-          )}
-          {canViewProviders && (
-            <button
-              type="button"
-              className={currentTab === "providers" ? "active" : ""}
-              onClick={() => setTab("providers")}
-            >
-              <PlugZap size={15} aria-hidden /> Providers
-            </button>
-          )}
-          {canViewMembers && (
-            <button
-              type="button"
-              className={currentTab === "members" ? "active" : ""}
-              onClick={() => setTab("members")}
-            >
-              <Users size={15} aria-hidden /> Members
-            </button>
-          )}
-          {canViewAudit && (
-            <button
-              type="button"
-              className={currentTab === "audit" ? "active" : ""}
-              onClick={() => setTab("audit")}
-            >
-              <ScrollText size={15} aria-hidden /> Audit
-            </button>
-          )}
-        </nav>
+        </header>
 
         {auth.error && (
           <div className="auth-alert session-alert" role="alert">
@@ -473,83 +237,85 @@ export default function App() {
           </div>
         )}
 
-        {currentTab === "overview" && (
-          <>
-            <div className="intro">
-              <div>
-                <h1>Service health</h1>
-                <div className="summary" role="status">
-                  <span className={failed || (latest && count !== 2) ? "bad" : latest ? "good" : "pending"}>
-                    {failed || (latest && count !== 2) ? (
-                      <CircleAlert size={16} aria-hidden />
-                    ) : (
-                      <i className="dot" />
-                    )}
-                    {summary}
-                  </span>
-                  {latest && <span>Checked at {clock.format(latest.time)}</span>}
+        {/* Keep every section mounted and load each one once in the background. */}
+        <div className="view-stage">
+          <div className="view-pane" hidden={currentTab !== "overview"}>
+            {activeOrg && canViewApps && canViewAnalytics ? (
+              <ApplicationTraffic
+                key={activeOrg.organizationId}
+                org={activeOrg.organizationId}
+                active={currentTab === "overview"}
+                expire={auth.handleSessionExpired}
+              />
+            ) : (
+              <div className="intro cp-intro">
+                <div>
+                  <h1>Overview</h1>
+                  <p className="cp-lead">Select an available workspace section from the header menu.</p>
                 </div>
               </div>
-              <div className="actions">
-                <button
-                  className="auto"
-                  role="switch"
-                  aria-checked={automatic}
-                  aria-label="Auto-refresh every 30 seconds"
-                  onClick={() => setAutomatic(!automatic)}
-                >
-                  <span aria-hidden /> Auto-refresh · 30s
-                </button>
-                <button className="refresh" onClick={refresh} disabled={checking}>
-                  <RefreshCw size={16} aria-hidden />
-                  {checking ? "Checking…" : "Check now"}
-                </button>
-              </div>
+            )}
+          </div>
+
+          {activeOrg && canViewApps && (
+            <div className="view-pane" hidden={currentTab !== "applications"}>
+              <ApplicationsView
+                session={session}
+                activeOrg={activeOrg}
+                active={currentTab === "applications"}
+                admin={adminMode}
+                onSessionInvalid={auth.handleSessionExpired}
+                onTrack={track}
+              />
             </div>
-            <div className="services" aria-busy={checking}>
-              {serviceKeys.map((key) => (
-                <ServicePanel key={key} service={key} history={history} />
-              ))}
+          )}
+
+          {activeOrg && canViewApps && adminMode && (
+            <div className="view-pane" hidden={currentTab !== "trash"}>
+              <TrashView
+                session={session}
+                activeOrg={activeOrg}
+                active={currentTab === "trash"}
+                onSessionInvalid={auth.handleSessionExpired}
+              />
             </div>
-            <CheckHistory history={history} checking={checking} />
-          </>
-        )}
+          )}
 
-        {currentTab === "applications" && activeOrg && (
-          <ApplicationsView
-            session={session}
-            activeOrg={activeOrg}
-            onSessionInvalid={auth.handleSessionExpired}
-          />
-        )}
+          {activeOrg && canViewProviders && (
+            <div className="view-pane" hidden={currentTab !== "services"}>
+              <ProvidersView
+                session={session}
+                activeOrg={activeOrg}
+                active={currentTab === "services"}
+                onSessionInvalid={auth.handleSessionExpired}
+                onTrack={track}
+              />
+            </div>
+          )}
 
-        {currentTab === "providers" && activeOrg && (
-          <ProvidersView
-            session={session}
-            activeOrg={activeOrg}
-            onSessionInvalid={auth.handleSessionExpired}
-          />
-        )}
+          {activeOrg && canViewAnalytics && (
+            <div className="view-pane" hidden={currentTab !== "analytics"}>
+              <AnalyticsView
+                key={activeOrg.organizationId}
+                activeOrg={activeOrg}
+                active={currentTab === "analytics"}
+                onSessionInvalid={auth.handleSessionExpired}
+              />
+            </div>
+          )}
 
-        {currentTab === "members" && activeOrg && (
-          <MembersView
-            session={session}
-            activeOrg={activeOrg}
-            onSessionInvalid={auth.handleSessionExpired}
-            onOrganizationsChanged={async () => {
-              await auth.refreshSession();
-            }}
-          />
-        )}
-
-        {currentTab === "audit" && activeOrg && (
-          <AuditView activeOrg={activeOrg} onSessionInvalid={auth.handleSessionExpired} />
-        )}
-
-        <footer>
-          Checks measure browser round trips to the readiness endpoints. The usage worker has no health
-          endpoint.
-        </footer>
+          {activeOrg && canViewAudit && (
+            <div className="view-pane" hidden={currentTab !== "audit"}>
+              <AuditView
+                activeOrg={activeOrg}
+                tabState={tabState}
+                active={currentTab === "audit"}
+                activitySeq={activitySeq}
+                onSessionInvalid={auth.handleSessionExpired}
+              />
+            </div>
+          )}
+        </div>
       </main>
     </>
   );

@@ -1,0 +1,802 @@
+/* ============================================================================
+   WATI surfaces — glass panels, crimson + teal accents, liquid motion
+   All colors resolve from the tokens defined in styles.css (light + dark).
+   ========================================================================== */
+.wa {
+  --wa: var(--teal-text);
+  --wa-dim: var(--tint-teal);
+  --wa-line: var(--border);
+  --wa-muted: var(--muted);
+  --wa-deep: var(--input-bg);
+  --wa-fg: var(--text);
+  padding: 30px 0 56px;
+  color: var(--wa-fg);
+  overflow-wrap: anywhere;
+}
+.wa.wa-embedded {
+  padding: 0 0 20px;
+}
+.wa :is(button, a, summary, select, input, textarea) {
+  transition:
+    background var(--dur) var(--ease-smooth),
+    background-color var(--dur) var(--ease-smooth),
+    color 0.3s var(--ease-smooth),
+    border-color var(--dur) var(--ease-smooth),
+    box-shadow var(--dur) var(--ease-smooth),
+    transform 0.4s var(--ease-liquid);
+}
+.wa :is(button, a, summary, select, input, textarea):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--wa) 75%, transparent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--wa) 15%, transparent);
+}
+.wa svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  transition: transform 0.45s var(--ease-liquid), color 0.3s var(--ease-smooth);
+}
+.wa p,
+.wa small,
+.wa-foot,
+.wa-labels,
+.wa-actions > span:not(.wa-ok, .wa-bad) {
+  color: var(--wa-muted);
+  font-size: 13px;
+}
+.wa small {
+  display: block;
+  font-size: 12px;
+}
+.wa strong {
+  font-weight: 600;
+}
+.wa :is(button, a) {
+  font-size: 13px;
+  font-weight: 550;
+  color: inherit;
+  line-height: 1.4;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.wa button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+.wa :is(input:not([type="checkbox"]), select, textarea),
+.wa-modal :is(input:not([type="checkbox"]), select, textarea) {
+  background: var(--input-bg);
+  color: var(--wa-fg);
+  border: 1px solid var(--border-strong);
+  padding: 9px 12px;
+  border-radius: 11px;
+  font: inherit;
+  font-weight: 400;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  backdrop-filter: blur(12px);
+  transition: border-color var(--dur) var(--ease-smooth), box-shadow var(--dur) var(--ease-smooth),
+    background var(--dur) var(--ease-smooth);
+}
+.wa :is(input:not([type="checkbox"]), select, textarea):hover,
+.wa-modal :is(input:not([type="checkbox"]), select, textarea):hover {
+  border-color: color-mix(in srgb, var(--wa) 45%, transparent);
+}
+.wa :is(input:not([type="checkbox"]), select, textarea):focus,
+.wa-modal :is(input:not([type="checkbox"]), select, textarea):focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--wa) 70%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--wa) 15%, transparent);
+}
+.wa input:not([type="checkbox"]),
+.wa textarea,
+.wa-modal input:not([type="checkbox"]),
+.wa-modal textarea {
+  width: 100%;
+  cursor: text;
+}
+.wa textarea {
+  resize: vertical;
+}
+.wa input::placeholder,
+.wa textarea::placeholder {
+  color: color-mix(in srgb, var(--wa-muted) 85%, transparent);
+}
+.wa select {
+  appearance: auto;
+  font-size: 13px;
+  padding-right: 6px;
+}
+.wa-row,
+.wa-actions,
+.wa-brand,
+.wa-tools,
+.wa-notice,
+.wa-base,
+.wa-pager,
+.wa-check,
+.wa-pass,
+.wa-tabs,
+.wa-call summary,
+.wa a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.wa-row,
+.wa-actions,
+.wa-tools {
+  flex-wrap: wrap;
+}
+.wa-row,
+.wa-base {
+  justify-content: space-between;
+}
+.wa-title {
+  margin-bottom: 24px;
+  gap: 18px;
+}
+.wa-title h1 {
+  font-size: clamp(23px, 2.4vw, 29px);
+  margin-bottom: 4px;
+  background: linear-gradient(120deg, var(--text) 20%, color-mix(in srgb, var(--teal-bright) 75%, var(--text)) 65%, color-mix(in srgb, var(--crimson-bright) 70%, var(--text)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.wa-brand > svg {
+  width: 46px;
+  height: 46px;
+  background: var(--grad-brand);
+  color: #fff;
+  padding: 10px;
+  border-radius: 15px;
+  stroke-width: 1.8;
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--crimson) 30%, transparent);
+}
+.wa .wa-primary {
+  position: relative;
+  overflow: hidden;
+  background: var(--grad-brand);
+  padding: 0 16px;
+  color: #fff;
+  font-weight: 680;
+  min-height: 41px;
+  border-radius: 12px;
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--crimson) 30%, transparent);
+}
+.wa .wa-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.38) 50%, transparent 68%);
+  transform: translateX(-130%);
+  transition: transform 0.8s var(--ease-smooth);
+}
+.wa .wa-primary:hover::after { transform: translateX(130%); }
+.wa .wa-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 32px color-mix(in srgb, var(--crimson) 40%, transparent);
+}
+.wa .wa-link,
+.wa a {
+  color: var(--accent);
+  gap: 6px;
+  min-height: 32px;
+}
+.wa .wa-link:hover,
+.wa a:hover {
+  color: var(--crimson-bright);
+}
+.wa .wa-icon,
+.wa-modal .wa-icon {
+  min-width: 38px;
+  min-height: 38px;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  border-radius: 11px;
+  backdrop-filter: blur(12px);
+}
+.wa .wa-icon:hover,
+.wa-modal .wa-icon:hover,
+.wa-pager button:enabled:hover {
+  background: var(--panel-hover);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+.wa-error,
+.wa-notice {
+  padding: 12px 16px;
+  border-radius: 12px;
+  margin: 14px 0;
+}
+.wa-error {
+  color: var(--bad);
+  background: var(--tint-crimson);
+  border: 1px solid var(--line-crimson);
+  animation: rise 0.45s var(--ease-liquid) both;
+}
+.wa-notice {
+  color: var(--wa);
+  background: var(--wa-dim);
+  border: 1px solid var(--line-teal);
+  animation: rise 0.45s var(--ease-liquid) both;
+}
+.wa-notice button {
+  margin-left: auto;
+}
+.wa-empty {
+  padding: 52px 12px;
+  text-align: center;
+}
+.wa-empty > svg {
+  width: 34px;
+  height: 34px;
+  color: var(--wa);
+  animation: float 3.4s var(--ease-smooth) infinite alternate;
+}
+.wa-empty h2 {
+  margin: 12px 0 8px;
+}
+.wa-layout {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  align-items: start;
+  gap: 22px;
+}
+.wa-layout aside {
+  min-width: 0;
+  background: none;
+}
+.wa-layout aside h2 {
+  font-size: 15px;
+}
+.wa-layout aside > .wa-row {
+  color: var(--wa-muted);
+  font-size: 13px;
+  margin: 6px 6px 16px;
+}
+.wa-rail {
+  display: grid;
+  gap: 5px;
+  max-height: 72vh;
+  overflow-y: auto;
+  padding: 4px;
+  margin: 4px -4px;
+}
+.wa-rail button {
+  text-align: left;
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 13px 10px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+.wa-rail button:hover {
+  background: var(--panel);
+  border-color: var(--border);
+  transform: translateX(3px);
+}
+.wa-rail button[aria-pressed="true"] {
+  background: linear-gradient(120deg, var(--tint-crimson), var(--tint-teal));
+  border-color: color-mix(in srgb, var(--teal) 42%, transparent);
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--crimson) 14%, transparent), inset 0 1px 0 var(--sheen);
+}
+.wa-rail button[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 14%;
+  bottom: 14%;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--grad-brand);
+  animation: sweep-in 0.45s var(--ease-liquid) both;
+}
+.wa-rail .wa-avatar {
+  flex: 0 0 34px;
+  line-height: 34px;
+  color: var(--accent);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  text-align: center;
+  font-weight: 660;
+  transition: transform 0.45s var(--ease-liquid), background var(--dur) var(--ease-smooth),
+    color var(--dur) var(--ease-smooth);
+}
+.wa-rail button:hover .wa-avatar { transform: scale(1.06); }
+.wa-rail button[aria-pressed="true"] .wa-avatar {
+  background: var(--grad-brand);
+  border-color: transparent;
+  color: #fff;
+}
+.wa-rail button svg {
+  margin-left: auto;
+  color: var(--wa-muted);
+}
+.wa-rail button[aria-pressed="true"] svg { color: var(--wa); }
+.wa-rail small {
+  margin-top: 4px;
+  font-weight: 400;
+}
+.wa em {
+  color: var(--bad);
+  font-size: 12px;
+  font-style: normal;
+}
+.wa-mobile {
+  display: none;
+}
+.wa-work {
+  min-width: 0;
+  background: var(--panel);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--wa-line);
+  border-radius: 20px;
+  box-shadow: var(--shadow-soft), inset 0 1px 0 var(--sheen);
+}
+.wa-summary {
+  padding: 20px 23px 0;
+}
+.wa-summary h2 {
+  font-size: 21px;
+}
+.wa-base {
+  margin: 16px 0 6px;
+  background: var(--input-bg);
+  border: 1px solid var(--wa-line);
+  border-radius: 11px;
+  padding: 5px 13px;
+  font-size: 13px;
+  flex-wrap: wrap;
+  gap: 4px;
+  backdrop-filter: blur(12px);
+}
+.wa-base code,
+.wa-detail code {
+  color: var(--text-dim);
+}
+.wa-ok,
+.wa-bad,
+.wa-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--wa);
+}
+.wa-bad {
+  color: var(--bad);
+}
+.wa-status {
+  color: var(--warn);
+}
+.wa-ok:before,
+.wa-bad:before,
+.wa-status:before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+  animation: ping 2.6s var(--ease-smooth) infinite;
+}
+.wa-tabs {
+  gap: 25px;
+  border-bottom: 1px solid var(--wa-line);
+  padding: 0 22px;
+}
+.wa-tabs button {
+  position: relative;
+  color: var(--wa-muted);
+  padding: 0 1px;
+  min-height: 53px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.wa-tabs button:hover { color: var(--text); }
+.wa-tabs button[aria-pressed="true"] {
+  color: var(--wa);
+  border-color: transparent;
+}
+.wa-tabs .tab-indicator {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--grad-brand);
+}
+.wa-pane {
+  padding: 19px 22px;
+}
+.wa-tools {
+  gap: 9px;
+  margin-bottom: 18px;
+}
+.wa-tools > :first-child {
+  flex: 1;
+  min-width: 140px;
+}
+.wa-search {
+  position: relative;
+}
+.wa-search svg {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  color: var(--muted);
+}
+.wa-search input[type="search"] {
+  padding-left: 37px;
+  font-size: 13px;
+}
+.wa-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 95px 105px;
+  gap: 10px;
+  align-items: center;
+}
+.wa-labels {
+  padding: 0 0 9px;
+  font-size: 12px;
+}
+.wa-labels span:not(:first-child) {
+  text-align: center;
+}
+.wa-operation,
+.wa-call {
+  border-top: 1px solid var(--wa-line);
+}
+.wa-operation > .wa-grid {
+  min-height: 68px;
+}
+.wa-operation .wa-expand {
+  justify-content: flex-start;
+  min-width: 0;
+  gap: 12px;
+  text-align: left;
+  padding: 12px 0;
+  color: var(--text);
+}
+.wa-expand:hover strong,
+.wa-count:hover,
+.wa-call summary:hover {
+  color: var(--wa);
+}
+.wa-expand > svg,
+.wa-call summary svg {
+  width: 13px;
+  color: var(--muted);
+}
+.wa-expand[aria-expanded="true"] > svg,
+.wa-call[open] summary svg {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+.wa-expand > code {
+  flex: 0 0 53px;
+  padding: 4px 1px;
+  background: var(--panel-hover);
+  text-align: center;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 11px;
+  border: 1px solid var(--border);
+}
+.wa-expand > code[data-method="POST"] {
+  color: var(--crimson-text);
+  background: var(--tint-crimson);
+  border-color: var(--line-crimson);
+}
+.wa-expand > code[data-method="GET"] {
+  color: var(--teal-text);
+  background: var(--tint-teal);
+  border-color: var(--line-teal);
+}
+.wa-expand > code[data-method="DELETE"] {
+  color: var(--bad);
+  background: transparent;
+  border-color: var(--line-crimson);
+}
+.wa-expand span code {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--wa-muted);
+  font-weight: 400;
+}
+.wa .wa-limit {
+  background: var(--input-bg);
+  color: var(--text-dim);
+  border: 1px solid var(--border-strong);
+  min-height: 32px;
+  font-size: 12px;
+  border-radius: 11px;
+  backdrop-filter: blur(10px);
+}
+.wa-limit svg {
+  width: 12px;
+}
+.wa-limit:enabled:hover {
+  border-color: var(--line-teal);
+  color: var(--wa);
+  transform: translateY(-1px);
+}
+.wa-limit:disabled svg {
+  display: none;
+}
+.wa-count {
+  flex-direction: column;
+  gap: 0;
+}
+.wa-detail {
+  display: grid;
+  gap: 9px;
+  border-radius: 13px;
+  margin: 2px 0 15px;
+  padding: 14px 17px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  animation: rise 0.45s var(--ease-smooth) both;
+}
+.wa-detail > * {
+  min-width: 0;
+}
+.wa-detail > .wa-link {
+  justify-self: start;
+}
+.wa-detail pre {
+  padding: 14px;
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--code-fg);
+  font: 12px/1.6 var(--mono);
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.wa .wa-foot {
+  margin-top: 14px;
+  font-size: 12px;
+}
+.wa-pager {
+  justify-content: flex-end;
+  border-top: 1px solid var(--wa-line);
+  padding-top: 12px;
+  color: var(--wa-muted);
+  font-size: 12px;
+}
+.wa-pager button {
+  padding: 0 10px;
+  color: var(--accent);
+  border-radius: 9px;
+}
+.wa-modal {
+  --wa: var(--teal-text);
+  --wa-dim: var(--tint-teal);
+  --wa-line: var(--border);
+  --wa-muted: var(--muted);
+  --wa-deep: var(--input-bg);
+  --wa-fg: var(--text);
+  width: min(470px, 92vw);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--panel-solid) 84%, transparent);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  max-height: 90dvh;
+  border-radius: 22px;
+  padding: 24px;
+  color: var(--wa-fg);
+  box-shadow: var(--shadow), inset 0 1px 0 var(--sheen);
+  animation: modal-in 0.5s var(--ease-liquid) both;
+}
+.wa-modal::backdrop {
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: fade-in 0.3s var(--ease-smooth) both;
+}
+.wa-modal form,
+.wa-modal label {
+  display: grid;
+  gap: 12px;
+}
+.wa-modal form {
+  margin-top: 16px;
+}
+.wa-modal label {
+  font-size: 13px;
+  font-weight: 550;
+  gap: 6px;
+}
+.wa-modal .wa-pass {
+  margin-top: -6px;
+  gap: 6px;
+}
+.wa-pass button {
+  min-width: 36px;
+}
+.wa-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.wa-template-search {
+  margin: 17px 0;
+}
+.wa-template {
+  padding: 18px 0;
+  border-top: 1px solid var(--wa-line);
+}
+.wa-template > .wa-row:last-child {
+  color: var(--wa-muted);
+  font-size: 12px;
+}
+.wa-message {
+  white-space: pre-wrap;
+  background: linear-gradient(140deg, var(--tint-teal), color-mix(in srgb, var(--crimson) 8%, transparent));
+  border: 1px solid var(--line-teal);
+  border-radius: 4px 16px 16px;
+  padding: 12px 15px;
+  width: fit-content;
+  max-width: min(90%, 490px);
+  margin: 14px 0 8px;
+  color: var(--text);
+  box-shadow: var(--shadow-soft);
+  animation: card-in 0.5s var(--ease-liquid) both;
+}
+.wa-check {
+  font-size: 13px;
+  gap: 6px;
+}
+.wa-call summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 15px 0;
+  font-size: 13px;
+}
+.wa-call summary::-webkit-details-marker {
+  display: none;
+}
+.wa-call time {
+  margin-left: auto;
+  color: var(--wa-muted);
+  font-size: 12px;
+}
+.wa-call[open] .wa-detail { animation: rise 0.45s var(--ease-smooth) both; }
+
+@keyframes float {
+  from { transform: translateY(0); }
+  to { transform: translateY(-7px); }
+}
+
+@media (max-width: 960px) {
+  .wa-layout {
+    grid-template-columns: 1fr;
+  }
+  .wa-layout aside {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+  .wa-layout aside > .wa-row {
+    margin: 0;
+  }
+  .wa-mobile {
+    display: block;
+    flex: 1;
+  }
+  .wa-rail,
+  .wa-layout aside input {
+    display: none;
+  }
+}
+@media (max-width: 650px) {
+  .wa {
+    padding-top: 18px;
+  }
+  .wa-brand > svg {
+    display: none;
+  }
+  .wa-title .wa-actions {
+    flex: 1 1 auto;
+    min-width: min(100%, 225px);
+    justify-content: flex-end;
+  }
+  .wa-title {
+    margin-bottom: 15px;
+  }
+  .wa-layout {
+    gap: 12px;
+  }
+  .wa-summary,
+  .wa-tabs,
+  .wa-pane {
+    padding-inline: 13px;
+  }
+  .wa-tabs {
+    gap: 0;
+    justify-content: space-between;
+  }
+  .wa-tabs button {
+    font-size: 12px;
+    min-height: 45px;
+  }
+  .wa-tabs svg {
+    display: none;
+  }
+  .wa-grid {
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+  }
+  .wa-grid .wa-expand {
+    grid-column: 1 / -1;
+    padding: 14px 0 0;
+    gap: 7px;
+  }
+  .wa-labels :not(:first-child) {
+    display: none;
+  }
+  .wa-operation > .wa-grid {
+    padding-bottom: 11px;
+  }
+  .wa-count {
+    flex-direction: row;
+    justify-self: start;
+    gap: 4px;
+    margin-left: 20px;
+    min-height: 34px;
+  }
+  .wa-count:after {
+    content: "calls · 24h";
+    color: var(--wa-muted);
+    font-weight: 400;
+    font-size: 12px;
+  }
+  .wa .wa-limit {
+    padding-inline: 10px;
+  }
+  .wa-expand span code {
+    font-size: 11px;
+  }
+  .wa-base,
+  .wa-detail {
+    font-size: 12px;
+    padding: 10px;
+  }
+  .wa-detail pre {
+    padding: 8px;
+    font-size: 11px;
+  }
+  .wa-tools > .wa-search {
+    flex-basis: 100%;
+  }
+  .wa-tools select {
+    flex: 1;
+    max-width: 100%;
+  }
+  .wa-call summary {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .wa-call time {
+    margin-left: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wa * {
+    transition: none !important;
+  }
+}

@@ -1,4 +1,8 @@
 use crate::{
+    analytics::{
+        GatewayRequestLogEntry, extract_wati_template_name, inspect_wati_response,
+        normalize_route_path, spawn_record_request_log,
+    },
     config::GatewayConfig,
     database::Database,
     dragonfly::DragonflyClient,
@@ -9,7 +13,7 @@ use crate::{
     },
 };
 use apiman_shared::{
-    crypto::{CredentialAad, hash_api_key},
+    crypto::{CredentialAad, hash_api_key, hash_app_password},
     http::{ApiError, RequestIds},
     ssrf::{join_upstream_url, resolve_and_check_ssrf, validate_base_url},
 };
@@ -68,6 +72,10 @@ impl ConcurrencyLimiter {
         }
     }
 
+    pub async fn drain(&self, capacity: usize) {
+        let _permits = self.global.acquire_many(capacity as u32).await;
+    }
+
     pub fn try_acquire(
         &self,
         organization_id: Uuid,
@@ -111,6 +119,7 @@ impl Stream for ReceiverBodyStream {
 pub(crate) struct ApiKeyContextRow {
     pub(crate) key_id: Uuid,
     pub(crate) application_id: Uuid,
+    pub(crate) application_slug: String,
     pub(crate) environment_id: Uuid,
     pub(crate) key_status: String,
     pub(crate) expires_at: Option<OffsetDateTime>,
@@ -156,6 +165,7 @@ pub async fn transparent_proxy_root(
         state,
         ids,
         provider,
+        None,
         String::new(),
         method,
         uri,
@@ -174,7 +184,74 @@ pub async fn transparent_proxy_path(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    handle_transparent_proxy(state, ids, provider, path, method, uri, headers, body).await
+    handle_transparent_proxy(state, ids, provider, None, path, method, uri, headers, body).await
+}
+
+pub async fn transparent_proxy_app_root(
+    State(state): State<GatewayState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((provider, app_slug)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if matches!(provider.as_str(), "api" | "health") || !is_valid_provider_slug(&app_slug) {
+        return ApiError::NotFound.response(ids);
+    }
+    handle_transparent_proxy(
+        state,
+        ids,
+        provider,
+        Some(app_slug),
+        String::new(),
+        method,
+        uri,
+        headers,
+        body,
+    )
+    .await
+}
+
+fn strip_app_proxy_prefix(provider: &str, path: String) -> String {
+    // Displayed app gateway URLs use `/{provider}/{app}/api/...`; strip the `/api/`
+    // prefix for non-WATI providers whose upstream APIs do not begin with `/api/`.
+    if provider != "wati" {
+        if let Some(rest) = path.strip_prefix("api/") {
+            return rest.to_owned();
+        }
+        if path == "api" {
+            return String::new();
+        }
+    }
+    path
+}
+
+pub async fn transparent_proxy_app_path(
+    State(state): State<GatewayState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((provider, app_slug, path)): Path<(String, String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if matches!(provider.as_str(), "api" | "health") || !is_valid_provider_slug(&app_slug) {
+        return ApiError::NotFound.response(ids);
+    }
+    let upstream_path = strip_app_proxy_prefix(&provider, path);
+    handle_transparent_proxy(
+        state,
+        ids,
+        provider,
+        Some(app_slug),
+        upstream_path,
+        method,
+        uri,
+        headers,
+        body,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -182,12 +259,14 @@ async fn handle_transparent_proxy(
     state: GatewayState,
     ids: RequestIds,
     provider: String,
+    app_slug: Option<String>,
     suffix_path: String,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let call_started = Instant::now();
     if !is_supported_proxy_method(&method) {
         return method_not_allowed_with_allow(ids, PROXY_ALLOWED_METHODS_HEADER);
     }
@@ -195,30 +274,106 @@ async fn handle_transparent_proxy(
         return ApiError::NotFound.response(ids);
     }
 
-    let key_ctx = match authenticate_api_key(&state, ids, &headers).await {
-        Ok(ctx) => ctx,
-        Err(response) => return response,
+    let key_ctx = if let Some(ref target_app) = app_slug {
+        match authenticate_app_scoped_credential(&state, ids, &headers, target_app).await {
+            Ok(ctx) => ctx,
+            Err(response) => return response,
+        }
+    } else {
+        match authenticate_api_key(&state, ids, &headers).await {
+            Ok(ctx) => ctx,
+            Err(response) => return response,
+        }
     };
+    let operation = if provider == "wati" {
+        apiman_shared::wati::find(method.as_str(), &suffix_path)
+    } else {
+        None
+    };
+    // Keep phone numbers, message IDs and other path parameters out of analytics.
+    let route_path = if provider == "wati" {
+        operation.map_or("/other", |op| op.path).to_owned()
+    } else {
+        normalize_route_path(&suffix_path)
+    };
+    let initial_template = if provider == "wati" {
+        extract_wati_template_name(&uri, b"")
+    } else {
+        None
+    };
+
     if !has_proxy_scope(&key_ctx.scopes, &provider) {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            None,
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &ApiError::ScopeDenied,
+            call_started,
+        );
         return ApiError::ScopeDenied.response(ids);
     }
 
     match check_content_length(&headers, state.config.max_request_body_bytes) {
         Ok(()) => {}
-        Err(err) => return err.response(ids),
+        Err(err) => {
+            emit_api_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                None,
+                &provider,
+                &method,
+                &route_path,
+                initial_template,
+                &err,
+                call_started,
+            );
+            return err.response(ids);
+        }
     }
 
     let Some((global_permit, org_permit)) = state.limiter.try_acquire(key_ctx.organization_id)
     else {
-        return ApiError::ConcurrencyLimited {
+        let err = ApiError::ConcurrencyLimited {
             retry_after_secs: 1,
-        }
-        .response(ids);
+        };
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            None,
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &err,
+            call_started,
+        );
+        return err.response(ids);
     };
 
     let requested_connection_id = match extract_connection_id(&headers) {
         Ok(id) => id,
-        Err(err) => return err.response(ids),
+        Err(err) => {
+            emit_api_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                None,
+                &provider,
+                &method,
+                &route_path,
+                initial_template,
+                &err,
+                call_started,
+            );
+            return err.response(ids);
+        }
     };
 
     let selected = match resolve_provider_connection(
@@ -231,13 +386,53 @@ async fn handle_transparent_proxy(
     .await
     {
         Ok(conn) => conn,
-        Err(response) => return response,
+        Err(response) => {
+            emit_status_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                None,
+                &provider,
+                &method,
+                &route_path,
+                initial_template,
+                response.status(),
+                "CONNECTION_RESOLUTION_FAILED",
+                "Failed to resolve provider connection",
+                call_started,
+            );
+            return response;
+        }
     };
 
     if !capability_enabled(&selected.capabilities, "transparent_proxy") {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &ApiError::UnsupportedCapability,
+            call_started,
+        );
         return ApiError::UnsupportedCapability.response(ids);
     }
     if requests_sse(&headers) && !capability_enabled(&selected.capabilities, "streaming") {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &ApiError::UnsupportedCapability,
+            call_started,
+        );
         return ApiError::UnsupportedCapability.response(ids);
     }
 
@@ -251,6 +446,20 @@ async fn handle_transparent_proxy(
     )
     .await
     {
+        emit_status_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            response.status(),
+            "GATEWAY_ROUTE_DENIED",
+            "Gateway route check failed",
+            call_started,
+        );
         return response;
     }
 
@@ -259,19 +468,116 @@ async fn handle_transparent_proxy(
         .as_deref()
         .or(selected.default_base_url.as_deref())
     else {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &ApiError::ProviderDisabled,
+            call_started,
+        );
         return ApiError::ProviderDisabled.response(ids);
     };
     let allow_loopback = state.config.allow_loopback_upstreams;
     let Ok(base_url) = validate_base_url(raw_base, allow_loopback) else {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &ApiError::ProviderDisabled,
+            call_started,
+        );
         return ApiError::ProviderDisabled.response(ids);
     };
+    let base_url = if provider == "wati" {
+        // Axum already decoded the path once. Reject ambiguous double encodings.
+        if suffix_path.contains('%') {
+            emit_api_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                initial_template,
+                &ApiError::BadRequest,
+                call_started,
+            );
+            return ApiError::BadRequest.response(ids);
+        }
+        apiman_shared::wati::base_for(base_url, &suffix_path)
+    } else {
+        base_url
+    };
+    // Upstream credential administration is never an application operation.
+    if provider == "wati"
+        && suffix_path
+            .trim_matches('/')
+            .split('/')
+            .any(|p| p.eq_ignore_ascii_case("rotateToken"))
+    {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &ApiError::RouteDenied,
+            call_started,
+        );
+        return ApiError::RouteDenied.response(ids);
+    }
     let Ok(upstream_url) = join_upstream_url(&base_url, &suffix_path, uri.query()) else {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            initial_template,
+            &ApiError::BadRequest,
+            call_started,
+        );
         return ApiError::BadRequest.response(ids);
     };
 
     let body_bytes = match to_bytes(body, state.config.max_request_body_bytes).await {
         Ok(bytes) => bytes,
-        Err(_) => return ApiError::PayloadTooLarge.response(ids),
+        Err(_) => {
+            emit_api_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                initial_template,
+                &ApiError::PayloadTooLarge,
+                call_started,
+            );
+            return ApiError::PayloadTooLarge.response(ids);
+        }
+    };
+    let template_name = if provider == "wati" {
+        extract_wati_template_name(&uri, &body_bytes)
+    } else {
+        None
     };
 
     let transparent_model = extract_transparent_model(&body_bytes);
@@ -287,6 +593,18 @@ async fn handle_transparent_proxy(
     )
     .await
     {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            template_name,
+            &err,
+            call_started,
+        );
         return err.response(ids);
     }
 
@@ -296,11 +614,26 @@ async fn handle_transparent_proxy(
         key_ctx.key_id,
         key_ctx.application_id,
         selected.connection_id,
+        operation.map(|op| op.id),
     )
     .await
     {
         Ok(list) => list,
-        Err(err) => return err.response(ids),
+        Err(err) => {
+            emit_api_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                template_name,
+                &err,
+                call_started,
+            );
+            return err.response(ids);
+        }
     };
 
     if let Err(err) = enforce_dragonfly_limits(
@@ -310,6 +643,18 @@ async fn handle_transparent_proxy(
     )
     .await
     {
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            template_name,
+            &err,
+            call_started,
+        );
         return err.response(ids);
     }
 
@@ -327,13 +672,41 @@ async fn handle_transparent_proxy(
     .await
     {
         Ok(handles) => handles,
-        Err(err) => return err.response(ids),
+        Err(err) => {
+            emit_api_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                template_name,
+                &err,
+                call_started,
+            );
+            return err.response(ids);
+        }
     };
 
     let client = match build_pinned_client(&state, ids, &upstream_url, allow_loopback).await {
         Ok(client) => client,
         Err(response) => {
             reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            emit_status_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                template_name,
+                response.status(),
+                "UPSTREAM_BLOCKED",
+                "Upstream SSRF check or client creation failed",
+                call_started,
+            );
             return response;
         }
     };
@@ -342,6 +715,20 @@ async fn handle_transparent_proxy(
         Ok(secret) => secret,
         Err(response) => {
             reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            emit_status_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                template_name,
+                response.status(),
+                "CREDENTIAL_DECRYPTION_FAILED",
+                "Failed to decrypt provider connection credential",
+                call_started,
+            );
             return response;
         }
     };
@@ -349,6 +736,18 @@ async fn handle_transparent_proxy(
     let Ok(req_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
         drop(secret);
         reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+        emit_api_error_log(
+            &state,
+            ids,
+            &key_ctx,
+            Some(selected.connection_id),
+            &provider,
+            &method,
+            &route_path,
+            template_name,
+            &ApiError::MethodNotAllowed,
+            call_started,
+        );
         return ApiError::MethodNotAllowed.response(ids);
     };
 
@@ -373,6 +772,18 @@ async fn handle_transparent_proxy(
         Err(err) => {
             drop(secret);
             reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+            emit_api_error_log(
+                &state,
+                ids,
+                &key_ctx,
+                Some(selected.connection_id),
+                &provider,
+                &method,
+                &route_path,
+                template_name,
+                &err,
+                call_started,
+            );
             return err.response(ids);
         }
     };
@@ -388,6 +799,18 @@ async fn handle_transparent_proxy(
             Ok(Ok(resp)) => resp,
             Ok(Err(_)) => {
                 reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
+                emit_api_error_log(
+                    &state,
+                    ids,
+                    &key_ctx,
+                    Some(selected.connection_id),
+                    &provider,
+                    &method,
+                    &route_path,
+                    template_name,
+                    &ApiError::UpstreamUnavailable,
+                    call_started,
+                );
                 return ApiError::UpstreamUnavailable.response(ids);
             }
             Err(_) => {
@@ -397,6 +820,18 @@ async fn handle_transparent_proxy(
                     BudgetOutcome::SettledEstimated,
                 )
                 .await;
+                emit_api_error_log(
+                    &state,
+                    ids,
+                    &key_ctx,
+                    Some(selected.connection_id),
+                    &provider,
+                    &method,
+                    &route_path,
+                    template_name,
+                    &ApiError::UpstreamTimeout,
+                    call_started,
+                );
                 return ApiError::UpstreamTimeout.response(ids);
             }
         };
@@ -405,6 +840,11 @@ async fn handle_transparent_proxy(
     spawn_touch_api_key_last_used(state.db.pool().clone(), key_ctx.key_id);
 
     let upstream_status = upstream_response.status().as_u16();
+    let upstream_content_type = upstream_response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let status = StatusCode::from_u16(upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
 
     tracing::info!(
@@ -429,6 +869,24 @@ async fn handle_transparent_proxy(
     let stream_idle_timeout = state.config.stream_idle_timeout;
     let max_stream_duration = state.config.max_stream_duration;
     let pool_for_budget = state.db.pool().clone();
+    let analytics_ctx = StreamAnalyticsContext {
+        organization_id: key_ctx.organization_id,
+        application_id: key_ctx.application_id,
+        application_slug: key_ctx.application_slug,
+        environment_id: key_ctx.environment_id,
+        api_key_id: key_ctx.key_id,
+        provider_connection_id: selected.connection_id,
+        request_id: ids.request_id,
+        correlation_id: ids.correlation_id,
+        provider_slug: provider,
+        method: method.to_string(),
+        route_path,
+        template_name,
+        http_status: status.as_u16(),
+        upstream_status,
+        content_type: upstream_content_type,
+        call_started,
+    };
     tokio::spawn(async move {
         pump_upstream_body(
             upstream_response,
@@ -439,6 +897,7 @@ async fn handle_transparent_proxy(
             max_stream_duration,
             pool_for_budget,
             reservations,
+            analytics_ctx,
         )
         .await;
     });
@@ -447,6 +906,96 @@ async fn handle_transparent_proxy(
     let mut response = (status, body).into_response();
     *response.headers_mut() = response_headers;
     response
+}
+
+struct StreamAnalyticsContext {
+    organization_id: Uuid,
+    application_id: Uuid,
+    application_slug: String,
+    environment_id: Uuid,
+    api_key_id: Uuid,
+    provider_connection_id: Uuid,
+    request_id: Uuid,
+    correlation_id: Uuid,
+    provider_slug: String,
+    method: String,
+    route_path: String,
+    template_name: Option<String>,
+    http_status: u16,
+    upstream_status: u16,
+    content_type: Option<String>,
+    call_started: Instant,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_api_error_log(
+    state: &GatewayState,
+    ids: RequestIds,
+    key_ctx: &ApiKeyContextRow,
+    provider_connection_id: Option<Uuid>,
+    provider: &str,
+    method: &Method,
+    route_path: &str,
+    template_name: Option<String>,
+    err: &ApiError,
+    call_started: Instant,
+) {
+    let (status, code) = err.status_and_code();
+    emit_status_error_log(
+        state,
+        ids,
+        key_ctx,
+        provider_connection_id,
+        provider,
+        method,
+        route_path,
+        template_name,
+        status,
+        code,
+        code,
+        call_started,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_status_error_log(
+    state: &GatewayState,
+    ids: RequestIds,
+    key_ctx: &ApiKeyContextRow,
+    provider_connection_id: Option<Uuid>,
+    provider: &str,
+    method: &Method,
+    route_path: &str,
+    template_name: Option<String>,
+    status: StatusCode,
+    error_code: &str,
+    failure_reason: &str,
+    call_started: Instant,
+) {
+    spawn_record_request_log(
+        state.db.pool().clone(),
+        GatewayRequestLogEntry {
+            organization_id: key_ctx.organization_id,
+            application_id: key_ctx.application_id,
+            environment_id: Some(key_ctx.environment_id),
+            api_key_id: Some(key_ctx.key_id),
+            provider_connection_id,
+            request_id: ids.request_id,
+            correlation_id: ids.correlation_id,
+            provider_slug: provider.to_owned(),
+            application_slug: key_ctx.application_slug.clone(),
+            mode: "transparent",
+            method: method.to_string(),
+            route_path: route_path.to_owned(),
+            template_name,
+            http_status: status.as_u16(),
+            upstream_status: None,
+            success: false,
+            error_code: Some(error_code.to_owned()),
+            failure_reason: Some(failure_reason.to_owned()),
+            latency_ms: i32::try_from(call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -459,11 +1008,26 @@ async fn pump_upstream_body(
     max_stream_duration: Duration,
     pool: sqlx::PgPool,
     reservations: Vec<BudgetReservationHandle>,
+    analytics_ctx: StreamAnalyticsContext,
 ) {
+    const MAX_WATI_INSPECT_BYTES: usize = 32 * 1024;
+    let is_sse = analytics_ctx
+        .content_type
+        .as_deref()
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+    let inspect_body = analytics_ctx.provider_slug == "wati" && !is_sse;
+    let mut preview: Vec<u8> = if inspect_body {
+        Vec::with_capacity(1024)
+    } else {
+        Vec::new()
+    };
+    let mut stream_err: Option<(&'static str, &'static str)> = None;
+
     let deadline = tokio::time::Instant::now() + max_stream_duration;
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
+            stream_err = Some(("UPSTREAM_TIMEOUT", "Max stream duration exceeded"));
             let _ = tx.try_send(Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "max stream duration exceeded",
@@ -476,16 +1040,23 @@ async fn pump_upstream_body(
                 if chunk.is_empty() {
                     continue;
                 }
+                if inspect_body && preview.len() < MAX_WATI_INSPECT_BYTES {
+                    let take = (MAX_WATI_INSPECT_BYTES - preview.len()).min(chunk.len());
+                    preview.extend_from_slice(&chunk[..take]);
+                }
                 if tx.send(Ok(chunk)).await.is_err() {
+                    stream_err = Some(("CLIENT_DISCONNECTED", "Client closed connection"));
                     break;
                 }
             }
             Ok(Ok(None)) => break,
             Ok(Err(_)) => {
+                stream_err = Some(("UPSTREAM_UNAVAILABLE", "Upstream stream error"));
                 let _ = tx.try_send(Err(std::io::Error::other("upstream stream error")));
                 break;
             }
             Err(_) => {
+                stream_err = Some(("UPSTREAM_TIMEOUT", "Upstream stream timeout"));
                 let _ = tx.try_send(Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "upstream stream timeout",
@@ -495,6 +1066,50 @@ async fn pump_upstream_body(
         }
     }
     reconcile_budgets(&pool, &reservations, BudgetOutcome::SettledEstimated).await;
+
+    let (success, error_code, failure_reason) = if let Some((code, reason)) = stream_err {
+        (false, Some(code.to_owned()), Some(reason.to_owned()))
+    } else if inspect_body {
+        inspect_wati_response(
+            analytics_ctx.upstream_status,
+            analytics_ctx.content_type.as_deref(),
+            &preview,
+        )
+    } else if (200..300).contains(&analytics_ctx.upstream_status) {
+        (true, None, None)
+    } else {
+        (
+            false,
+            Some(format!("UPSTREAM_HTTP_{}", analytics_ctx.upstream_status)),
+            Some(format!("HTTP {}", analytics_ctx.upstream_status)),
+        )
+    };
+
+    spawn_record_request_log(
+        pool,
+        GatewayRequestLogEntry {
+            organization_id: analytics_ctx.organization_id,
+            application_id: analytics_ctx.application_id,
+            environment_id: Some(analytics_ctx.environment_id),
+            api_key_id: Some(analytics_ctx.api_key_id),
+            provider_connection_id: Some(analytics_ctx.provider_connection_id),
+            request_id: analytics_ctx.request_id,
+            correlation_id: analytics_ctx.correlation_id,
+            provider_slug: analytics_ctx.provider_slug,
+            application_slug: analytics_ctx.application_slug,
+            mode: "transparent",
+            method: analytics_ctx.method,
+            route_path: analytics_ctx.route_path,
+            template_name: analytics_ctx.template_name,
+            http_status: analytics_ctx.http_status,
+            upstream_status: Some(analytics_ctx.upstream_status),
+            success,
+            error_code,
+            failure_reason,
+            latency_ms: i32::try_from(analytics_ctx.call_started.elapsed().as_millis())
+                .unwrap_or(i32::MAX),
+        },
+    );
 }
 
 pub(crate) async fn authenticate_api_key(
@@ -502,19 +1117,81 @@ pub(crate) async fn authenticate_api_key(
     ids: RequestIds,
     headers: &HeaderMap,
 ) -> Result<ApiKeyContextRow, Response> {
-    let raw_api_key = match extract_api_key(headers) {
+    let raw_api_key = match extract_bearer_or_api_key(headers, true) {
         Ok(key) => key,
         Err(err) => return Err(err.response(ids)),
     };
     let key_hash = hash_api_key(raw_api_key.as_str(), &state.config.api_key_pepper);
     drop(raw_api_key);
+    lookup_key_context_by_hashes(state, ids, &[key_hash]).await
+}
 
-    let key_row: Option<ApiKeyContextRow> = match timeout(
+async fn authenticate_app_scoped_credential(
+    state: &GatewayState,
+    ids: RequestIds,
+    headers: &HeaderMap,
+    app_slug: &str,
+) -> Result<ApiKeyContextRow, Response> {
+    let raw_token = match extract_bearer_or_api_key(headers, false) {
+        Ok(tok) => tok,
+        Err(err) => return Err(err.response(ids)),
+    };
+    if raw_token.starts_with("apm_") {
+        let key_hash = hash_api_key(raw_token.as_str(), &state.config.api_key_pepper);
+        drop(raw_token);
+        let ctx = lookup_key_context_by_hashes(state, ids, &[key_hash]).await?;
+        if ctx.application_slug != app_slug {
+            return Err(ApiError::Forbidden.response(ids));
+        }
+        return Ok(ctx);
+    }
+
+    if raw_token.len() < 8 {
+        return Err(ApiError::InvalidApiKey.response(ids));
+    }
+
+    let app_ids: Vec<Uuid> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_scalar(
+            "SELECT id FROM applications WHERE slug = $1 AND status = 'active' AND deleted_at IS NULL",
+        )
+            .bind(app_slug)
+            .fetch_all(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable.response(ids)),
+    };
+    if app_ids.is_empty() {
+        return Err(ApiError::InvalidApiKey.response(ids));
+    }
+
+    let candidate_hashes: Vec<String> = app_ids
+        .iter()
+        .map(|app_id| hash_app_password(*app_id, raw_token.as_str(), &state.config.api_key_pepper))
+        .collect();
+    drop(raw_token);
+
+    let ctx = lookup_key_context_by_hashes(state, ids, &candidate_hashes).await?;
+    if ctx.application_slug != app_slug {
+        return Err(ApiError::Forbidden.response(ids));
+    }
+    Ok(ctx)
+}
+
+async fn lookup_key_context_by_hashes(
+    state: &GatewayState,
+    ids: RequestIds,
+    hashes: &[String],
+) -> Result<ApiKeyContextRow, Response> {
+    let mut key_rows: Vec<ApiKeyContextRow> = match timeout(
         DB_QUERY_TIMEOUT,
         sqlx::query_as::<_, ApiKeyContextRow>(
             "SELECT
                 k.id AS key_id,
                 k.application_id,
+                a.slug AS application_slug,
                 k.environment_id,
                 k.status AS key_status,
                 k.expires_at,
@@ -530,10 +1207,12 @@ pub(crate) async fn authenticate_api_key(
                ON a.id = k.application_id
              JOIN organizations AS o
                ON o.id = a.organization_id
-             WHERE k.key_hash = $1",
+             WHERE k.key_hash = ANY($1)
+               AND a.deleted_at IS NULL
+             LIMIT 2",
         )
-        .bind(&key_hash)
-        .fetch_optional(state.db.pool()),
+        .bind(hashes)
+        .fetch_all(state.db.pool()),
     )
     .await
     {
@@ -541,7 +1220,11 @@ pub(crate) async fn authenticate_api_key(
         Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable.response(ids)),
     };
 
-    let Some(key_ctx) = key_row else {
+    // App slugs are tenant-local. Never pick an arbitrary tenant on a password collision.
+    if key_rows.len() != 1 {
+        return Err(ApiError::InvalidApiKey.response(ids));
+    }
+    let Some(key_ctx) = key_rows.pop() else {
         return Err(ApiError::InvalidApiKey.response(ids));
     };
     if key_ctx.key_status != "active"
@@ -728,6 +1411,7 @@ pub(crate) async fn build_pinned_client(
         .unwrap_or(host);
 
     let mut client_builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(state.config.connect_timeout);
     if normalized_host.parse::<IpAddr>().is_err() {
@@ -848,7 +1532,15 @@ pub(crate) fn is_valid_provider_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+#[cfg(test)]
 pub(crate) fn extract_api_key(headers: &HeaderMap) -> Result<Zeroizing<String>, ApiError> {
+    extract_bearer_or_api_key(headers, true)
+}
+
+fn extract_bearer_or_api_key(
+    headers: &HeaderMap,
+    require_apm_prefix: bool,
+) -> Result<Zeroizing<String>, ApiError> {
     let auth_values: Vec<&HeaderValue> = headers.get_all(header::AUTHORIZATION).iter().collect();
     let api_key_values: Vec<&HeaderValue> = headers.get_all("x-api-key").iter().collect();
 
@@ -881,7 +1573,7 @@ pub(crate) fn extract_api_key(headers: &HeaderMap) -> Result<Zeroizing<String>, 
 
     if token.is_empty()
         || token.len() > 256
-        || !token.starts_with("apm_")
+        || (require_apm_prefix && !token.starts_with("apm_"))
         || token.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(ApiError::InvalidApiKey);
@@ -1059,6 +1751,13 @@ mod tests {
             HeaderValue::from_static("Bearer sk-not-apiman"),
         );
         assert!(extract_api_key(&wrong_prefix).is_err());
+        assert_eq!(
+            extract_bearer_or_api_key(&wrong_prefix, false)
+                .unwrap()
+                .as_str(),
+            "sk-not-apiman"
+        );
+        assert!(extract_api_key(&wrong_prefix).is_err());
     }
 
     #[test]
@@ -1115,5 +1814,25 @@ mod tests {
         drop(p1);
         let p4 = limiter.try_acquire(org_a).unwrap();
         drop((p2, p3, p4));
+    }
+
+    #[test]
+    fn strips_api_prefix_for_non_wati_app_proxy_routes() {
+        assert_eq!(
+            strip_app_proxy_prefix("gemini", "api/v1beta/models".to_owned()),
+            "v1beta/models"
+        );
+        assert_eq!(
+            strip_app_proxy_prefix("groq", "api/v1/chat/completions".to_owned()),
+            "v1/chat/completions"
+        );
+        assert_eq!(
+            strip_app_proxy_prefix("groq", "v1/models".to_owned()),
+            "v1/models"
+        );
+        assert_eq!(
+            strip_app_proxy_prefix("wati", "api/v1/sendTemplateMessage".to_owned()),
+            "api/v1/sendTemplateMessage"
+        );
     }
 }

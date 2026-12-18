@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlencode
 from uuid import uuid4
 
 
@@ -26,7 +27,12 @@ def request(port, path, method="GET", body=None, headers=None):
     try:
         conn.request(method, path, body=body, headers=headers or {})
         response = conn.getresponse()
-        return response.status, response.headers, response.read(16384)
+        # The complete WATI operation catalog exceeds the API request body cap.
+        max_bytes = 128 * 1024
+        payload = response.read(max_bytes + 1)
+        if len(payload) > max_bytes:
+            raise AssertionError("Unexpectedly large management test response")
+        return response.status, response.headers, payload
     finally:
         conn.close()
 
@@ -333,7 +339,7 @@ class ManagementTest(unittest.TestCase):
             ]
 
         self.assertEqual(schema("legacy"), schema("reference"))
-        self.assertEqual(self.sql("SELECT count(*) FROM providers", "legacy"), "6")
+        self.assertEqual(self.sql("SELECT count(*) FROM providers", "legacy"), "7")
         history = self.sql(
             "COPY (SELECT version, description, success, checksum, -1 "
             "FROM public._sqlx_migrations ORDER BY version) TO STDOUT",
@@ -1462,13 +1468,13 @@ class ManagementTest(unittest.TestCase):
             _, _, dev_session, dev_tok = self.login(port, "dev@vault.test", dev_pw)
             dev_csrf = dev_session["csrf_token"]
 
-            # 1. Six-provider catalog returned.
+            # 1. Seven-provider catalog returned.
             c, catalog = api("/api/v1/providers", "GET", owner_tok)
             self.assertEqual(c, 200)
             slugs = {item["slug"] for item in catalog["items"]}
             self.assertEqual(
                 slugs,
-                {"wati", "openrouter", "sarvam", "gemini", "openai", "openai-compatible"},
+                {"wati", "openrouter", "sarvam", "gemini", "groq", "openai", "openai-compatible"},
             )
 
             # 2. SSRF blocks metadata IP and http:// non-loopback.
@@ -2043,17 +2049,622 @@ class ManagementTest(unittest.TestCase):
         ]:
             self.assertIn(expected_action, actions)
 
+    def test_provider_apps_password_and_analytics_rbac(self):
+        self.sql("CREATE DATABASE pa_db")
+        url = self.url.replace("/postgres?", "/pa_db?")
+        owner_pw = "PaOwnerPass#2026"
+        dev_pw = "PaDevPass#2026"
+        analyst_pw = "PaAnalystPass#2026"
+        app_pw_1 = "IpReportPass#111"
+        app_pw_2 = "IpReportPass#222"
+        master_key = secrets.token_hex(32)
+        wati_secret = "wati-token-" + secrets.token_hex(12)
+
+        boot = self.run_cli(
+            "bootstrap-admin",
+            "--stdin-json",
+            stdin_text=json.dumps(
+                {
+                    "organization_name": "PA Org A",
+                    "organization_slug": "pa-org-a",
+                    "email": "owner@pa.test",
+                    "display_name": "PA Owner",
+                    "password": owner_pw,
+                }
+            ),
+            DATABASE_URL=url,
+        )
+        self.assertEqual(boot.returncode, 0, boot.stderr)
+
+        with self.service(
+            DATABASE_URL=url,
+            APIMAN_MASTER_KEY=master_key,
+            MANAGEMENT_ALLOW_LOOPBACK_UPSTREAMS="true",
+            secret_sentinels=(owner_pw, dev_pw, analyst_pw, app_pw_1, app_pw_2, master_key, wati_secret),
+        ) as port:
+            self.wait_ready(port)
+
+            def api(path, method="GET", token=None, csrf=None, payload=None):
+                hdrs = {}
+                if token:
+                    hdrs["Cookie"] = f"apiman_session={token}"
+                if method != "GET":
+                    hdrs["Origin"] = "http://localhost:1008"
+                    if csrf:
+                        hdrs["X-CSRF-Token"] = csrf
+                body_str = None
+                if payload is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    body_str = json.dumps(payload)
+                c, _, raw = request(port, path, method=method, body=body_str, headers=hdrs)
+                return c, json.loads(raw) if raw else None
+
+            _, _, owner_s, owner_tok = self.login(port, "owner@pa.test", owner_pw)
+            owner_csrf = owner_s["csrf_token"]
+            org_a = owner_s["active_organization_id"]
+
+            # Create Org B + developer + analyst.
+            c, org_b_obj = api(
+                "/api/v1/organizations",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"name": "PA Org B", "slug": "pa-org-b"},
+            )
+            self.assertEqual(c, 201)
+            org_b = org_b_obj["id"]
+
+            for email, role, pw in [
+                ("dev@pa.test", "developer", dev_pw),
+                ("analyst@pa.test", "analyst", analyst_pw),
+            ]:
+                c, _ = api(
+                    f"/api/v1/organizations/{org_a}/members",
+                    "POST",
+                    owner_tok,
+                    owner_csrf,
+                    {"email": email, "display_name": role, "role": role, "password": pw},
+                )
+                self.assertEqual(c, 201)
+            _, _, dev_s, dev_tok = self.login(port, "dev@pa.test", dev_pw)
+            dev_csrf = dev_s["csrf_token"]
+            _, _, an_s, an_tok = self.login(port, "analyst@pa.test", analyst_pw)
+
+            # Without a WATI connection yet, creating provider app returns 404.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/provider-apps",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"provider_slug": "wati", "name": "ipreport", "password": app_pw_1},
+            )
+            self.assertEqual(c, 404)
+
+            # Create active WATI connection in Org A.
+            c, wati_conn = api(
+                f"/api/v1/organizations/{org_a}/provider-connections",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "provider_slug": "wati",
+                    "name": "WATI Main",
+                    "base_url": "http://127.0.0.1:19999/10190409",
+                    "credential": wati_secret,
+                },
+            )
+            self.assertEqual(c, 201)
+
+            # Analyst lacks ApplicationsManage / ApiKeysManage / ProvidersManage -> 403.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/provider-apps",
+                "POST",
+                an_tok,
+                an_s["csrf_token"],
+                {"provider_slug": "wati", "name": "ipreport", "password": app_pw_1},
+            )
+            self.assertEqual(c, 403)
+
+            # Developer creates WATI app with 2 inputs (name + password).
+            c, created = api(
+                f"/api/v1/organizations/{org_a}/provider-apps",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"provider_slug": "wati", "name": "ipreport", "password": app_pw_1},
+            )
+            self.assertEqual(c, 201)
+            self.assertEqual(created["slug"], "ipreport")
+            self.assertEqual(created["provider_slug"], "wati")
+            self.assertEqual(created["gateway_path_prefix"], "/wati/ipreport/api/")
+            self.assertTrue(created["has_password_key"])
+            self.assertEqual(created["provider_connection_id"], wati_conn["id"])
+            app_id = created["application_id"]
+            endpoints = f"/api/v1/organizations/{org_a}/applications/{app_id}/wati/endpoints"
+            # The dashboard uses an anonymous HEAD to distinguish a missing route
+            # from an authenticated 404 after the assignment has disappeared.
+            missing = endpoints.replace(app_id, str(uuid4()))
+            self.assertEqual(api(missing, "GET", owner_tok)[0], 404)
+            self.assertEqual(api(missing, "HEAD")[0], 401)
+            self.assertEqual(api(endpoints, "HEAD")[0], 401)
+            templates = f"/api/v1/organizations/{org_a}/provider-connections/{wati_conn['id']}/wati/templates"
+            setting = {"operation": "sendtemplatemessage", "requests_per_minute": 10}
+            draft = {"name": "greeting", "category": "UTILITY", "language": "en", "body": "Hello"}
+            for path, method, body in ((endpoints, "PUT", setting), (templates, "POST", draft)):
+                self.assertEqual(api(path, method, owner_tok, None, body)[0], 403)
+                self.assertEqual(api(path, method, dev_tok, dev_csrf, body)[0], 403)
+                self.assertEqual(api(path.replace(org_a, org_b), method, owner_tok, owner_csrf, body)[0], 404)
+            self.assertEqual(api(endpoints, "PUT", owner_tok, owner_csrf, setting)[0], 200)
+            self.assertEqual(api(endpoints, "GET", an_tok)[0], 200)
+            self.assertEqual(api(endpoints, "PUT", owner_tok, owner_csrf, {"operation": "sendtemplatemessage"})[0], 400)
+            self.assertEqual(api(f"/api/v1/organizations/{org_a}/applications/{app_id}/password",
+                                 "POST", owner_tok, owner_csrf, {"password": app_pw_1})[0], 409)
+
+
+            # Duplicate slug in same org returns 409 Conflict.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/provider-apps",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"provider_slug": "wati", "name": "ipreport", "password": app_pw_2},
+            )
+            self.assertEqual(c, 409)
+
+            # Reject apm_ prefix or short password on password rotation -> 400.
+            for bad_pw in ("short", "apm_looks_like_api_key", "has space 123"):
+                c, _ = api(
+                    f"/api/v1/organizations/{org_a}/applications/{app_id}/password",
+                    "POST",
+                    dev_tok,
+                    dev_csrf,
+                    {"password": bad_pw},
+                )
+                self.assertEqual(c, 400)
+
+            # Rotate application password -> 200; verify previous key was revoked cleanly in DB.
+            c, rot = api(
+                f"/api/v1/organizations/{org_a}/applications/{app_id}/password",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"password": app_pw_2},
+            )
+            self.assertEqual(c, 200)
+            self.assertTrue(rot["updated"])
+            self.assertEqual(
+                self.sql(
+                    f"SELECT count(*) FILTER (WHERE status = 'active'), count(*) FILTER (WHERE status = 'revoked') FROM api_keys WHERE application_id = '{app_id}'",
+                    "pa_db",
+                ),
+                "1|1",
+            )
+
+            # Seed gateway_request_logs rows and verify analytics summary/requests (for analyst too).
+            self.sql(
+                f"INSERT INTO gateway_request_logs (organization_id, application_id, provider_connection_id, request_id, correlation_id, provider_slug, application_slug, mode, method, route_path, template_name, http_status, upstream_status, success, error_code, failure_reason, latency_ms) VALUES "
+                f"('{org_a}', '{app_id}', '{wati_conn['id']}', gen_random_uuid(), gen_random_uuid(), 'wati', 'ipreport', 'transparent', 'POST', '/api/v1/sendTemplateMessage', 'ip_daily', 200, 200, true, NULL, NULL, 30), "
+                f"('{org_a}', '{app_id}', '{wati_conn['id']}', gen_random_uuid(), gen_random_uuid(), 'wati', 'ipreport', 'transparent', 'POST', '/api/v1/sendTemplateMessage', 'ip_daily', 200, 200, false, 'WATI_RESULT_FALSE', 'Template paused', 45)",
+                "pa_db",
+            )
+
+            c, apps_list = api(
+                f"/api/v1/organizations/{org_a}/provider-apps?provider_slug=wati",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(apps_list["items"]), 1)
+            self.assertEqual(apps_list["items"][0]["total_calls"], 2)
+            self.assertEqual(apps_list["items"][0]["success_calls"], 1)
+            self.assertEqual(apps_list["items"][0]["failed_calls"], 1)
+
+            c, summary = api(
+                f"/api/v1/organizations/{org_a}/analytics/summary?provider_slug=wati&days=30",
+                "GET",
+                an_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(summary["totals"]["total_calls"], 2)
+            self.assertEqual(summary["totals"]["success_calls"], 1)
+            self.assertEqual(summary["totals"]["failed_calls"], 1)
+            self.assertEqual(summary["by_template"][0]["template_name"], "ip_daily")
+            self.assertEqual(summary["by_template"][0]["failed_calls"], 1)
+            self.assertEqual(summary["by_failure"][0]["error_code"], "WATI_RESULT_FALSE")
+
+            c, reqs = api(
+                f"/api/v1/organizations/{org_a}/analytics/requests?outcome=failed",
+                "GET",
+                an_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(reqs["items"]), 1)
+            self.assertEqual(reqs["items"][0]["failure_reason"], "Template paused")
+
+            self.check_call_activity(api, an_tok, org_a, org_b, app_id)
+
+            # Cross-org isolation -> 404 / empty for Org B.
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/applications/{app_id}/password",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"password": app_pw_1},
+            )
+            self.assertEqual(c, 404)
+
+            # Create app with just name + password, assign multiple services (including unconfigured),
+            # configure application_service rate limits, and clear back to 0 services cleanly.
+            c, providers_resp = api("/api/v1/providers", "GET", dev_tok)
+            self.assertEqual(c, 200)
+            p_by_slug = {p["slug"]: p["id"] for p in providers_resp["items"]}
+            c, simple_app = api(
+                f"/api/v1/organizations/{org_a}/applications",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"name": "Billing Suite", "password": "billing-pass-123"},
+            )
+            self.assertEqual(c, 201)
+            self.assertEqual(simple_app["slug"], "billing-suite")
+            self.assertTrue(simple_app["has_password"])
+            self.assertEqual(simple_app["service_count"], 0)
+            simple_id = simple_app["id"]
+
+            c, svcs_empty = api(
+                f"/api/v1/organizations/{org_a}/applications/{simple_id}/services",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(svcs_empty["items"], [])
+
+            c, svcs_two = api(
+                f"/api/v1/organizations/{org_a}/applications/{simple_id}/services",
+                "PUT",
+                dev_tok,
+                dev_csrf,
+                {"provider_ids": [p_by_slug["wati"], p_by_slug["sarvam"]]},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(svcs_two["items"]), 2)
+            by_slug = {item["provider_slug"]: item for item in svcs_two["items"]}
+            self.assertIsNotNone(by_slug["wati"]["provider_connection_id"])
+            self.assertIsNone(by_slug["sarvam"]["provider_connection_id"])
+
+            sarvam_svc_id = by_slug["sarvam"]["id"]
+            c, pol = api(
+                f"/api/v1/organizations/{org_a}/usage-policies/application_service/{sarvam_svc_id}",
+                "PUT",
+                owner_tok,
+                owner_csrf,
+                {
+                    "requests_per_second": 10,
+                    "requests_per_minute": 1000,
+                    "requests_per_hour": 10000,
+                },
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(pol["requests_per_minute"], 1000)
+            self.assertEqual(pol["requests_per_hour"], 10000)
+
+            c, svcs_with_limit = api(
+                f"/api/v1/organizations/{org_a}/applications/{simple_id}/services",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            sarvam_row = next(
+                x for x in svcs_with_limit["items"] if x["provider_slug"] == "sarvam"
+            )
+            self.assertEqual(sarvam_row["rate_limit"]["requests_per_minute"], 1000)
+            self.assertEqual(sarvam_row["rate_limit"]["requests_per_hour"], 10000)
+
+            c, svcs_cleared = api(
+                f"/api/v1/organizations/{org_a}/applications/{simple_id}/services",
+                "PUT",
+                dev_tok,
+                dev_csrf,
+                {"provider_ids": []},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(svcs_cleared["items"], [])
+
+            # Re-selecting Sarvam preserves the rate limit configured on that service row.
+            c, svcs_re = api(
+                f"/api/v1/organizations/{org_a}/applications/{simple_id}/services",
+                "PUT",
+                dev_tok,
+                dev_csrf,
+                {"provider_ids": [p_by_slug["sarvam"]]},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(svcs_re["items"][0]["rate_limit"]["requests_per_minute"], 1000)
+
+            # Password reuse/rotation on 2nd change succeeds cleanly without 409 Conflict.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{simple_id}/password",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"password": "billing-pass-456"},
+            )
+            self.assertEqual(c, 200)
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/applications/{simple_id}/password",
+                "POST",
+                dev_tok,
+                dev_csrf,
+                {"password": "billing-pass-123"},
+            )
+            self.assertEqual(c, 200)
+
+            # Services summary and per-service applications usage endpoints return active rows + limits.
+            c, org_svcs = api(
+                f"/api/v1/organizations/{org_a}/services",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(org_svcs["items"]), 7)
+            sarvam_svc = next(x for x in org_svcs["items"] if x["slug"] == "sarvam")
+            self.assertEqual(sarvam_svc["application_count"], 1)
+
+            c, sarvam_apps = api(
+                f"/api/v1/organizations/{org_a}/services/{p_by_slug['sarvam']}/applications",
+                "GET",
+                dev_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(len(sarvam_apps["items"]), 1)
+            self.assertEqual(sarvam_apps["items"][0]["application_name"], "Billing Suite")
+            self.assertEqual(sarvam_apps["items"][0]["rate_limit"]["requests_per_minute"], 1000)
+
+            # Cross-org isolation -> 404 / empty for other org.
+            c, other_apps = api(
+                f"/api/v1/organizations/{org_b}/services/{p_by_slug['sarvam']}/applications",
+                "GET",
+                owner_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(other_apps["items"], [])
+
+            # Audit activity recording: menu visits, duration, service/app open, inactive/live tab, and filtered queries.
+            c, act = api(
+                f"/api/v1/organizations/{org_a}/audit-activity",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"event_type": "menu_enter", "menu": "overview", "tab_state": "live"},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(act["events_written"], 1)
+
+            c, act = api(
+                f"/api/v1/organizations/{org_a}/audit-activity",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"event_type": "menu_enter", "menu": "services", "tab_state": "live"},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(act["events_written"], 2)
+
+            c, act = api(
+                f"/api/v1/organizations/{org_a}/audit-activity",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "event_type": "app_open",
+                    "menu": "services",
+                    "tab_state": "live",
+                    "service_slug": "sarvam",
+                    "application_id": simple_id,
+                    "action_label": "Opened Billing Suite on Sarvam AI",
+                },
+            )
+            self.assertEqual(c, 200)
+
+            c, act = api(
+                f"/api/v1/organizations/{org_a}/audit-activity",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"event_type": "tab_state", "menu": "services", "tab_state": "inactive"},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(act["events_written"], 1)
+
+            c, act = api(
+                f"/api/v1/organizations/{org_a}/audit-activity",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"event_type": "tab_state", "menu": "services", "tab_state": "live"},
+            )
+            self.assertEqual(c, 200)
+            self.assertEqual(act["events_written"], 1)
+
+            # Reject invalid menu / event / control chars.
+            c, _ = api(
+                f"/api/v1/organizations/{org_a}/audit-activity",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {"event_type": "menu_enter", "menu": "members"},
+            )
+            self.assertEqual(c, 400)
+
+            # Cross-org application_id rejected cleanly.
+            c, _ = api(
+                f"/api/v1/organizations/{org_b}/audit-activity",
+                "POST",
+                owner_tok,
+                owner_csrf,
+                {
+                    "event_type": "app_open",
+                    "menu": "services",
+                    "service_slug": "sarvam",
+                    "application_id": simple_id,
+                },
+            )
+            self.assertEqual(c, 404)
+
+            c, activity_summary = api(
+                f"/api/v1/organizations/{org_a}/audit-activity",
+                "GET",
+                owner_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertGreaterEqual(len(activity_summary["presence"]), 1)
+            self.assertEqual(activity_summary["presence"][0]["current_menu"], "services")
+            self.assertEqual(activity_summary["presence"][0]["tab_state"], "live")
+            self.assertGreaterEqual(len(activity_summary["menu_totals"]), 1)
+
+            c, by_cat = api(
+                f"/api/v1/organizations/{org_a}/audit-logs?category=presence&tab_state=inactive",
+                "GET",
+                owner_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertTrue(any(x["action"] == "ui.tab_inactive" for x in by_cat["items"]))
+
+            c, by_app_svc = api(
+                f"/api/v1/organizations/{org_a}/audit-logs?menu=services&service_slug=sarvam&application_id={simple_id}",
+                "GET",
+                owner_tok,
+            )
+            self.assertEqual(c, 200)
+            self.assertTrue(any(x["action"] == "ui.application_opened" for x in by_app_svc["items"]))
+
+    def check_call_activity(self, api, token, org_a, org_b, app_id):
+        # The same UTC date spans two local years. Both boundary sentinels are
+        # failures on the selected API so a range leak is visible in all views.
+        self.sql(
+            f"""
+            INSERT INTO applications (organization_id, name, slug) VALUES
+                ('{org_a}', 'Daily Digest', 'digest'),
+                ('{org_a}', 'New application', 'idle'),
+                ('{org_b}', 'Other organization', 'ipreport');
+            INSERT INTO gateway_request_logs (
+                organization_id, application_id, application_slug, request_id, correlation_id,
+                provider_slug, mode, method, route_path, template_name, created_at, success,
+                http_status, latency_ms, error_code, failure_reason
+            )
+            SELECT a.organization_id, a.id, a.slug, gen_random_uuid(), gen_random_uuid(),
+                   v.provider, 'transparent', v.method, v.path, v.template, v.stamp::timestamptz, v.ok,
+                   200, v.ms, CASE WHEN NOT v.ok THEN 'WATI_RESULT_FALSE' END,
+                   CASE WHEN NOT v.ok THEN 'Template paused' END
+            FROM applications a JOIN (VALUES
+                ('ipreport', 'wati', 'POST', '/api/v1/sendTemplateMessage', 'notice', '2020-12-31 18:14:59.999Z', false, 5),
+                ('ipreport', 'wati', 'POST', '/api/v1/sendTemplateMessage', 'notice', '2020-12-31 18:15:00Z', true, 10),
+                ('ipreport', 'wati', 'POST', '/api/v1/sendTemplateMessage', 'notice', '2020-12-31 18:30:00Z', false, 30),
+                ('ipreport', 'wati', 'GET', '/api/ext/v3/messageTemplates', NULL, '2020-12-31 18:35:00Z', true, 20),
+                ('ipreport', 'openai', 'POST', '/v1/chat/completions', NULL, '2020-12-31 19:30:00Z', true, 40),
+                ('digest', 'wati', 'POST', '/api/v1/sendTemplateMessage', 'digest', '2021-01-01 18:30:00Z', true, 50),
+                ('ipreport', 'wati', 'POST', '/api/v1/sendTemplateMessage', 'notice', '2021-01-01 18:45:00Z', false, 5)
+            ) AS v(slug, provider, method, path, template, stamp, ok, ms) ON v.slug = a.slug;
+            """,
+            "pa_db",
+        )
+        period = {"from": "2020-12-31T23:45:00+05:30", "to": "2021-01-02T00:15:00+05:30"}
+
+        def read(resource, *, org=org_a, status=200, **params):
+            query = {**period, **params}
+            if resource != "requests":
+                query.setdefault("timezone", "Asia/Kolkata")
+            path = f"/api/v1/organizations/{org}/analytics/{resource}?{urlencode(query)}"
+            code, payload = api(path, token=token)
+            self.assertEqual(code, status, (resource, query, payload))
+            return payload
+
+        def point(day, ok, failed, hour=0):
+            return {
+                "bucket": f"{day}T{hour:02}:00:00",
+                "total_calls": ok + failed,
+                "success_calls": ok,
+                "failed_calls": failed,
+            }
+
+        apps = read("applications")["items"]
+        self.assertEqual([a["slug"] for a in apps], ["ipreport", "digest", "idle"])
+        self.assertEqual(apps[0]["application_id"], app_id)
+        self.assertEqual(apps[1]["name"], "Daily Digest")
+        self.assertEqual(apps[0]["series"], [point("2020-12-31", 1, 0), point("2021-01-01", 2, 1)])
+        self.assertEqual(apps[1]["series"], [point("2021-01-02", 1, 0)])
+        self.assertEqual(apps[2]["series"], [])
+        self.assertEqual(read("summary", application_id=apps[2]["application_id"])["totals"]["total_calls"], 0)
+
+        summary = read("summary", interval="day")
+        self.assertEqual(summary["totals"]["total_calls"], 5)
+        self.assertEqual(summary["series"], apps[0]["series"] + apps[1]["series"])
+        self.assertEqual(
+            read("summary", timezone="UTC")["series"],
+            [point("2020-12-31", 3, 1), point("2021-01-01", 1, 0)],
+        )
+        self.assertEqual(read("summary", timezone="Asia/Calcutta")["series"], summary["series"])
+        self.assertEqual(
+            [(p["provider_slug"], p["total_calls"], p["failed_calls"]) for p in summary["by_provider"]],
+            [("wati", 4, 1), ("openai", 1, 0)],
+        )
+        self.assertEqual(
+            read("summary", interval="month")["series"],
+            [point("2020-12-01", 1, 0), point("2021-01-01", 3, 1)],
+        )
+        self.assertEqual(
+            read("summary", interval="year")["series"],
+            [point("2020-01-01", 1, 0), point("2021-01-01", 3, 1)],
+        )
+
+        wati = {"application_id": app_id, "provider_slug": "wati"}
+        scoped = read("summary", interval="hour", **wati)
+        self.assertEqual(scoped["series"], [point("2020-12-31", 1, 0, 23), point("2021-01-01", 1, 1)])
+        self.assertEqual(
+            [(e["operation_id"], e["operation_name"], e["total_calls"]) for e in scoped["by_endpoint"]],
+            [
+                ("sendtemplatemessage", "Send template message (v1)", 2),
+                ("messagetemplate_getmessagetemplates", "List templates", 1),
+            ],
+        )
+        sent = {**wati, "operation": "sendtemplatemessage"}
+        detail = read("summary", **sent)
+        self.assertEqual(detail["totals"]["total_calls"], 2)
+        self.assertEqual(detail["totals"]["success_rate_pct"], 50)
+        self.assertEqual(detail["totals"]["avg_latency_ms"], 20)
+        self.assertEqual(detail["by_failure"][0]["count"], 1)
+        self.assertEqual(detail["by_template"][0]["template_name"], "notice")
+        self.assertEqual(detail["by_template"][0]["total_calls"], 2)
+        listed = read("summary", **wati, operation="messagetemplate_getmessagetemplates")
+        self.assertEqual(listed["totals"]["total_calls"], 1)
+        self.assertEqual(listed["by_template"], [])
+        logs = read("requests", **sent)["items"]
+        self.assertEqual([log["success"] for log in logs], [False, True])
+        self.assertEqual(read("requests", **sent, outcome="failed")["items"], logs[:1])
+        self.assertEqual(read("requests", **sent, before_id=logs[0]["id"])["items"], logs[1:])
+
+        for resource in ("applications", "summary", "requests"):
+            read(resource, org=org_b, status=403)
+            read(resource, to=period["from"], status=400)
+        for resource in ("applications", "summary"):
+            read(resource, timezone="Invalid/Zone", status=400)
+        read("applications", to="2021-06-01T00:00:00Z", status=400)
+        read("summary", interval="week", status=400)
+        read("summary", days=30, status=400)
+        read("summary", operation="sendtemplatemessage", status=400)
+        read("requests", provider_slug="wati", operation="unknown", status=400)
+
     def test_migrations_outage_recovery_and_drift(self):
         with self.service() as first, self.service() as second:
             self.wait_ready(first)
             self.wait_ready(second)
-            self.assertEqual(self.sql("SELECT count(*) FROM providers"), "6")
+            self.assertEqual(self.sql("SELECT count(*) FROM providers"), "7")
             self.assertEqual(
                 self.sql(
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3,4,5,6,7",
+                "1,2,3,4,5,6,7,8,9,10,11,12",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -2089,7 +2700,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 7")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 12")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass

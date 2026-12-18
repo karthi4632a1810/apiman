@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
-import { CircleAlert, Eye, EyeOff, Layers3, LockKeyhole } from "lucide-react";
+import { CircleAlert, Eye, EyeOff, LockKeyhole } from "lucide-react";
+import iconUrl from "./assets/icon.png";
 import type { AuthFailure } from "./auth";
+import { ThemeToggle } from "./ThemeToggle";
 
 type LoginViewProps = {
   busy: boolean;
@@ -34,10 +36,11 @@ export function LoginView({ busy, error, notice, onLogin }: LoginViewProps) {
 
   return (
     <main className="auth-shell">
+      <ThemeToggle />
       <section className="auth-card" aria-labelledby="auth-title">
         <div className="auth-brand">
           <div className="auth-badge" aria-hidden>
-            <Layers3 size={22} />
+            <img src={iconUrl} alt="" />
           </div>
           <div>
             <p className="auth-eyebrow">APIMAN Control Plane</p>

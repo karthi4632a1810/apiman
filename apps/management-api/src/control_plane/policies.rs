@@ -1,6 +1,6 @@
 use super::organizations::require_org_permission;
 use crate::auth::{
-    audit::{AuditEntry, write_audit_tx},
+    audit::{AuditDimensions, AuditEntry, write_audit_tx},
     http::{
         ApiJson, AuthState, DB_QUERY_TIMEOUT, attach_refreshed_cookie, authenticate_session,
         has_valid_csrf,
@@ -75,6 +75,7 @@ struct ListUsagePoliciesQuery {
 struct UpsertUsagePolicyRequest {
     requests_per_second: Option<i32>,
     requests_per_minute: Option<i32>,
+    requests_per_hour: Option<i32>,
     daily_request_limit: Option<i64>,
     monthly_request_limit: Option<i64>,
     monthly_budget_microusd: Option<i64>,
@@ -116,6 +117,7 @@ struct UsagePolicyItem {
     scope_id: Uuid,
     requests_per_second: Option<i32>,
     requests_per_minute: Option<i32>,
+    requests_per_hour: Option<i32>,
     daily_request_limit: Option<i64>,
     monthly_request_limit: Option<i64>,
     monthly_budget_microusd: Option<i64>,
@@ -169,6 +171,7 @@ struct UsagePolicyRow {
     scope_id: Uuid,
     requests_per_second: Option<i32>,
     requests_per_minute: Option<i32>,
+    requests_per_hour: Option<i32>,
     daily_request_limit: Option<i64>,
     monthly_request_limit: Option<i64>,
     monthly_budget_microusd: Option<i64>,
@@ -206,6 +209,7 @@ fn map_usage_policy(row: UsagePolicyRow) -> UsagePolicyItem {
         scope_id: row.scope_id,
         requests_per_second: row.requests_per_second,
         requests_per_minute: row.requests_per_minute,
+        requests_per_hour: row.requests_per_hour,
         daily_request_limit: row.daily_request_limit,
         monthly_request_limit: row.monthly_request_limit,
         monthly_budget_microusd: row.monthly_budget_microusd,
@@ -535,7 +539,7 @@ async fn list_usage_policies(
         sqlx::query_as::<_, UsagePolicyRow>(
             "SELECT
                 id, organization_id, scope_type, scope_id,
-                requests_per_second, requests_per_minute,
+                requests_per_second, requests_per_minute, requests_per_hour,
                 daily_request_limit, monthly_request_limit,
                 monthly_budget_microusd, estimated_request_cost_microusd,
                 input_token_cost_microusd_per_1k, output_token_cost_microusd_per_1k,
@@ -622,6 +626,12 @@ async fn upsert_usage_policy(
             "application" => sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM applications WHERE id = $1 AND organization_id = $2)",
             ),
+            "application_service" => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM application_services WHERE id = $1 AND organization_id = $2)",
+            ),
+            "application_provider_connection" => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM application_provider_connections WHERE id = $1 AND organization_id = $2)",
+            ),
             _ => sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM provider_connections WHERE id = $1 AND organization_id = $2)",
             ),
@@ -644,16 +654,17 @@ async fn upsert_usage_policy(
         sqlx::query_as::<_, UsagePolicyRow>(
             "INSERT INTO usage_policies (
                 organization_id, scope_type, scope_id,
-                requests_per_second, requests_per_minute,
+                requests_per_second, requests_per_minute, requests_per_hour,
                 daily_request_limit, monthly_request_limit,
                 monthly_budget_microusd, estimated_request_cost_microusd,
                 input_token_cost_microusd_per_1k, output_token_cost_microusd_per_1k,
                 status, created_by_user_id, updated_by_user_id
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
              ON CONFLICT (organization_id, scope_type, scope_id) DO UPDATE
              SET requests_per_second = EXCLUDED.requests_per_second,
                  requests_per_minute = EXCLUDED.requests_per_minute,
+                 requests_per_hour = EXCLUDED.requests_per_hour,
                  daily_request_limit = EXCLUDED.daily_request_limit,
                  monthly_request_limit = EXCLUDED.monthly_request_limit,
                  monthly_budget_microusd = EXCLUDED.monthly_budget_microusd,
@@ -665,7 +676,7 @@ async fn upsert_usage_policy(
                  updated_at = now()
              RETURNING
                 id, organization_id, scope_type, scope_id,
-                requests_per_second, requests_per_minute,
+                requests_per_second, requests_per_minute, requests_per_hour,
                 daily_request_limit, monthly_request_limit,
                 monthly_budget_microusd, estimated_request_cost_microusd,
                 input_token_cost_microusd_per_1k, output_token_cost_microusd_per_1k,
@@ -676,6 +687,7 @@ async fn upsert_usage_policy(
         .bind(scope_id)
         .bind(payload.requests_per_second)
         .bind(payload.requests_per_minute)
+        .bind(payload.requests_per_hour)
         .bind(payload.daily_request_limit)
         .bind(payload.monthly_request_limit)
         .bind(payload.monthly_budget_microusd)
@@ -692,6 +704,29 @@ async fn upsert_usage_policy(
         Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
     };
 
+    let app_service_meta: Option<(Uuid, String, String)> = if scope_type == "application_service" {
+        match timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query_as(
+                "SELECT aps.application_id, a.name, p.slug
+                 FROM application_services AS aps
+                 JOIN applications AS a ON a.id = aps.application_id AND a.organization_id = aps.organization_id
+                 JOIN providers AS p ON p.id = aps.provider_id
+                 WHERE aps.organization_id = $1 AND aps.id = $2",
+            )
+            .bind(organization_id)
+            .bind(scope_id)
+            .fetch_optional(&mut *tx),
+        )
+        .await
+        {
+            Ok(row) => row.unwrap_or(None),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
     let audit = AuditEntry::with_ids(
         ids,
         Some(organization_id),
@@ -703,8 +738,19 @@ async fn upsert_usage_policy(
             "scope_type": scope_type,
             "scope_id": scope_id,
             "status": row.status,
+            "application_id": app_service_meta.as_ref().map(|(id, _, _)| id),
+            "application_name": app_service_meta.as_ref().map(|(_, name, _)| name),
+            "provider_slug": app_service_meta.as_ref().map(|(_, _, slug)| slug),
         }),
-    );
+    )
+    .with_dimensions(AuditDimensions {
+        category: Some("policy"),
+        menu: Some("applications"),
+        service_slug: app_service_meta.as_ref().map(|(_, _, slug)| slug.as_str()),
+        application_id: app_service_meta.as_ref().map(|(id, _, _)| *id),
+        application_name: app_service_meta.as_ref().map(|(_, name, _)| name.as_str()),
+        ..Default::default()
+    });
     if !matches!(
         timeout(DB_QUERY_TIMEOUT, write_audit_tx(&mut tx, &audit)).await,
         Ok(Ok(()))
@@ -776,6 +822,29 @@ async fn delete_usage_policy(
         return ApiError::NotFound.response(ids);
     };
 
+    let app_service_meta: Option<(Uuid, String, String)> = if scope_type == "application_service" {
+        match timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query_as(
+                "SELECT aps.application_id, a.name, p.slug
+                 FROM application_services AS aps
+                 JOIN applications AS a ON a.id = aps.application_id AND a.organization_id = aps.organization_id
+                 JOIN providers AS p ON p.id = aps.provider_id
+                 WHERE aps.organization_id = $1 AND aps.id = $2",
+            )
+            .bind(organization_id)
+            .bind(scope_id)
+            .fetch_optional(&mut *tx),
+        )
+        .await
+        {
+            Ok(row) => row.unwrap_or(None),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
     let audit = AuditEntry::with_ids(
         ids,
         Some(organization_id),
@@ -786,8 +855,19 @@ async fn delete_usage_policy(
         json!({
             "scope_type": scope_type,
             "scope_id": scope_id,
+            "application_id": app_service_meta.as_ref().map(|(id, _, _)| id),
+            "application_name": app_service_meta.as_ref().map(|(_, name, _)| name),
+            "provider_slug": app_service_meta.as_ref().map(|(_, _, slug)| slug),
         }),
-    );
+    )
+    .with_dimensions(AuditDimensions {
+        category: Some("policy"),
+        menu: Some("applications"),
+        service_slug: app_service_meta.as_ref().map(|(_, _, slug)| slug.as_str()),
+        application_id: app_service_meta.as_ref().map(|(id, _, _)| *id),
+        application_name: app_service_meta.as_ref().map(|(_, name, _)| name.as_str()),
+        ..Default::default()
+    });
     if !matches!(
         timeout(DB_QUERY_TIMEOUT, write_audit_tx(&mut tx, &audit)).await,
         Ok(Ok(()))
@@ -900,7 +980,14 @@ async fn get_budget_status(
 }
 
 fn is_valid_scope_type(raw: &str) -> bool {
-    matches!(raw, "api_key" | "application" | "provider_connection")
+    matches!(
+        raw,
+        "api_key"
+            | "application"
+            | "provider_connection"
+            | "application_service"
+            | "application_provider_connection"
+    )
 }
 
 fn normalize_modes(raw: Option<Vec<String>>) -> Result<Vec<String>, ()> {
@@ -1008,6 +1095,7 @@ fn normalize_model_patterns(raw: Option<Vec<String>>) -> Result<Vec<String>, ()>
 fn validate_usage_policy_bounds(req: &UpsertUsagePolicyRequest) -> Result<(), ()> {
     let has_any_limit = req.requests_per_second.is_some()
         || req.requests_per_minute.is_some()
+        || req.requests_per_hour.is_some()
         || req.daily_request_limit.is_some()
         || req.monthly_request_limit.is_some()
         || req.monthly_budget_microusd.is_some();
@@ -1021,6 +1109,11 @@ fn validate_usage_policy_bounds(req: &UpsertUsagePolicyRequest) -> Result<(), ()
     }
     if let Some(rpm) = req.requests_per_minute {
         if !(1..=6_000_000).contains(&rpm) {
+            return Err(());
+        }
+    }
+    if let Some(rph) = req.requests_per_hour {
+        if !(1..=360_000_000).contains(&rph) {
             return Err(());
         }
     }
@@ -1090,6 +1183,7 @@ mod tests {
         let valid_usage = UpsertUsagePolicyRequest {
             requests_per_second: Some(10),
             requests_per_minute: None,
+            requests_per_hour: Some(1200),
             daily_request_limit: Some(100),
             monthly_request_limit: None,
             monthly_budget_microusd: Some(50_000),
@@ -1103,6 +1197,7 @@ mod tests {
         let empty_usage = UpsertUsagePolicyRequest {
             requests_per_second: None,
             requests_per_minute: None,
+            requests_per_hour: None,
             daily_request_limit: None,
             monthly_request_limit: None,
             monthly_budget_microusd: None,

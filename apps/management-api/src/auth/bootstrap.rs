@@ -360,6 +360,13 @@ pub async fn execute_bootstrap(db: &Database, input: BootstrapInput) -> Result<B
             "organization_role": "owner",
             "organization_slug": input.organization_slug,
         }),
+        category: Some("auth".to_owned()),
+        menu: None,
+        service_slug: None,
+        application_id: None,
+        application_name: None,
+        tab_state: None,
+        duration_seconds: None,
     };
     timeout(DB_OP_TIMEOUT, write_audit_tx(&mut tx, &audit))
         .await

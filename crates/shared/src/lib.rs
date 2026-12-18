@@ -11,6 +11,8 @@ pub mod crypto;
 pub mod http;
 #[cfg(feature = "ssrf")]
 pub mod ssrf;
+#[cfg(feature = "ssrf")]
+pub mod wati;
 
 /// Load the optional development file before starting any runtime threads.
 pub fn load_environment() -> Result<()> {

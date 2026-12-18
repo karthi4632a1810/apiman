@@ -9,3 +9,7 @@
 node_modules/
 dist/
 coverage/
+__pycache__/
+*.pyc
+.ruff_cache/
+deploy/tls/

@@ -66,9 +66,21 @@ BEGIN
         NULL;
     END;
 
-    INSERT INTO usage_policies (organization_id, scope_type, scope_id, requests_per_second, monthly_budget_microusd)
-        VALUES (org_a, 'application', app_a, 5, 50000)
+    INSERT INTO usage_policies (organization_id, scope_type, scope_id, requests_per_second, requests_per_hour, monthly_budget_microusd)
+        VALUES (org_a, 'application', app_a, 5, 500, 50000)
         RETURNING id INTO pol_id;
+
+    -- Per-application-service policy scope must accept valid hourly/minute rate limits.
+    BEGIN
+        INSERT INTO usage_policies (organization_id, scope_type, scope_id, requests_per_hour)
+            VALUES (org_a, 'application_service', gen_random_uuid(), 0);
+        RAISE EXCEPTION 'Accepted zero requests_per_hour';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+
+    INSERT INTO usage_policies (organization_id, scope_type, scope_id, requests_per_minute, requests_per_hour)
+        VALUES (org_a, 'application_service', gen_random_uuid(), 1000, 10000);
 
     -- Duplicate (organization_id, scope_type, scope_id) must fail.
     BEGIN

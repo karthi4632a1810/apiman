@@ -1,4 +1,5 @@
 mod adapters;
+mod analytics;
 mod config;
 mod database;
 mod dragonfly;
@@ -15,7 +16,10 @@ use axum::{
 use config::GatewayConfig;
 use database::{Database, DatabaseConfig};
 use dragonfly::DragonflyClient;
-use proxy::{ConcurrencyLimiter, GatewayState, transparent_proxy_path, transparent_proxy_root};
+use proxy::{
+    ConcurrencyLimiter, GatewayState, transparent_proxy_app_path, transparent_proxy_app_root,
+    transparent_proxy_path, transparent_proxy_root,
+};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -64,6 +68,11 @@ fn router(state: GatewayState) -> Router {
         )
         .route("/api/{provider}", any(transparent_proxy_root))
         .route("/api/{provider}/{*path}", any(transparent_proxy_path))
+        .route("/{provider}/{app_slug}", any(transparent_proxy_app_root))
+        .route(
+            "/{provider}/{app_slug}/{*path}",
+            any(transparent_proxy_app_path),
+        )
         .with_state(state);
     apiman_shared::http::with_contract(app, "gateway")
 }
@@ -92,11 +101,12 @@ async fn serve(
         config.max_concurrent_requests,
         config.max_concurrent_per_org,
     ));
+    let capacity = config.max_concurrent_requests;
     let state = GatewayState {
         environment: runtime.environment,
         db: db.clone(),
         config: Arc::new(config),
-        limiter,
+        limiter: limiter.clone(),
         dragonfly,
     };
 
@@ -105,6 +115,18 @@ async fn serve(
     tracing::info!(service = "gateway", %address, "listening");
     let server = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal());
     let serve_result = server.await;
+    if tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        limiter.drain(capacity).await;
+        analytics::drain().await;
+    })
+    .await
+    .is_err()
+    {
+        tracing::error!(
+            service = "gateway",
+            "timed out draining streams and analytics writes"
+        );
+    }
     let close_result = db.close().await;
     serve_result?;
     close_result?;

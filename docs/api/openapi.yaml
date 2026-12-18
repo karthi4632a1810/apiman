@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: APIMAN management and gateway API
-  version: 0.7.0
+  version: 0.8.0
   description: |
     Public health endpoints, Phase 2A management authentication/RBAC endpoints,
     Phase 2B control-plane CRUD (organizations, members, applications, environments,
@@ -11,6 +11,7 @@ info:
     Phase 5 unified chat completions at POST /api/ai/v1/chat/completions, and
     Phase 6 route/model access policies, DragonflyDB rate/quota usage policies,
     and transactional monthly spend budgets.
+    WATI application credentials, templates, endpoint limits and log filters are included.
     Each response carries fresh request and normalized correlation IDs.
     Unmatched paths and unsupported methods use the RoutingError response.
     Readiness failures retain their dedicated health body.
@@ -1709,8 +1710,360 @@ paths:
           $ref: '#/components/responses/StandardError'
         '504':
           $ref: '#/components/responses/StandardError'
+  /api/v1/organizations/{organization_id}/provider-apps:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listProviderApps
+      summary: List app assignments with call totals
+      security: [{sessionCookie: []}]
+      parameters:
+        - {in: query, name: provider_slug, schema: {type: string, example: wati}}
+      responses:
+        '200': {description: One item per assigned application and connection. Totals cover the app across connections.}
+        '403': {$ref: '#/components/responses/StandardError'}
+    post:
+      operationId: createProviderApp
+      summary: Create an app with a production environment and bearer password
+      security: [{sessionCookie: []}]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, provider_slug, password]
+              properties:
+                name: {type: string, example: HRMS}
+                provider_slug: {type: string, example: wati}
+                provider_connection_id: {$ref: '#/components/schemas/Identifier'}
+                password: {$ref: '#/components/schemas/AppPassword'}
+      responses:
+        '201': {description: Application metadata including gateway_path_prefix. Password is never returned.}
+        '400': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+        '409': {$ref: '#/components/responses/StandardError'}
+  /api/v1/organizations/{organization_id}/applications/{application_id}/password:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+    post:
+      operationId: rotateAppPassword
+      summary: Replace the current application bearer password
+      security: [{sessionCookie: []}]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                provider_slug: {type: string, example: wati}
+                password: {$ref: '#/components/schemas/AppPassword'}
+      responses:
+        '200': {description: Password replaced and previous application password revoked.}
+        '400': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+        '409': {description: Password previously used.}
+  /api/v1/organizations/{organization_id}/applications/{application_id}/wati/endpoints:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      operationId: listWatiEndpoints
+      summary: Get WATI operations, 24-hour call counts and per-app limits
+      description: Requires applications:read and providers:read. Limits are visible with policies:read.
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Catalog for the assigned application. A null limit can also mean no policy read access.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        operation:
+                          type: object
+                          required: [id, name, method, path, group, query, docs]
+                          additionalProperties: {type: string}
+                        requests_per_minute: {type: integer, nullable: true}
+                        calls: {type: integer, format: int64}
+                        failed: {type: integer, format: int64}
+        '403': {$ref: '#/components/responses/StandardError'}
+        '404': {$ref: '#/components/responses/StandardError'}
+    put:
+      operationId: setWatiEndpointLimit
+      summary: Set a per-application requests-per-minute limit on one WATI operation
+      description: Requires policies:manage. Send an explicit null limit to remove this rule.
+      security: [{sessionCookie: []}]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WatiLimit'}
+      responses:
+        '200':
+          description: Saved policy.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WatiLimit'}
+        '400': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+        '404': {$ref: '#/components/responses/StandardError'}
+  /api/v1/organizations/{organization_id}/provider-connections/{connection_id}/wati/templates:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      operationId: listWatiTemplates
+      summary: Read WATI templates for an active connection
+      description: Requires providers:read. Returns up to 20 items per page.
+      security: [{sessionCookie: []}]
+      parameters:
+        - {in: query, name: page, schema: {type: integer, minimum: 1, maximum: 100000, default: 1}}
+      responses:
+        '200':
+          description: Template display fields from WATI.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, has_more]
+                properties:
+                  has_more: {type: boolean}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        status: {type: string}
+                        language: {type: string}
+                        category: {type: string}
+                        body: {type: string}
+                        parameters: {type: array, items: {type: string}}
+        '403': {$ref: '#/components/responses/StandardError'}
+        '404': {$ref: '#/components/responses/StandardError'}
+        '502': {$ref: '#/components/responses/StandardError'}
+    post:
+      operationId: createWatiTemplate
+      summary: Submit a standard text template to WATI for review
+      description: Requires providers:manage. A submission is not approval. Verify uncertain outcomes with WATI before retrying.
+      security: [{sessionCookie: []}]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, language, category, body]
+              properties:
+                name: {type: string, pattern: '^[a-z0-9_]{1,64}$', example: order_update}
+                language: {type: string, pattern: '^[a-zA-Z_]{2,12}$', example: en}
+                category: {type: string, enum: [UTILITY, MARKETING]}
+                body: {type: string, maxLength: 1024, example: 'Hello {{name}}, your order is ready.'}
+                examples: {type: object, maxProperties: 20, additionalProperties: {type: string}, example: {name: Sam}}
+      responses:
+        '201': {description: WATI accepted the submission.}
+        '400': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+        '404': {$ref: '#/components/responses/StandardError'}
+        '409': {$ref: '#/components/responses/StandardError'}
+        '429': {$ref: '#/components/responses/StandardError'}
+        '502': {$ref: '#/components/responses/StandardError'}
+        '504': {$ref: '#/components/responses/StandardError'}
+  /api/v1/organizations/{organization_id}/analytics/applications:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: applicationCallActivity
+      summary: Read daily gateway call counts for every application
+      description: Requires usage:read and applications:read. Includes all providers and applications with no calls. The range can span up to 32 days.
+      security: [{sessionCookie: []}]
+      parameters:
+        - {in: query, name: from, required: true, description: Inclusive start instant., schema: {type: string, format: date-time}}
+        - {in: query, name: to, required: true, description: Exclusive end instant., schema: {type: string, format: date-time}}
+        - $ref: '#/components/parameters/AnalyticsTimezone'
+      responses:
+        '200':
+          description: Applications ordered by call count. Empty days are omitted from each series.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [application_id, name, slug, series]
+                      properties:
+                        application_id: {type: string, format: uuid}
+                        name: {type: string}
+                        slug: {type: string}
+                        series: {$ref: '#/components/schemas/CallSeries'}
+        '400': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+  /api/v1/organizations/{organization_id}/analytics/requests:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listGatewayCalls
+      summary: List gateway calls newest first with usage:read
+      security: [{sessionCookie: []}]
+      parameters:
+        - {in: query, name: provider_slug, schema: {type: string}}
+        - {in: query, name: application_id, schema: {type: string, format: uuid}}
+        - $ref: '#/components/parameters/AnalyticsOperation'
+        - $ref: '#/components/parameters/AnalyticsFrom'
+        - $ref: '#/components/parameters/AnalyticsTo'
+        - {in: query, name: template_name, schema: {type: string}}
+        - {in: query, name: outcome, schema: {type: string, enum: [all, success, failed]}}
+        - {in: query, name: before_id, description: Last visible log ID for pagination., schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200': {description: 'Call metadata including app, operation, connection, template, latency, statuses and trace IDs.'}
+        '400': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+  /api/v1/organizations/{organization_id}/analytics/summary:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: gatewayCallSummary
+      summary: Read gateway call counts, trends and breakdowns with usage:read
+      description: |
+        Supply either days or an explicit from and to range. With no dates this covers the last 30 days.
+        An hourly series can span up to 32 days. All counts use the same filters and include authenticated
+        gateway failures, including those reported in an HTTP 200 response by WATI.
+      security: [{sessionCookie: []}]
+      parameters:
+        - {in: query, name: provider_slug, schema: {type: string}}
+        - {in: query, name: application_id, schema: {type: string, format: uuid}}
+        - $ref: '#/components/parameters/AnalyticsOperation'
+        - $ref: '#/components/parameters/AnalyticsFrom'
+        - $ref: '#/components/parameters/AnalyticsTo'
+        - $ref: '#/components/parameters/AnalyticsTimezone'
+        - {in: query, name: days, description: Rolling window clamped to 1–90 days., schema: {type: integer}}
+        - {in: query, name: interval, schema: {type: string, enum: [hour, day, month, year], default: day}}
+      responses:
+        '200':
+          description: Aggregated gateway request metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [window_days, totals, series, by_provider, by_application, by_endpoint, by_template, by_failure]
+                properties:
+                  window_days: {type: integer, description: Elapsed days rounded up.}
+                  totals:
+                    allOf:
+                      - $ref: '#/components/schemas/CallCounts'
+                      - type: object
+                        required: [success_rate_pct, avg_latency_ms]
+                        properties:
+                          success_rate_pct: {type: number}
+                          avg_latency_ms: {type: number}
+                  series: {$ref: '#/components/schemas/CallSeries'}
+                  by_provider:
+                    type: array
+                    items: {$ref: '#/components/schemas/ProviderCallCounts'}
+                  by_application:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/ProviderCallCounts'
+                        - type: object
+                          required: [application_id, application_slug]
+                          properties:
+                            application_id: {type: string, format: uuid}
+                            application_slug: {type: string}
+                  by_endpoint:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/ProviderCallCounts'
+                        - type: object
+                          required: [method, route_path, operation_id, operation_name]
+                          properties:
+                            method: {type: string, example: GET}
+                            route_path: {type: string, example: /api/ext/v3/messageTemplates}
+                            operation_id: {type: string, nullable: true, example: messagetemplate_getmessagetemplates}
+                            operation_name: {type: string, nullable: true, example: List templates}
+                  by_template:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/ProviderCallCounts'
+                        - type: object
+                          required: [template_name, last_called_at]
+                          properties:
+                            template_name: {type: string}
+                            last_called_at: {type: string, format: date-time}
+                  by_failure:
+                    type: array
+                    items:
+                      type: object
+                      required: [error_code, failure_reason, count, last_seen_at]
+                      properties:
+                        error_code: {type: string}
+                        failure_reason: {type: string}
+                        count: {type: integer, format: int64}
+                        last_seen_at: {type: string, format: date-time}
+        '400': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+  /wati/{app_slug}/api/ext/v3/messageTemplates/send:
+    servers:
+      - url: http://localhost:2008
+    post:
+      operationId: sendWatiTemplateViaApplication
+      summary: Forward a native WATI template send for an application with proxy:wati scope
+      description: Use the application bearer password or a scoped APIMAN key. Supply a connection ID when there are multiple assignments. Check individual recipient results even on success.
+      security: [{appBearer: []}]
+      parameters:
+        - {in: path, name: app_slug, required: true, schema: {type: string, example: hrms}}
+        - {in: header, name: X-APIMAN-Connection-ID, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [template_name, broadcast_name, recipients]
+              properties:
+                template_name: {type: string}
+                broadcast_name: {type: string}
+                recipients: {type: array, items: {type: object}}
+      responses:
+        '200': {description: WATI send response.}
+        '401': {$ref: '#/components/responses/StandardError'}
+        '403': {$ref: '#/components/responses/StandardError'}
+        '429': {$ref: '#/components/responses/StandardError'}
+        '503': {$ref: '#/components/responses/StandardError'}
 components:
   securitySchemes:
+    appBearer:
+      type: http
+      scheme: bearer
+      description: Application password or APIMAN application key.
     sessionCookie:
       type: apiKey
       in: cookie
@@ -1738,6 +2091,26 @@ components:
       description: Session-bound HMAC CSRF token returned by login or /api/v1/auth/me.
       schema:
         type: string
+    AnalyticsOperation:
+      in: query
+      name: operation
+      description: WATI catalog operation ID. Requires provider_slug=wati.
+      schema: {type: string, example: messagetemplate_getmessagetemplates}
+    AnalyticsFrom:
+      in: query
+      name: from
+      description: Inclusive start instant. Supply with to for a range of at most 3660 days.
+      schema: {type: string, format: date-time}
+    AnalyticsTo:
+      in: query
+      name: to
+      description: Exclusive end instant. Supply with from.
+      schema: {type: string, format: date-time}
+    AnalyticsTimezone:
+      in: query
+      name: timezone
+      description: IANA time zone for calendar grouping. Dates in from and to retain their explicit offsets.
+      schema: {type: string, default: UTC, example: Asia/Kolkata}
     OrganizationId:
       in: path
       name: organization_id
@@ -1874,6 +2247,47 @@ components:
         type: string
         enum: [no-store]
   schemas:
+    CallCounts:
+      type: object
+      required: [total_calls, success_calls, failed_calls]
+      properties:
+        total_calls: {type: integer, format: int64}
+        success_calls: {type: integer, format: int64}
+        failed_calls: {type: integer, format: int64}
+    ProviderCallCounts:
+      allOf:
+        - $ref: '#/components/schemas/CallCounts'
+        - type: object
+          required: [provider_slug, avg_latency_ms]
+          properties:
+            provider_slug: {type: string}
+            avg_latency_ms: {type: number}
+    CallSeries:
+      type: array
+      description: Chronological counts for nonempty buckets. Repeated local hours during daylight saving changes are combined.
+      items:
+        allOf:
+          - $ref: '#/components/schemas/CallCounts'
+          - type: object
+            required: [bucket]
+            properties:
+              bucket:
+                type: string
+                description: Start of the calendar bucket in the requested time zone without a UTC offset.
+                example: '2026-12-01T00:00:00'
+    AppPassword:
+      type: string
+      writeOnly: true
+      minLength: 8
+      maxLength: 128
+      pattern: '^(?!apm_)[!-~]+$'
+    WatiLimit:
+      type: object
+      additionalProperties: false
+      required: [operation, requests_per_minute]
+      properties:
+        operation: {type: string, example: messagetemplate_sendtemplatemessages}
+        requests_per_minute: {type: integer, minimum: 1, maximum: 1000000, nullable: true, example: 60}
     Identifier:
       type: string
       format: uuid

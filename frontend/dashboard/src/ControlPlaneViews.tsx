@@ -1,44 +1,53 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import {
+  Activity,
   Check,
   CircleAlert,
-  Copy,
-  KeyRound,
+  Clock3,
+  Eye,
+  EyeOff,
+  LockKeyhole,
   Plus,
   RefreshCw,
-  RotateCw,
   ScrollText,
-  ShieldAlert,
+  Search,
+  Trash2,
   Users,
 } from "lucide-react";
+import { changeView, SharedElement } from "./viewTransition";
+import { AppServicesSection } from "./AppServicesSection";
+import {
+  formatDurationCompact,
+  formatDurationWithMinutes,
+  type AuditTrackFn,
+} from "./auditTracker";
 import type { AuthSession, OrganizationMembership, OrganizationRole } from "./auth";
 import {
   addMember,
   createApplication,
-  createEnvironment,
   createOrganization,
-  issueApiKey,
-  listApiKeys,
+  deleteApplication,
+  getAuditActivitySummary,
   listApplications,
   listAuditLogs,
   listMembers,
-  revokeApiKey,
-  rotateApiKey,
-  updateEnvironmentStatus,
+  listOrganizationServices,
+  updateApplicationPassword,
   updateMember,
-  type ApiKeySummary,
   type ApplicationSummary,
+  type AuditActivitySummary,
   type AuditLogItem,
   type ControlFailure,
-  type EnvironmentSummary,
   type MemberItem,
+  type OrgServiceSummary,
 } from "./controlPlane";
-
-type OneTimeSecret = {
-  keyName: string;
-  keyPrefix: string;
-  secret: string;
-};
+import {
+  isAllowedProviderSlug,
+  listProviderConnections,
+  listProviders,
+  type ProviderCatalogItem,
+  type ProviderConnectionSummary,
+} from "./providers";
 
 function ErrorBanner({ failure }: { failure: ControlFailure | null }) {
   if (!failure) return null;
@@ -53,79 +62,45 @@ function ErrorBanner({ failure }: { failure: ControlFailure | null }) {
   );
 }
 
-function OneTimeKeyBanner({
-  revealed,
-  onDismiss,
-}: {
-  revealed: OneTimeSecret;
-  onDismiss: () => void;
-}) {
-  const [copied, setCopied] = useState(false);
-
-  async function copySecret() {
-    try {
-      await navigator.clipboard.writeText(revealed.secret);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  }
-
-  return (
-    <section className="secret-banner" aria-label="Generated API key">
-      <div className="secret-header">
-        <div>
-          <strong>One-time API key for {revealed.keyName}</strong>
-          <p>
-            Copy this key now. APIMAN stores only a cryptographic hash and will not display it
-            again.
-          </p>
-        </div>
-        <button type="button" className="cp-secondary" onClick={onDismiss}>
-          Dismiss
-        </button>
-      </div>
-      <div className="secret-box">
-        <code>{revealed.secret}</code>
-        <button type="button" className="cp-primary" onClick={() => void copySecret()}>
-          {copied ? <Check size={15} aria-hidden /> : <Copy size={15} aria-hidden />}
-          {copied ? "Copied" : "Copy key"}
-        </button>
-      </div>
-    </section>
-  );
-}
-
 export function ApplicationsView({
   session,
   activeOrg,
+  active = true,
+  admin = false,
   onSessionInvalid,
+  onTrack,
 }: {
   session: AuthSession;
   activeOrg: OrganizationMembership;
+  active?: boolean;
+  admin?: boolean;
   onSessionInvalid: () => void;
+  onTrack?: AuditTrackFn;
 }) {
   const [apps, setApps] = useState<ApplicationSummary[]>([]);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
-  const [keys, setKeys] = useState<ApiKeySummary[]>([]);
+  const [providers, setProviders] = useState<ProviderCatalogItem[]>([]);
+  const [connections, setConnections] = useState<ProviderConnectionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ControlFailure | null>(null);
-  const [revealed, setRevealed] = useState<OneTimeSecret | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [appName, setAppName] = useState("");
-  const [appSlug, setAppSlug] = useState("");
-  const [appDescription, setAppDescription] = useState("");
+  const [appPassword, setAppPassword] = useState("");
+  const [showCreatePwd, setShowCreatePwd] = useState(false);
+  const [search, setSearch] = useState("");
 
-  const [envName, setEnvName] = useState<EnvironmentSummary["name"]>("production");
-  const [keyEnvId, setKeyEnvId] = useState("");
-  const [keyName, setKeyName] = useState("");
-  const [keyScopes, setKeyScopes] = useState("proxy:wati, chat:completions");
-  const [keyExpiryDays, setKeyExpiryDays] = useState("90");
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
 
   const canManageApps = activeOrg.permissions.includes("applications:manage");
-  const canReadKeys = activeOrg.permissions.includes("api_keys:read");
   const canManageKeys = activeOrg.permissions.includes("api_keys:manage");
+  const canReadProviders = activeOrg.permissions.includes("providers:read");
+  const canManagePolicies = activeOrg.permissions.includes("policies:manage");
 
   const handleFailure = useCallback(
     (res: ControlFailure) => {
@@ -141,67 +116,72 @@ export function ApplicationsView({
   const loadApps = useCallback(async () => {
     setLoading(true);
     setFailure(null);
-    const res = await listApplications(activeOrg.organizationId);
+    const [appsRes, providersRes, connectionsRes] = await Promise.all([
+      listApplications(activeOrg.organizationId),
+      listProviders(),
+      canReadProviders
+        ? listProviderConnections(activeOrg.organizationId)
+        : Promise.resolve({ ok: true as const, data: [] as ProviderConnectionSummary[] }),
+    ]);
     setLoading(false);
-    if (!res.ok) {
-      handleFailure(res);
+    if (!appsRes.ok) {
+      handleFailure(appsRes);
       return;
     }
-    setApps(res.data);
+    if (providersRes.ok) {
+      setProviders(providersRes.data.filter((p) => isAllowedProviderSlug(p.slug)));
+    }
+    if (connectionsRes.ok) {
+      setConnections(connectionsRes.data.filter((c) => isAllowedProviderSlug(c.providerSlug)));
+    }
+    setApps(appsRes.data);
     setSelectedAppId((prev) =>
-      prev && res.data.some((a) => a.id === prev) ? prev : (res.data[0]?.id ?? null),
+      prev && appsRes.data.some((a) => a.id === prev) ? prev : (appsRes.data[0]?.id ?? null),
     );
-  }, [activeOrg.organizationId, handleFailure]);
+  }, [activeOrg.organizationId, canReadProviders, handleFailure]);
 
-  const loadKeys = useCallback(
-    async (applicationId: string) => {
-      if (!canReadKeys) {
-        setKeys([]);
-        return;
-      }
-      const res = await listApiKeys(activeOrg.organizationId, applicationId);
-      if (!res.ok) {
-        handleFailure(res);
-        return;
-      }
-      setKeys(res.data);
-    },
-    [activeOrg.organizationId, canReadKeys, handleFailure],
-  );
-
-  useEffect(() => {
-    setRevealed(null);
+  useLayoutEffect(() => {
+    setNotice(null);
     void loadApps();
   }, [loadApps]);
 
+  const wasActiveRef = useRef(active);
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (active && !wasActive) {
+      void loadApps();
+    }
+  }, [active, loadApps]);
+
   const selectedApp = apps.find((a) => a.id === selectedAppId) ?? null;
 
-  useEffect(() => {
-    if (!selectedApp) {
-      setKeys([]);
-      setKeyEnvId("");
-      return;
-    }
-    const firstActiveEnv =
-      selectedApp.environments.find((e) => e.status === "active") ?? selectedApp.environments[0];
-    setKeyEnvId((prev) =>
-      prev && selectedApp.environments.some((e) => e.id === prev)
-        ? prev
-        : (firstActiveEnv?.id ?? ""),
-    );
-    void loadKeys(selectedApp.id);
-  }, [selectedApp, loadKeys]);
+  useLayoutEffect(() => {
+    setPasswordOpen(false);
+    setNewPassword("");
+    setShowNewPwd(false);
+    setPasswordError(null);
+  }, [selectedApp?.id]);
 
   async function handleCreateApp(event: FormEvent) {
     event.preventDefault();
+    const trimmedName = appName.trim();
+    if (appPassword.length < 8 || appPassword.startsWith("apm_") || /\s/.test(appPassword)) {
+      setFailure({
+        ok: false,
+        code: "INVALID_REQUEST",
+        message: "Password must be at least 8 printable non-space characters and cannot start with apm_.",
+      });
+      return;
+    }
     setBusy(true);
     setFailure(null);
+    setNotice(null);
     const res = await createApplication(
       activeOrg.organizationId,
       {
-        name: appName.trim(),
-        slug: appSlug.trim(),
-        description: appDescription.trim() || undefined,
+        name: trimmedName,
+        password: appPassword,
       },
       session.csrfToken,
     );
@@ -211,128 +191,88 @@ export function ApplicationsView({
       return;
     }
     setAppName("");
-    setAppSlug("");
-    setAppDescription("");
+    setAppPassword("");
+    setShowCreatePwd(false);
     setSelectedAppId(res.data.id);
+    setNotice(`Created application "${res.data.name}". Select services below to enable API calls.`);
     await loadApps();
   }
 
-  async function handleAddEnv(event: FormEvent) {
+  async function handleDeleteApp() {
+    if (!selectedApp) return;
+    if (!window.confirm(`Move "${selectedApp.name}" to Trash? You can restore it later from Trash.`)) {
+      return;
+    }
+    setBusy(true);
+    setFailure(null);
+    setNotice(null);
+    const res = await deleteApplication(
+      activeOrg.organizationId,
+      selectedApp.id,
+      session.csrfToken,
+    );
+    setBusy(false);
+    if (!res.ok) {
+      handleFailure(res);
+      return;
+    }
+    setNotice(`Moved "${selectedApp.name}" to Trash.`);
+    await loadApps();
+  }
+
+  async function handleChangePassword(event: FormEvent) {
     event.preventDefault();
     if (!selectedApp) return;
-    setBusy(true);
-    setFailure(null);
-    const res = await createEnvironment(
-      activeOrg.organizationId,
-      selectedApp.id,
-      envName,
-      session.csrfToken,
-    );
-    setBusy(false);
-    if (!res.ok) {
-      handleFailure(res);
+    if (newPassword.length < 8 || newPassword.startsWith("apm_") || /\s/.test(newPassword)) {
+      setPasswordError(
+        "Password must be at least 8 printable non-space characters and cannot start with apm_.",
+      );
       return;
     }
-    await loadApps();
-    setKeyEnvId(res.data.id);
-  }
-
-  async function handleToggleEnv(env: EnvironmentSummary) {
-    if (!selectedApp) return;
-    setBusy(true);
-    setFailure(null);
-    const nextStatus = env.status === "active" ? "disabled" : "active";
-    const res = await updateEnvironmentStatus(
+    setPasswordBusy(true);
+    setPasswordError(null);
+    setNotice(null);
+    const res = await updateApplicationPassword(
       activeOrg.organizationId,
       selectedApp.id,
-      env.id,
-      nextStatus,
+      newPassword,
       session.csrfToken,
     );
-    setBusy(false);
+    setPasswordBusy(false);
     if (!res.ok) {
-      handleFailure(res);
+      if (res.code === "UNAUTHENTICATED") {
+        onSessionInvalid();
+        return;
+      }
+      setPasswordError(
+        res.code === "CONFLICT"
+          ? "New password must differ from the current active password."
+          : res.message,
+      );
       return;
     }
+    setPasswordOpen(false);
+    setNewPassword("");
+    setShowNewPwd(false);
+    setNotice(`Updated Bearer password for "${selectedApp.name}".`);
     await loadApps();
   }
 
-  async function handleIssueKey(event: FormEvent) {
-    event.preventDefault();
-    if (!selectedApp || !keyEnvId) return;
-    const parsedScopes = keyScopes
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const parsedExpiry = keyExpiryDays.trim()
-      ? Number.parseInt(keyExpiryDays.trim(), 10)
-      : undefined;
-
-    setBusy(true);
-    setFailure(null);
-    const res = await issueApiKey(
-      activeOrg.organizationId,
-      selectedApp.id,
-      {
-        environmentId: keyEnvId,
-        name: keyName.trim(),
-        scopes: parsedScopes,
-        expiresInDays: Number.isFinite(parsedExpiry) ? parsedExpiry : undefined,
-      },
-      session.csrfToken,
-    );
-    setBusy(false);
-    if (!res.ok) {
-      handleFailure(res);
-      return;
-    }
-    setKeyName("");
-    setRevealed({
-      keyName: res.data.key.name,
-      keyPrefix: res.data.key.keyPrefix,
-      secret: res.data.secret,
-    });
-    await Promise.all([loadApps(), loadKeys(selectedApp.id)]);
-  }
-
-  async function handleRotateKey(key: ApiKeySummary) {
-    if (!selectedApp) return;
-    setBusy(true);
-    setFailure(null);
-    const res = await rotateApiKey(activeOrg.organizationId, key.id, session.csrfToken);
-    setBusy(false);
-    if (!res.ok) {
-      handleFailure(res);
-      return;
-    }
-    setRevealed({
-      keyName: res.data.key.name,
-      keyPrefix: res.data.key.keyPrefix,
-      secret: res.data.secret,
-    });
-    await Promise.all([loadApps(), loadKeys(selectedApp.id)]);
-  }
-
-  async function handleRevokeKey(key: ApiKeySummary) {
-    if (!selectedApp) return;
-    setBusy(true);
-    setFailure(null);
-    const res = await revokeApiKey(activeOrg.organizationId, key.id, session.csrfToken);
-    setBusy(false);
-    if (!res.ok) {
-      handleFailure(res);
-      return;
-    }
-    await Promise.all([loadApps(), loadKeys(selectedApp.id)]);
-  }
+  const needle = search.trim().toLowerCase();
+  const filteredApps = needle
+    ? apps.filter(
+        (app) =>
+          app.name.toLowerCase().includes(needle) || app.slug.toLowerCase().includes(needle),
+      )
+    : apps;
 
   return (
     <div className="cp-section">
       <div className="intro cp-intro">
         <div>
-          <h1>Applications &amp; Keys</h1>
+          <h1>Applications</h1>
           <p className="cp-lead">
-            Manage applications, environments and scoped APIMAN keys for {activeOrg.organizationName}.
+            Manage applications, service access, rate limits, and Bearer passwords for {activeOrg.organizationName}.
           </p>
         </div>
         <button type="button" className="cp-secondary" onClick={() => void loadApps()} disabled={loading}>
@@ -342,10 +282,15 @@ export function ApplicationsView({
       </div>
 
       <ErrorBanner failure={failure} />
-      {revealed && <OneTimeKeyBanner revealed={revealed} onDismiss={() => setRevealed(null)} />}
+      {notice && (
+        <div className="cp-success cp-alert" role="status">
+          <Check size={16} aria-hidden />
+          <span>{notice}</span>
+        </div>
+      )}
 
       <div className="cp-grid">
-        <section className="cp-panel" aria-label="Applications">
+        <aside className="cp-panel" aria-label="Applications">
           <div className="cp-panel-header">
             <h2>Applications</h2>
             <span>{apps.length} total</span>
@@ -353,60 +298,85 @@ export function ApplicationsView({
 
           {canManageApps && (
             <form className="cp-form" onSubmit={handleCreateApp}>
-              <div className="cp-form-row">
-                <div className="field">
-                  <label htmlFor="app-name">Application name</label>
-                  <input
-                    id="app-name"
-                    type="text"
-                    required
-                    disabled={busy}
-                    value={appName}
-                    onChange={(e) => setAppName(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="app-slug">Slug</label>
-                  <input
-                    id="app-slug"
-                    type="text"
-                    required
-                    disabled={busy}
-                    placeholder="billing-service"
-                    value={appSlug}
-                    onChange={(e) => setAppSlug(e.target.value)}
-                  />
-                </div>
-              </div>
               <div className="field">
-                <label htmlFor="app-desc">Description (optional)</label>
+                <label htmlFor="app-name">Application name</label>
                 <input
-                  id="app-desc"
+                  id="app-name"
                   type="text"
+                  required
                   disabled={busy}
-                  value={appDescription}
-                  onChange={(e) => setAppDescription(e.target.value)}
+                  placeholder="ipreport"
+                  value={appName}
+                  onChange={(e) => setAppName(e.target.value)}
                 />
               </div>
-              <button type="submit" className="cp-primary" disabled={busy}>
+              <div className="field">
+                <label htmlFor="app-password">Password</label>
+                <div className="cp-pass-wrap">
+                  <input
+                    id="app-password"
+                    type={showCreatePwd ? "text" : "password"}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    disabled={busy}
+                    placeholder="Min 8 characters"
+                    value={appPassword}
+                    onChange={(e) => setAppPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="cp-eye-btn"
+                    aria-label={showCreatePwd ? "Hide password" : "Show password"}
+                    onClick={() => setShowCreatePwd((v) => !v)}
+                  >
+                    {showCreatePwd ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
+                  </button>
+                </div>
+              </div>
+              <button type="submit" className="cp-primary cp-btn-full" disabled={busy}>
                 <Plus size={15} aria-hidden />
                 Create application
               </button>
             </form>
           )}
 
+          <div className="cp-search-box">
+            <div className="cp-search-wrap">
+              <Search size={15} className="cp-search-icon" aria-hidden />
+              <input
+                type="search"
+                className="cp-search-input"
+                aria-label="Search applications"
+                placeholder="Search applications..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+
           <div className="cp-list">
-            {apps.map((app) => (
+            {filteredApps.map((app) => (
               <button
                 key={app.id}
                 type="button"
                 className={`cp-list-item ${selectedApp?.id === app.id ? "selected" : ""}`}
-                onClick={() => setSelectedAppId(app.id)}
+                onClick={() => {
+                  if (app.id !== selectedAppId) changeView(`pick-${app.id}`, () => setSelectedAppId(app.id));
+                  onTrack?.({
+                    eventType: "app_open",
+                    menu: "applications",
+                    applicationId: app.id,
+                    actionLabel: `Opened ${app.name} in Applications`,
+                  });
+                }}
               >
                 <div>
-                  <strong>{app.name}</strong>
+                  <SharedElement name={`app-${app.id}`} when={`pick-${app.id}`} disabled={app.id === selectedAppId}>
+                    <strong>{app.name}</strong>
+                  </SharedElement>
                   <small>
-                    {app.slug} · {app.environments.length} env(s) · {app.activeKeyCount} active key(s)
+                    {app.slug} · {app.serviceCount} service(s)
                   </small>
                 </div>
                 <span className={`pill ${app.status === "active" ? "good" : "bad"}`}>
@@ -414,187 +384,131 @@ export function ApplicationsView({
                 </span>
               </button>
             ))}
-            {!loading && !apps.length && (
-              <p className="cp-empty">No applications yet in this organization.</p>
+            {!loading && !filteredApps.length && (
+              <p className="cp-empty">
+                {apps.length ? `No applications matching "${search.trim()}".` : "No applications yet in this organization."}
+              </p>
             )}
           </div>
-        </section>
+        </aside>
 
-        <section className="cp-panel" aria-label="Environments and API keys">
+        <section className="cp-panel" aria-label="Application details and services">
           {!selectedApp ? (
-            <p className="cp-empty">Select or create an application to configure environments and keys.</p>
+            <p className="cp-empty">Select or create an application to configure services and credentials.</p>
           ) : (
             <>
-              <div className="cp-panel-header">
+              <div className="cp-app-header">
                 <div>
-                  <h2>{selectedApp.name}</h2>
-                  <p className="cp-muted">{selectedApp.description ?? selectedApp.slug}</p>
+                  <div className="cp-app-title">
+                    <SharedElement name={`app-${selectedApp.id}`} when={`pick-${selectedApp.id}`}>
+                      <h2>{selectedApp.name}</h2>
+                    </SharedElement>
+                    <span className={`pill ${selectedApp.status === "active" ? "good" : "bad"}`}>
+                      {selectedApp.status}
+                    </span>
+                  </div>
+                  <p className="cp-muted">
+                    Slug: <code>{selectedApp.slug}</code> ·{" "}
+                    {selectedApp.hasPassword ? "Bearer password configured" : "No password set"}
+                  </p>
                 </div>
-                <span className={`pill ${selectedApp.status === "active" ? "good" : "bad"}`}>
-                  {selectedApp.status}
-                </span>
-              </div>
-
-              <div className="cp-subblock">
-                <h3>Environments</h3>
-                <div className="env-chips">
-                  {selectedApp.environments.map((env) => (
-                    <div key={env.id} className="env-chip">
-                      <span>{env.name}</span>
-                      <span className={env.status === "active" ? "good" : "bad"}>{env.status}</span>
-                      {canManageApps && (
-                        <button
-                          type="button"
-                          className="cp-link"
-                          disabled={busy}
-                          onClick={() => void handleToggleEnv(env)}
-                        >
-                          {env.status === "active" ? "Disable" : "Enable"}
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                  {!selectedApp.environments.length && (
-                    <p className="cp-muted">No environments configured yet.</p>
-                  )}
-                </div>
-
-                {canManageApps && (
-                  <form className="cp-inline-form" onSubmit={handleAddEnv}>
-                    <div className="select">
-                      <select
-                        aria-label="Environment name"
-                        disabled={busy}
-                        value={envName}
-                        onChange={(e) => setEnvName(e.target.value as EnvironmentSummary["name"])}
+                {canManageApps && (canManageKeys || admin) && (
+                  <div className="cp-app-actions">
+                    {canManageKeys && (
+                      <button
+                        type="button"
+                        className="cp-secondary"
+                        onClick={() => {
+                          setPasswordOpen((open) => !open);
+                          setPasswordError(null);
+                          onTrack?.({
+                            eventType: "action_click",
+                            menu: "applications",
+                            applicationId: selectedApp.id,
+                            actionLabel: `Toggle password drawer for ${selectedApp.name}`,
+                          });
+                        }}
                       >
-                        <option value="development">development</option>
-                        <option value="staging">staging</option>
-                        <option value="production">production</option>
-                      </select>
-                    </div>
-                    <button type="submit" className="cp-secondary" disabled={busy}>
-                      <Plus size={14} aria-hidden />
-                      Add environment
-                    </button>
-                  </form>
+                        <LockKeyhole size={14} aria-hidden />
+                        {selectedApp.hasPassword ? "Change password" : "Set password"}
+                      </button>
+                    )}
+                    {admin && (
+                      <button
+                        type="button"
+                        className="cp-secondary"
+                        disabled={busy}
+                        onClick={() => void handleDeleteApp()}
+                      >
+                        <Trash2 size={14} aria-hidden />
+                        Delete
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
-              {canManageKeys && selectedApp.environments.some((e) => e.status === "active") && (
-                <div className="cp-subblock">
-                  <h3>Issue scoped API key</h3>
-                  <form className="cp-form" onSubmit={handleIssueKey}>
-                    <div className="cp-form-row">
-                      <div className="field">
-                        <label htmlFor="key-name">Key name</label>
-                        <input
-                          id="key-name"
-                          type="text"
-                          required
-                          disabled={busy}
-                          placeholder="Backend Server"
-                          value={keyName}
-                          onChange={(e) => setKeyName(e.target.value)}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor="key-env">Environment</label>
-                        <select
-                          id="key-env"
-                          disabled={busy}
-                          value={keyEnvId}
-                          onChange={(e) => setKeyEnvId(e.target.value)}
-                        >
-                          {selectedApp.environments
-                            .filter((e) => e.status === "active")
-                            .map((env) => (
-                              <option key={env.id} value={env.id}>
-                                {env.name}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
+              {passwordOpen && canManageApps && canManageKeys && (
+                <form className="cp-password-drawer" onSubmit={(e) => void handleChangePassword(e)}>
+                  <div className="field">
+                    <label htmlFor="change-app-password">New Bearer password</label>
+                    <div className="cp-pass-wrap">
+                      <input
+                        id="change-app-password"
+                        type={showNewPwd ? "text" : "password"}
+                        required
+                        minLength={8}
+                        autoComplete="new-password"
+                        disabled={passwordBusy}
+                        placeholder="Min 8 printable non-space characters"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="cp-eye-btn"
+                        aria-label={showNewPwd ? "Hide new password" : "Show new password"}
+                        onClick={() => setShowNewPwd((v) => !v)}
+                      >
+                        {showNewPwd ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
+                      </button>
                     </div>
-                    <div className="cp-form-row">
-                      <div className="field">
-                        <label htmlFor="key-scopes">Scopes (comma-separated)</label>
-                        <input
-                          id="key-scopes"
-                          type="text"
-                          required
-                          disabled={busy}
-                          value={keyScopes}
-                          onChange={(e) => setKeyScopes(e.target.value)}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor="key-expiry">Expires in days (optional)</label>
-                        <input
-                          id="key-expiry"
-                          type="text"
-                          inputMode="numeric"
-                          disabled={busy}
-                          value={keyExpiryDays}
-                          onChange={(e) => setKeyExpiryDays(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <button type="submit" className="cp-primary" disabled={busy}>
-                      <KeyRound size={15} aria-hidden />
-                      Issue key
+                  </div>
+                  {passwordError && <p className="cp-muted" style={{ color: "var(--bad)" }}>{passwordError}</p>}
+                  <div className="cp-inline-form">
+                    <button type="submit" className="cp-primary" disabled={passwordBusy}>
+                      {passwordBusy ? "Saving..." : "Save password"}
                     </button>
-                  </form>
-                </div>
+                    <button
+                      type="button"
+                      className="cp-secondary"
+                      disabled={passwordBusy}
+                      onClick={() => {
+                        setPasswordOpen(false);
+                        setPasswordError(null);
+                        setNewPassword("");
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
               )}
 
-              {canReadKeys && (
-                <div className="cp-subblock">
-                  <h3>Issued API keys</h3>
-                  <div className="key-list">
-                    {keys.map((key) => (
-                      <article key={key.id} className="key-row">
-                        <div className="key-main">
-                          <div className="key-title">
-                            <strong>{key.name}</strong>
-                            <span className={`pill ${key.status === "active" ? "good" : "bad"}`}>
-                              {key.status}
-                            </span>
-                          </div>
-                          <div className="key-meta">
-                            <code>{key.keyPrefix}</code>
-                            <span>{key.environmentName}</span>
-                            <span>Scopes: {key.scopes.join(", ")}</span>
-                          </div>
-                        </div>
-                        {canManageKeys && key.status === "active" && (
-                          <div className="key-actions">
-                            <button
-                              type="button"
-                              className="cp-secondary"
-                              disabled={busy}
-                              onClick={() => void handleRotateKey(key)}
-                            >
-                              <RotateCw size={14} aria-hidden />
-                              Rotate
-                            </button>
-                            <button
-                              type="button"
-                              className="cp-danger"
-                              disabled={busy}
-                              onClick={() => void handleRevokeKey(key)}
-                            >
-                              <ShieldAlert size={14} aria-hidden />
-                              Revoke
-                            </button>
-                          </div>
-                        )}
-                      </article>
-                    ))}
-                    {!keys.length && <p className="cp-muted">No API keys issued for this application.</p>}
-                  </div>
-                </div>
-              )}
+              <AppServicesSection
+                key={selectedApp.id}
+                organizationId={activeOrg.organizationId}
+                csrfToken={session.csrfToken}
+                application={selectedApp}
+                providers={providers}
+                connections={connections}
+                canManageApps={canManageApps}
+                canManagePolicies={canManagePolicies}
+                onServicesChanged={loadApps}
+                onFailure={handleFailure}
+                onTrack={onTrack}
+                active={active}
+              />
             </>
           )}
         </section>
@@ -908,64 +822,215 @@ export function MembersView({
   );
 }
 
+const MENU_LABELS: Record<string, string> = {
+  overview: "Overview",
+  applications: "Applications",
+  services: "Services",
+  analytics: "Analytics",
+  audit: "Audit",
+};
+
+const CATEGORY_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "", label: "All categories" },
+  { value: "menu", label: "Menus" },
+  { value: "service", label: "Services" },
+  { value: "application", label: "Applications" },
+  { value: "action", label: "Clicks & actions" },
+  { value: "presence", label: "Live / Inactive" },
+  { value: "policy", label: "Rate limits" },
+  { value: "auth", label: "Auth" },
+];
+
+function categoryPillLabel(category: string): string {
+  switch (category) {
+    case "menu":
+      return "Menu";
+    case "service":
+      return "Service";
+    case "application":
+      return "Application";
+    case "action":
+      return "Click";
+    case "presence":
+      return "Presence";
+    case "policy":
+      return "Rate limit";
+    case "auth":
+      return "Auth";
+    default:
+      return category;
+  }
+}
+
+function eventSummaryText(item: AuditLogItem): string {
+  const label = item.metadata?.label;
+  if (typeof label === "string" && label.trim()) return label;
+  return item.action.replace(/[._]/g, " ");
+}
+
 export function AuditView({
   activeOrg,
+  tabState,
+  active = true,
+  activitySeq = 0,
   onSessionInvalid,
 }: {
   activeOrg: OrganizationMembership;
+  tabState?: "live" | "inactive";
+  active?: boolean;
+  activitySeq?: number;
   onSessionInvalid: () => void;
 }) {
   const [items, setItems] = useState<AuditLogItem[]>([]);
+  const [summary, setSummary] = useState<AuditActivitySummary | null>(null);
+  const [orgApps, setOrgApps] = useState<ApplicationSummary[]>([]);
+  const [orgServices, setOrgServices] = useState<OrgServiceSummary[]>([]);
   const [nextBeforeId, setNextBeforeId] = useState<number | null>(null);
-  const [actionFilter, setActionFilter] = useState("");
+
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [menuFilter, setMenuFilter] = useState("");
+  const [serviceFilter, setServiceFilter] = useState("");
+  const [applicationFilter, setApplicationFilter] = useState("");
+  const [tabStateFilter, setTabStateFilter] = useState<"" | "live" | "inactive">("");
+  const [searchFilter, setSearchFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<ControlFailure | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [summaryLoadedAtMs, setSummaryLoadedAtMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const loadOrgEntities = useCallback(async () => {
+    const [appsRes, svcsRes] = await Promise.all([
+      listApplications(activeOrg.organizationId),
+      listOrganizationServices(activeOrg.organizationId),
+    ]);
+    if (appsRes.ok) setOrgApps(appsRes.data);
+    if (svcsRes.ok) setOrgServices(svcsRes.data.filter((s) => isAllowedProviderSlug(s.slug)));
+  }, [activeOrg.organizationId]);
+
+  useLayoutEffect(() => {
+    void loadOrgEntities();
+  }, [loadOrgEntities]);
 
   const loadLogs = useCallback(
-    async (beforeId?: number) => {
-      setLoading(true);
-      setFailure(null);
-      const res = await listAuditLogs(activeOrg.organizationId, {
-        action: actionFilter.trim() || undefined,
-        beforeId,
-        limit: 25,
-      });
-      setLoading(false);
-      if (!res.ok) {
-        if (res.code === "UNAUTHENTICATED") {
+    async (beforeId?: number, silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setFailure(null);
+      }
+      const trimmedSearch = searchFilter.trim();
+      const [logsRes, summaryRes] = await Promise.all([
+        listAuditLogs(activeOrg.organizationId, {
+          category: categoryFilter || undefined,
+          menu: menuFilter || undefined,
+          serviceSlug: serviceFilter || undefined,
+          applicationId: applicationFilter || undefined,
+          tabState: tabStateFilter || undefined,
+          search: trimmedSearch || undefined,
+          beforeId,
+          limit: 30,
+        }),
+        beforeId ? Promise.resolve(null) : getAuditActivitySummary(activeOrg.organizationId),
+      ]);
+      if (!silent) setLoading(false);
+      if (!logsRes.ok) {
+        if (logsRes.code === "UNAUTHENTICATED") {
           onSessionInvalid();
           return;
         }
-        setFailure(res);
+        if (!silent) setFailure(logsRes);
         return;
       }
-      setItems((prev) => (beforeId ? [...prev, ...res.data.items] : res.data.items));
-      setNextBeforeId(res.data.nextBeforeId);
+      if (summaryRes) {
+        if (!summaryRes.ok) {
+          if (summaryRes.code === "UNAUTHENTICATED") {
+            onSessionInvalid();
+            return;
+          }
+        } else {
+          setSummary(summaryRes.data);
+          setSummaryLoadedAtMs(Date.now());
+        }
+      }
+      setItems((prev) => (beforeId ? [...prev, ...logsRes.data.items] : logsRes.data.items));
+      setNextBeforeId(logsRes.data.nextBeforeId);
     },
-    [activeOrg.organizationId, actionFilter, onSessionInvalid],
+    [
+      activeOrg.organizationId,
+      categoryFilter,
+      menuFilter,
+      serviceFilter,
+      applicationFilter,
+      tabStateFilter,
+      searchFilter,
+      onSessionInvalid,
+    ],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void loadLogs();
   }, [loadLogs]);
+
+  const wasAuditActiveRef = useRef(active);
+  const lastActivitySeqRef = useRef(activitySeq);
+  useEffect(() => {
+    const wasActive = wasAuditActiveRef.current;
+    const seqChanged = lastActivitySeqRef.current !== activitySeq;
+    wasAuditActiveRef.current = active;
+    lastActivitySeqRef.current = activitySeq;
+    if (active && (!wasActive || seqChanged)) {
+      void loadOrgEntities();
+      void loadLogs(undefined, true);
+    }
+  }, [active, activitySeq, loadLogs, loadOrgEntities]);
+
+  const deltaSeconds = Math.max(0, Math.floor((nowMs - summaryLoadedAtMs) / 1000));
+  const categoryCountMap = new Map(
+    (summary?.categoryCounts ?? []).map((entry) => [entry.category, entry.count]),
+  );
+  const totalCategoryEvents = (summary?.categoryCounts ?? []).reduce(
+    (acc, entry) => acc + entry.count,
+    0,
+  );
+
+  // Merge logged historical menu dwell seconds with current live menu dwell.
+  const menuTotalsMap = new Map<string, { totalSeconds: number; visits: number }>();
+  for (const m of summary?.menuTotals ?? []) {
+    menuTotalsMap.set(m.menu, { totalSeconds: m.totalSeconds, visits: m.visits });
+  }
+  for (const p of summary?.presence ?? []) {
+    const existing = menuTotalsMap.get(p.currentMenu) ?? { totalSeconds: 0, visits: 0 };
+    const extra = p.effectiveTabState === "live" ? p.menuElapsedSeconds + deltaSeconds : p.menuElapsedSeconds;
+    menuTotalsMap.set(p.currentMenu, {
+      totalSeconds: existing.totalSeconds + extra,
+      visits: Math.max(existing.visits, 1),
+    });
+  }
+
+  const hasActiveFilters = Boolean(
+    categoryFilter ||
+      menuFilter ||
+      serviceFilter ||
+      applicationFilter ||
+      tabStateFilter ||
+      searchFilter.trim(),
+  );
 
   return (
     <div className="cp-section">
       <div className="intro cp-intro">
         <div>
-          <h1>Audit log</h1>
+          <h1>Audit log &amp; Activity monitor</h1>
           <p className="cp-lead">
-            Tamper-evident administrative activity scoped to {activeOrg.organizationName}.
+            Full activity trail for {activeOrg.organizationName}: menus visited, time spent, clicks, opened
+            applications, and live/inactive tab status.
           </p>
         </div>
         <div className="audit-controls">
-          <input
-            aria-label="Filter by action"
-            type="text"
-            placeholder="Filter action (e.g. api_key.issued)"
-            value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value)}
-          />
           <button type="button" className="cp-secondary" onClick={() => void loadLogs()} disabled={loading}>
             <RefreshCw size={15} aria-hidden />
             Refresh
@@ -975,22 +1040,213 @@ export function AuditView({
 
       <ErrorBanner failure={failure} />
 
-      <section className="cp-panel" aria-label="Audit events">
+      <section className="cp-panel audit-monitor-panel" aria-label="Super Admin live activity monitor">
+        <div className="cp-panel-header">
+          <h2>
+            <Activity size={17} aria-hidden /> Live operator presence &amp; menu time
+          </h2>
+          {tabState && (
+            <span className={`pill ${tabState === "live" ? "good" : ""}`}>
+              Current tab: {tabState === "live" ? "Live" : "Inactive"}
+            </span>
+          )}
+        </div>
+
+        {summary && summary.presence.length > 0 ? (
+          <div className="audit-presence-grid">
+            {summary.presence.map((p) => {
+              const liveNow = p.effectiveTabState === "live";
+              const currentMenuElapsed = p.menuElapsedSeconds + (liveNow ? deltaSeconds : 0);
+              const currentStateElapsed = p.stateElapsedSeconds + deltaSeconds;
+              const liveTotal = p.liveSecondsTotal + (liveNow ? deltaSeconds : 0);
+              const inactiveTotal = p.inactiveSecondsTotal + (!liveNow ? deltaSeconds : 0);
+              return (
+                <article key={p.sessionId} className="audit-presence-card">
+                  <div className="audit-presence-head">
+                    <div>
+                      <strong>{p.actorDisplayName ?? "Operator"}</strong>
+                      <small>{p.actorEmail ?? "Active session"}</small>
+                    </div>
+                    <span className={`pill ${liveNow ? "good" : "bad"}`}>
+                      {liveNow ? "Live tab" : "Inactive tab"} · {formatDurationCompact(currentStateElapsed)}
+                    </span>
+                  </div>
+                  <div className="audit-presence-stats">
+                    <div>
+                      <span>Current menu</span>
+                      <strong>
+                        {MENU_LABELS[p.currentMenu] ?? p.currentMenu} ({formatDurationWithMinutes(currentMenuElapsed)})
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Total live time</span>
+                      <strong>{formatDurationWithMinutes(liveTotal)}</strong>
+                    </div>
+                    <div>
+                      <span>Total inactive time</span>
+                      <strong>{formatDurationWithMinutes(inactiveTotal)}</strong>
+                    </div>
+                    {(p.currentServiceSlug || p.currentApplicationName) && (
+                      <div>
+                        <span>Active context</span>
+                        <strong>
+                          {p.currentApplicationName ?? "—"}
+                          {p.currentServiceSlug ? ` · ${p.currentServiceSlug.toUpperCase()}` : ""}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="cp-muted">Presence session will populate automatically as you browse menus.</p>
+        )}
+
+        <div className="audit-menu-totals" aria-label="Time spent per menu">
+          {Object.entries(MENU_LABELS).map(([menuKey, label]) => {
+            const entry = menuTotalsMap.get(menuKey);
+            return (
+              <div key={menuKey} className="audit-menu-stat">
+                <span>
+                  <Clock3 size={13} aria-hidden />
+                  {label}
+                </span>
+                <strong>{entry ? formatDurationWithMinutes(entry.totalSeconds) : "0s"}</strong>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="cp-panel" aria-label="Audit events" style={{ marginTop: "18px" }}>
         <div className="cp-panel-header">
           <h2>
             <ScrollText size={17} aria-hidden /> Events
           </h2>
           <span>{items.length} loaded</span>
         </div>
-        <div className="key-list">
+
+        <div className="audit-chips" role="group" aria-label="Filter audit logs by category">
+          {CATEGORY_OPTIONS.map((opt) => {
+            const count =
+              opt.value === "" ? totalCategoryEvents : (categoryCountMap.get(opt.value) ?? 0);
+            return (
+              <button
+                key={opt.value || "all"}
+                type="button"
+                aria-pressed={categoryFilter === opt.value}
+                className={`audit-chip ${categoryFilter === opt.value ? "active" : ""}`}
+                onClick={() => setCategoryFilter(opt.value)}
+              >
+                <span>{opt.label}</span>
+                {summary && <small>{count}</small>}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="audit-filter-grid">
+          <select
+            aria-label="Filter by menu"
+            value={menuFilter}
+            onChange={(e) => setMenuFilter(e.target.value)}
+          >
+            <option value="">All menus</option>
+            {Object.entries(MENU_LABELS).map(([key, label]) => (
+              <option key={key} value={key}>
+                Menu: {label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by service"
+            value={serviceFilter}
+            onChange={(e) => setServiceFilter(e.target.value)}
+          >
+            <option value="">All services</option>
+            {orgServices.map((svc) => (
+              <option key={svc.id} value={svc.slug}>
+                Service: {svc.displayName}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by application"
+            value={applicationFilter}
+            onChange={(e) => setApplicationFilter(e.target.value)}
+          >
+            <option value="">All applications</option>
+            {orgApps.map((app) => (
+              <option key={app.id} value={app.id}>
+                App: {app.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by tab status"
+            value={tabStateFilter}
+            onChange={(e) => setTabStateFilter(e.target.value as "" | "live" | "inactive")}
+          >
+            <option value="">All tab states</option>
+            <option value="live">Live tab only</option>
+            <option value="inactive">Inactive tab only</option>
+          </select>
+
+          <input
+            aria-label="Filter by action or text"
+            type="search"
+            placeholder="Search action, click, app, service..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+          />
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="cp-secondary"
+              onClick={() => {
+                setCategoryFilter("");
+                setMenuFilter("");
+                setServiceFilter("");
+                setApplicationFilter("");
+                setTabStateFilter("");
+                setSearchFilter("");
+              }}
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+
+        <div className="key-list" style={{ marginTop: "14px" }}>
           {items.map((item) => (
             <article key={item.id} className="audit-row">
               <div className="key-title">
-                <code>{item.action}</code>
+                <div className="audit-title-group">
+                  <span className="pill">{categoryPillLabel(item.category)}</span>
+                  <strong className="audit-summary-text">{eventSummaryText(item)}</strong>
+                  <code>{item.action}</code>
+                </div>
                 <small>{new Date(item.createdAt).toLocaleString()}</small>
               </div>
               <div className="key-meta">
                 <span>Actor: {item.actorEmail ?? "System"}</span>
+                {item.menu && <span>Menu: {MENU_LABELS[item.menu] ?? item.menu}</span>}
+                {item.serviceSlug && <span>Service: {item.serviceSlug}</span>}
+                {item.applicationName && <span>Application: {item.applicationName}</span>}
+                {item.tabState && (
+                  <span className={item.tabState === "live" ? "ok" : "bad"}>
+                    Tab: {item.tabState === "live" ? "Live" : "Inactive"}
+                  </span>
+                )}
+                {item.durationSeconds !== null && (
+                  <span>Duration: {formatDurationWithMinutes(item.durationSeconds)}</span>
+                )}
                 <span>
                   Resource: {item.resourceType}
                   {item.resourceId ? ` (${item.resourceId})` : ""}
@@ -1001,7 +1257,7 @@ export function AuditView({
             </article>
           ))}
           {!loading && !items.length && (
-            <p className="cp-empty">No audit events matched the current filter.</p>
+            <p className="cp-empty">No audit events matched the current filters.</p>
           )}
         </div>
         {nextBeforeId && (

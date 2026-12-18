@@ -1,64 +1,89 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import {
-  Activity,
-  CircleAlert,
-  Link2,
-  PlugZap,
-  Plus,
-  RefreshCw,
-  RotateCw,
-  Trash2,
-} from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight, CircleAlert, RefreshCw, Search, Settings } from "lucide-react";
+import { changeView, SharedElement } from "./viewTransition";
 import type { AuthSession, OrganizationMembership } from "./auth";
-import { listApplications, type ApplicationSummary, type ControlFailure } from "./controlPlane";
+import type { AuditTrackFn } from "./auditTracker";
 import {
-  assignAppProviderConnection,
-  createProviderConnection,
-  listAppProviderConnections,
-  listProviderConnections,
-  listProviders,
-  rotateProviderConnection,
-  testProviderConnection,
-  unassignAppProviderConnection,
-  updateProviderConnection,
-  type AppConnectionAssignment,
-  type ConnectionTestOutcome,
-  type ProviderCatalogItem,
-  type ProviderConnectionSummary,
-} from "./providers";
+  listOrganizationServices,
+  listServiceApplications,
+  type ControlFailure,
+  type OrgServiceSummary,
+  type ServiceApplicationUsageItem,
+} from "./controlPlane";
+import { RateLimitModal, formatRateLimitSummary } from "./RateLimitModal";
+import { CallAnalytics } from "./WatiAnalyticsViews";
+import { WatiApplicationWorkspace } from "./WatiAppsView";
+import { Clip, origin } from "./WatiControls";
+import { isAllowedProviderSlug } from "./providers";
+import type { ProviderAppItem } from "./watiAnalytics";
+
+function toProviderAppItem(
+  organizationId: string,
+  service: OrgServiceSummary,
+  app: ServiceApplicationUsageItem,
+): ProviderAppItem {
+  return {
+    applicationId: app.applicationId,
+    organizationId,
+    name: app.applicationName,
+    slug: app.applicationSlug,
+    status: app.applicationStatus,
+    providerSlug: service.slug,
+    providerConnectionId: app.providerConnectionId ?? "",
+    connectionName: app.connectionName ?? service.connectionName ?? "Service connection",
+    connectionStatus: app.connectionStatus ?? service.connectionStatus ?? "disabled",
+    gatewayPathPrefix: app.gatewayPathPrefix,
+    hasPasswordKey: app.hasPasswordKey,
+    lastUsedAt: app.lastUsedAt,
+    totalCalls: app.totalCalls,
+    successCalls: app.successCalls,
+    failedCalls: app.failedCalls,
+    createdAt: app.createdAt,
+  };
+}
+
+function AppStatus({ app }: { app: ServiceApplicationUsageItem }) {
+  return (
+    <span className={`pill ${app.applicationStatus === "active" ? "good" : "bad"}`}>
+      {app.applicationStatus}
+    </span>
+  );
+}
+
+function AppLimit({ app }: { app: ServiceApplicationUsageItem }) {
+  return app.rateLimit ? (
+    <span className="cp-rate-pill">{formatRateLimitSummary(app.rateLimit)}</span>
+  ) : (
+    <span className="cp-muted">Unlimited</span>
+  );
+}
 
 export function ProvidersView({
   session,
   activeOrg,
+  active = true,
   onSessionInvalid,
+  onTrack,
 }: {
   session: AuthSession;
   activeOrg: OrganizationMembership;
+  active?: boolean;
   onSessionInvalid: () => void;
+  onTrack?: AuditTrackFn;
 }) {
-  const [catalog, setCatalog] = useState<ProviderCatalogItem[]>([]);
-  const [connections, setConnections] = useState<ProviderConnectionSummary[]>([]);
-  const [apps, setApps] = useState<ApplicationSummary[]>([]);
-  const [selectedAppId, setSelectedAppId] = useState<string>("");
-  const [assignments, setAssignments] = useState<AppConnectionAssignment[]>([]);
-  const [selectedConnToAssign, setSelectedConnToAssign] = useState<string>("");
-
+  const [services, setServices] = useState<OrgServiceSummary[]>([]);
+  const [selectedServiceId, setSelectedServiceId] = useState<string | null>(null);
+  const [appUsages, setAppUsages] = useState<ServiceApplicationUsageItem[]>([]);
+  const [openedAppId, setOpenedAppId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [appsLoading, setAppsLoading] = useState(false);
   const [failure, setFailure] = useState<ControlFailure | null>(null);
-  const [testResultByConn, setTestResultByConn] = useState<Record<string, ConnectionTestOutcome>>(
-    {},
-  );
-  const [rotatingConnId, setRotatingConnId] = useState<string | null>(null);
-  const [rotateSecret, setRotateSecret] = useState("");
+  const [editingAppUsage, setEditingAppUsage] = useState<ServiceApplicationUsageItem | null>(null);
 
-  const [providerSlug, setProviderSlug] = useState("openrouter");
-  const [connName, setConnName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [credential, setCredential] = useState("");
-
-  const canManageProviders = activeOrg.permissions.includes("providers:manage");
+  const canManagePolicies = activeOrg.permissions.includes("policies:manage");
   const canReadApps = activeOrg.permissions.includes("applications:read");
+  const canViewUsage = activeOrg.permissions.includes("usage:read");
 
   const handleFailure = useCallback(
     (res: ControlFailure) => {
@@ -71,164 +96,180 @@ export function ProvidersView({
     [onSessionInvalid],
   );
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setFailure(null);
-    const [catRes, connRes, appsRes] = await Promise.all([
-      listProviders(),
-      listProviderConnections(activeOrg.organizationId),
-      canReadApps
-        ? listApplications(activeOrg.organizationId)
-        : Promise.resolve({ ok: true as const, data: [] }),
-    ]);
-    setLoading(false);
-    if (!catRes.ok) return handleFailure(catRes);
-    if (!connRes.ok) return handleFailure(connRes);
-    if (!appsRes.ok) return handleFailure(appsRes);
-
-    setCatalog(catRes.data);
-    setConnections(connRes.data);
-    setApps(appsRes.data);
-
-    setSelectedAppId((prev) =>
-      prev && appsRes.data.some((a) => a.id === prev) ? prev : (appsRes.data[0]?.id ?? ""),
+  const loadServices = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setFailure(null);
+    }
+    const res = await listOrganizationServices(activeOrg.organizationId);
+    if (!silent) setLoading(false);
+    if (!res.ok) {
+      handleFailure(res);
+      return;
+    }
+    const allowed = res.data.filter((s) => isAllowedProviderSlug(s.slug));
+    setServices(allowed);
+    setSelectedServiceId((prev) =>
+      prev && allowed.some((s) => s.id === prev) ? prev : (allowed[0]?.id ?? null),
     );
-    setSelectedConnToAssign((prev) =>
-      prev && connRes.data.some((c) => c.id === prev) ? prev : (connRes.data[0]?.id ?? ""),
-    );
-  }, [activeOrg.organizationId, canReadApps, handleFailure]);
+  }, [activeOrg.organizationId, handleFailure]);
 
-  const loadAssignments = useCallback(
-    async (applicationId: string) => {
-      if (!applicationId || !canReadApps) {
-        setAssignments([]);
+  const loadServiceApplications = useCallback(
+    async (serviceId: string | null, silent = false) => {
+      if (!serviceId || !canReadApps) {
+        setAppUsages([]);
         return;
       }
-      const res = await listAppProviderConnections(activeOrg.organizationId, applicationId);
-      if (!res.ok) return handleFailure(res);
-      setAssignments(res.data);
+      if (!silent) setAppsLoading(true);
+      const res = await listServiceApplications(activeOrg.organizationId, serviceId);
+      if (!silent) setAppsLoading(false);
+      if (!res.ok) {
+        if (!silent) setAppUsages([]);
+        handleFailure(res);
+        return;
+      }
+      setAppUsages(res.data);
     },
     [activeOrg.organizationId, canReadApps, handleFailure],
   );
 
+  const wasActiveRef = useRef(active);
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (active && !wasActive) {
+      void loadServices(true);
+      if (selectedServiceId) {
+        void loadServiceApplications(selectedServiceId, true);
+      }
+    }
+  }, [active, loadServices, loadServiceApplications, selectedServiceId]);
 
-  useEffect(() => {
-    void loadAssignments(selectedAppId);
-  }, [selectedAppId, loadAssignments]);
+  useLayoutEffect(() => {
+    setEditingAppUsage(null);
+    setOpenedAppId(null);
+    void loadServices();
+  }, [loadServices]);
 
-  async function handleCreateConnection(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setFailure(null);
-    const res = await createProviderConnection(
-      activeOrg.organizationId,
-      {
-        providerSlug,
-        name: connName.trim(),
-        baseUrl: baseUrl.trim() || undefined,
-        credential,
-      },
-      session.csrfToken,
-    );
-    setBusy(false);
-    setCredential("");
-    if (!res.ok) return handleFailure(res);
-    setConnName("");
-    setBaseUrl("");
-    await loadAll();
+  useLayoutEffect(() => {
+    setEditingAppUsage(null);
+    setOpenedAppId(null);
+    void loadServiceApplications(selectedServiceId);
+  }, [selectedServiceId, loadServiceApplications]);
+
+  const selectedService = services.find((s) => s.id === selectedServiceId) ?? null;
+  const openedApp =
+    openedAppId !== null
+      ? (appUsages.find((item) => item.applicationId === openedAppId) ?? null)
+      : null;
+
+  const needle = search.trim().toLowerCase();
+  // Keep all services in the left list in their own order.
+  const filteredServices = needle
+    ? services.filter(
+        (svc) =>
+          svc.displayName.toLowerCase().includes(needle) ||
+          svc.slug.toLowerCase().includes(needle) ||
+          svc.category.toLowerCase().includes(needle),
+      )
+    : services;
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  const returnTo = useRef<{ row: string; y: number } | null>(null);
+
+  // On small screens the table and title can be more than a viewport apart.
+  // Position the destination before the browser measures the shared elements.
+  useLayoutEffect(() => {
+    const origin = returnTo.current;
+    if (!origin) return;
+    if (openedAppId) {
+      heading.current?.focus({ preventScroll: true });
+      if (heading.current && heading.current.getBoundingClientRect().top < 0) {
+        heading.current.scrollIntoView({ block: "start", behavior: "instant" });
+      }
+    } else {
+      window.scrollTo({ top: origin.y, behavior: "instant" });
+      document.getElementById(origin.row)?.focus({ preventScroll: true });
+      returnTo.current = null;
+    }
+  }, [openedAppId]);
+
+  function openApplicationWorkspace(app: ServiceApplicationUsageItem) {
+    if (!selectedService) return;
+    returnTo.current = { row: `open-app-${app.id}`, y: window.scrollY };
+    changeView("drill", () => setOpenedAppId(app.applicationId));
+    onTrack?.({
+      eventType: "app_open",
+      menu: "services",
+      serviceSlug: selectedService.slug,
+      applicationId: app.applicationId,
+      actionLabel: `Opened ${app.applicationName} on ${selectedService.displayName}`,
+    });
   }
-
-  async function handleToggleStatus(conn: ProviderConnectionSummary) {
-    setBusy(true);
-    setFailure(null);
-    const res = await updateProviderConnection(
-      activeOrg.organizationId,
-      conn.id,
-      { status: conn.status === "active" ? "disabled" : "active" },
-      session.csrfToken,
-    );
-    setBusy(false);
-    if (!res.ok) return handleFailure(res);
-    await loadAll();
-  }
-
-  async function handleRotateSubmit(event: FormEvent, connectionId: string) {
-    event.preventDefault();
-    setBusy(true);
-    setFailure(null);
-    const res = await rotateProviderConnection(
-      activeOrg.organizationId,
-      connectionId,
-      rotateSecret,
-      session.csrfToken,
-    );
-    setBusy(false);
-    setRotateSecret("");
-    if (!res.ok) return handleFailure(res);
-    setRotatingConnId(null);
-    await loadAll();
-  }
-
-  async function handleTestConnection(conn: ProviderConnectionSummary) {
-    setBusy(true);
-    setFailure(null);
-    const res = await testProviderConnection(activeOrg.organizationId, conn.id, session.csrfToken);
-    setBusy(false);
-    if (!res.ok) return handleFailure(res);
-    setTestResultByConn((prev) => ({ ...prev, [conn.id]: res.data }));
-    await loadAll();
-  }
-
-  async function handleAssign(event: FormEvent) {
-    event.preventDefault();
-    if (!selectedAppId || !selectedConnToAssign) return;
-    setBusy(true);
-    setFailure(null);
-    const res = await assignAppProviderConnection(
-      activeOrg.organizationId,
-      selectedAppId,
-      selectedConnToAssign,
-      session.csrfToken,
-    );
-    setBusy(false);
-    if (!res.ok) return handleFailure(res);
-    await loadAssignments(selectedAppId);
-  }
-
-  async function handleUnassign(connectionId: string) {
-    if (!selectedAppId) return;
-    setBusy(true);
-    setFailure(null);
-    const res = await unassignAppProviderConnection(
-      activeOrg.organizationId,
-      selectedAppId,
-      connectionId,
-      session.csrfToken,
-    );
-    setBusy(false);
-    if (!res.ok) return handleFailure(res);
-    await loadAssignments(selectedAppId);
-  }
-
-  const selectedProvider = catalog.find((p) => p.slug === providerSlug);
 
   return (
     <div className="cp-section">
       <div className="intro cp-intro">
         <div>
-          <h1>Providers &amp; Encrypted Vault</h1>
+          {openedApp && selectedService ? (
+            <h1 ref={heading} tabIndex={-1} className="service-workspace-title">
+              <SharedElement name={`app-title-${openedApp.id}`} when="drill" motion="shared-label app-title">
+                <span>{openedApp.applicationName}</span>
+              </SharedElement>
+              {" · "}
+              <SharedElement name={`service-${selectedService.id}`} when="drill">
+                <span>{selectedService.displayName}</span>
+              </SharedElement>
+            </h1>
+          ) : (
+            <h1>Services</h1>
+          )}
           <p className="cp-lead">
-            Configure upstream provider connections, rotate envelope-encrypted credentials and
-            assign connections to applications in {activeOrg.organizationName}.
+            {openedApp && selectedService
+              ? `Service endpoints, usage analytics, and limits for ${openedApp.applicationName} on ${selectedService.displayName}.`
+              : `Inspect available gateway services, connected status, and per-application call analytics for ${activeOrg.organizationName}.`}
           </p>
         </div>
-        <button type="button" className="cp-secondary" onClick={() => void loadAll()} disabled={loading}>
-          <RefreshCw size={15} aria-hidden />
-          Refresh
-        </button>
+        <div className="cp-actions">
+          {openedApp && selectedService && (
+            <button
+              type="button"
+              className="cp-secondary"
+              onClick={() => {
+                onTrack?.({
+                  eventType: "action_click",
+                  menu: "services",
+                  serviceSlug: selectedService.slug,
+                  applicationId: openedApp.applicationId,
+                  actionLabel: `Back to ${selectedService.displayName}`,
+                });
+                changeView("drill", () => setOpenedAppId(null));
+              }}
+            >
+              <ArrowLeft size={15} aria-hidden />
+              Back to {selectedService.displayName}
+            </button>
+          )}
+          <button
+            type="button"
+            className="cp-secondary"
+            onClick={() => {
+              onTrack?.({
+                eventType: "action_click",
+                menu: "services",
+                serviceSlug: selectedService?.slug,
+                applicationId: openedApp?.applicationId,
+                actionLabel: "Refresh services",
+              });
+              void loadServices();
+              if (selectedServiceId) void loadServiceApplications(selectedServiceId);
+            }}
+            disabled={loading || appsLoading}
+          >
+            <RefreshCw size={15} aria-hidden />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {failure && (
@@ -241,277 +282,331 @@ export function ProvidersView({
         </div>
       )}
 
-      <section className="cp-panel catalog-panel" aria-label="Provider catalog">
-        <div className="cp-panel-header">
-          <h2>Provider catalog</h2>
-          <span>{catalog.length} providers</span>
-        </div>
-        <div className="catalog-grid">
-          {catalog.map((provider) => (
-            <article key={provider.id} className="catalog-card">
-              <div className="key-title">
-                <strong>{provider.displayName}</strong>
-                <span className="pill">{provider.category}</span>
+      {openedApp && selectedService ? (
+        <div className="cp-service-workspace">
+          <div className="cp-panel cp-service-workspace-head">
+            <div className="cp-app-header">
+              <div>
+                <div className="cp-app-title">
+                  <h2>{openedApp.applicationName}</h2>
+                  <AppStatus app={openedApp} />
+                  <span className="pill">{selectedService.displayName}</span>
+                  <span
+                    className={`pill ${
+                      (openedApp.connectionStatus ?? selectedService.connectionStatus) === "active"
+                        ? "good"
+                        : ""
+                    }`}
+                  >
+                    {openedApp.connectionName ?? selectedService.connectionName ?? "Not configured"}
+                  </span>
+                </div>
+                <p className="cp-muted">
+                  Endpoint base: <code>{origin + openedApp.gatewayPathPrefix}</code> ·{" "}
+                  {openedApp.totalCalls.toLocaleString()} total · {openedApp.successCalls.toLocaleString()} success ·{" "}
+                  {openedApp.failedCalls.toLocaleString()} failed
+                </p>
               </div>
-              <small>
-                <code>{provider.slug}</code> · {provider.authScheme}
-              </small>
-              <small className="cp-muted">
-                {provider.defaultBaseUrl ?? "Custom upstream URL required"}
-              </small>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <div className="cp-grid vault-grid">
-        <section className="cp-panel" aria-label="Provider connections">
-          <div className="cp-panel-header">
-            <h2>
-              <PlugZap size={17} aria-hidden /> Connections
-            </h2>
-            <span>{connections.length} configured</span>
+              <div className="cp-rate-cell">
+                <AppLimit app={openedApp} />
+                <button
+                  type="button"
+                  className="cp-secondary"
+                  disabled={!canManagePolicies}
+                  onClick={() => {
+                    onTrack?.({
+                      eventType: "action_click",
+                      menu: "services",
+                      serviceSlug: selectedService.slug,
+                      applicationId: openedApp.applicationId,
+                      actionLabel: `Open rate limit for ${openedApp.applicationName}`,
+                    });
+                    setEditingAppUsage(openedApp);
+                  }}
+                >
+                  <Settings size={15} aria-hidden />
+                  Rate limit
+                </button>
+              </div>
+            </div>
           </div>
 
-          {canManageProviders && (
-            <form className="cp-form" onSubmit={handleCreateConnection}>
-              <div className="cp-form-row">
-                <div className="field">
-                  <label htmlFor="conn-provider">Provider</label>
-                  <select
-                    id="conn-provider"
-                    disabled={busy}
-                    value={providerSlug}
-                    onChange={(e) => setProviderSlug(e.target.value)}
-                  >
-                    {catalog.map((p) => (
-                      <option key={p.id} value={p.slug}>
-                        {p.displayName}
-                      </option>
-                    ))}
-                  </select>
+          {selectedService.slug === "wati" && openedApp.providerConnectionId ? (
+            <WatiApplicationWorkspace
+              key={`${openedApp.applicationId}-${openedApp.providerConnectionId}`}
+              context={{
+                app: toProviderAppItem(activeOrg.organizationId, selectedService, openedApp),
+                org: activeOrg.organizationId,
+                csrf: session.csrfToken,
+                permissions: activeOrg.permissions,
+                expire: onSessionInvalid,
+                updateTotals: () => void loadServiceApplications(selectedServiceId),
+              }}
+              assignments={[toProviderAppItem(activeOrg.organizationId, selectedService, openedApp)]}
+              onTrack={onTrack}
+            />
+          ) : (
+            <div className="cp-panel">
+              <div className="cp-app-header" style={{ paddingBottom: "14px" }}>
+                <div>
+                  <h3>Gateway Route</h3>
+                  <p className="cp-muted">Send requests with your application Bearer password.</p>
                 </div>
-                <div className="field">
-                  <label htmlFor="conn-name">Connection name</label>
-                  <input
-                    id="conn-name"
-                    type="text"
-                    required
-                    disabled={busy}
-                    placeholder="Production Primary"
-                    value={connName}
-                    onChange={(e) => setConnName(e.target.value)}
+                <div className="wa">
+                  <Clip label="Copy base URL" value={origin + openedApp.gatewayPathPrefix} />
+                </div>
+              </div>
+              {selectedService.slug === "wati" && !openedApp.providerConnectionId && (
+                <p className="cp-muted" style={{ marginBottom: "12px" }}>
+                  This WATI service does not have an active upstream connection configured yet.
+                </p>
+              )}
+              {canViewUsage ? (
+                <div className="wa wa-embedded">
+                  <CallAnalytics
+                    org={activeOrg.organizationId}
+                    expire={onSessionInvalid}
+                    application={{
+                      applicationId: openedApp.applicationId,
+                      name: openedApp.applicationName,
+                    }}
                   />
                 </div>
-              </div>
-              <div className="field">
-                <label htmlFor="conn-base-url">
-                  Base URL {selectedProvider?.defaultBaseUrl ? "(optional override)" : "(required)"}
-                </label>
-                <input
-                  id="conn-base-url"
-                  type="url"
-                  required={!selectedProvider?.defaultBaseUrl}
-                  disabled={busy}
-                  placeholder={selectedProvider?.defaultBaseUrl ?? "https://api.example.com"}
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="conn-credential">Upstream credential</label>
-                <input
-                  id="conn-credential"
-                  type="password"
-                  required
-                  autoComplete="off"
-                  disabled={busy}
-                  placeholder="Stored encrypted with AES-256-GCM"
-                  value={credential}
-                  onChange={(e) => setCredential(e.target.value)}
-                />
-              </div>
-              <button type="submit" className="cp-primary" disabled={busy}>
-                <Plus size={15} aria-hidden />
-                Create connection
-              </button>
-            </form>
-          )}
-
-          <div className="key-list">
-            {connections.map((conn) => {
-              const latestTest = testResultByConn[conn.id];
-              return (
-                <article key={conn.id} className="audit-row">
-                  <div className="key-title">
-                    <div>
-                      <strong>{conn.name}</strong>
-                      <small className="cp-muted">
-                        {" "}
-                        · {conn.providerName} (v{conn.credentialVersion}, {conn.encryptionKeyVersion})
-                      </small>
-                    </div>
-                    <span className={`pill ${conn.status === "active" ? "good" : "bad"}`}>
-                      {conn.status}
-                    </span>
-                  </div>
-                  <div className="key-meta">
-                    <span>{conn.baseUrl ?? "No base URL"}</span>
-                    {conn.lastTestStatus && (
-                      <span>
-                        Last test: {conn.lastTestStatus}
-                        {conn.lastTestHttpStatus ? ` (HTTP ${conn.lastTestHttpStatus})` : ""}
-                      </span>
-                    )}
-                  </div>
-                  {latestTest && (
-                    <div className={`test-outcome ${latestTest.ok ? "good" : "bad"}`}>
-                      Probe result: {latestTest.outcome}
-                      {latestTest.upstreamStatus ? ` · HTTP ${latestTest.upstreamStatus}` : ""} ·{" "}
-                      {latestTest.latencyMs} ms
-                    </div>
-                  )}
-                  {canManageProviders && (
-                    <div className="key-actions">
-                      <button
-                        type="button"
-                        className="cp-secondary"
-                        disabled={busy || conn.status === "disabled"}
-                        onClick={() => void handleTestConnection(conn)}
-                      >
-                        <Activity size={14} aria-hidden />
-                        Test connection
-                      </button>
-                      <button
-                        type="button"
-                        className="cp-secondary"
-                        disabled={busy}
-                        onClick={() => {
-                          setRotatingConnId(rotatingConnId === conn.id ? null : conn.id);
-                          setRotateSecret("");
-                        }}
-                      >
-                        <RotateCw size={14} aria-hidden />
-                        Rotate credential
-                      </button>
-                      <button
-                        type="button"
-                        className="cp-secondary"
-                        disabled={busy}
-                        onClick={() => void handleToggleStatus(conn)}
-                      >
-                        {conn.status === "active" ? "Disable" : "Enable"}
-                      </button>
-                    </div>
-                  )}
-                  {rotatingConnId === conn.id && (
-                    <form
-                      className="cp-inline-form rotate-form"
-                      onSubmit={(e) => void handleRotateSubmit(e, conn.id)}
-                    >
-                      <input
-                        aria-label={`New credential for ${conn.name}`}
-                        type="password"
-                        required
-                        autoComplete="off"
-                        disabled={busy}
-                        placeholder="New upstream credential"
-                        value={rotateSecret}
-                        onChange={(e) => setRotateSecret(e.target.value)}
-                      />
-                      <button type="submit" className="cp-primary" disabled={busy}>
-                        Save rotation
-                      </button>
-                    </form>
-                  )}
-                </article>
-              );
-            })}
-            {!loading && !connections.length && (
-              <p className="cp-empty">No provider connections configured yet.</p>
-            )}
-          </div>
-        </section>
-
-        <section className="cp-panel" aria-label="Application connection assignments">
-          <div className="cp-panel-header">
-            <h2>
-              <Link2 size={17} aria-hidden /> Application assignments
-            </h2>
-            <span>{assignments.length} assigned</span>
-          </div>
-
-          {!apps.length ? (
-            <p className="cp-empty">Create an application first to assign provider connections.</p>
-          ) : (
-            <>
-              <div className="field">
-                <label htmlFor="assign-app">Application</label>
-                <select
-                  id="assign-app"
-                  value={selectedAppId}
-                  onChange={(e) => setSelectedAppId(e.target.value)}
-                >
-                  {apps.map((app) => (
-                    <option key={app.id} value={app.id}>
-                      {app.name} ({app.slug})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {canManageProviders && connections.length > 0 && (
-                <form className="cp-inline-form" onSubmit={handleAssign}>
-                  <select
-                    aria-label="Connection to assign"
-                    disabled={busy}
-                    value={selectedConnToAssign}
-                    onChange={(e) => setSelectedConnToAssign(e.target.value)}
-                  >
-                    {connections.map((conn) => (
-                      <option key={conn.id} value={conn.id}>
-                        {conn.name} ({conn.providerSlug})
-                      </option>
-                    ))}
-                  </select>
-                  <button type="submit" className="cp-primary" disabled={busy}>
-                    <Plus size={14} aria-hidden />
-                    Assign connection
-                  </button>
-                </form>
+              ) : (
+                <p className="cp-empty">Analytics permission is required to view call charts.</p>
               )}
-
-              <div className="key-list">
-                {assignments.map((item) => (
-                  <article key={item.id} className="key-row">
-                    <div className="key-main">
-                      <strong>{item.connectionName}</strong>
-                      <div className="key-meta">
-                        <span>{item.providerName}</span>
-                        <span>Connection: {item.connectionStatus}</span>
-                      </div>
-                    </div>
-                    {canManageProviders && (
-                      <button
-                        type="button"
-                        className="cp-danger"
-                        disabled={busy}
-                        onClick={() => void handleUnassign(item.providerConnectionId)}
-                      >
-                        <Trash2 size={14} aria-hidden />
-                        Unassign
-                      </button>
-                    )}
-                  </article>
-                ))}
-                {!assignments.length && (
-                  <p className="cp-empty">No provider connections assigned to this application.</p>
-                )}
-              </div>
-            </>
+            </div>
           )}
-        </section>
-      </div>
+        </div>
+      ) : (
+        <div className="cp-grid">
+          <aside className="cp-panel" aria-label="Services">
+            <div className="cp-panel-header">
+              <h2>Services</h2>
+              <span>{services.length} total</span>
+            </div>
+
+            <div className="cp-search-wrap">
+              <Search size={15} className="cp-search-icon" aria-hidden />
+              <input
+                type="search"
+                className="cp-search-input"
+                aria-label="Search services"
+                placeholder="Search services..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+
+            <div className="cp-list" style={{ marginTop: "12px" }}>
+              {filteredServices.map((svc) => (
+                <button
+                  key={svc.id}
+                  type="button"
+                  className={`cp-list-item ${svc.id === selectedServiceId ? "selected" : ""}`}
+                  aria-pressed={svc.id === selectedServiceId}
+                  onClick={() => {
+                    if (svc.id !== selectedServiceId) {
+                      setAppsLoading(canReadApps);
+                      setSelectedServiceId(svc.id);
+                    }
+                    onTrack?.({
+                      eventType: "service_open",
+                      menu: "services",
+                      serviceSlug: svc.slug,
+                      actionLabel: `Selected ${svc.displayName}`,
+                    });
+                  }}
+                >
+                  <div>
+                    <strong>{svc.displayName}</strong>
+                    <small>
+                      {svc.category.toUpperCase()} · {svc.applicationCount} app(s) ·{" "}
+                      {svc.totalCalls.toLocaleString()} call(s)
+                    </small>
+                  </div>
+                  <span
+                    className={`pill ${svc.connectionStatus === "active" ? "good" : ""}`}
+                    style={svc.connectionStatus === "active" ? undefined : { color: "var(--muted)" }}
+                  >
+                    {svc.connectionStatus === "active" ? "Connected" : "Not configured"}
+                  </span>
+                </button>
+              ))}
+              {!loading && !filteredServices.length && (
+                <p className="cp-empty">
+                  {needle
+                    ? `No services matching "${search.trim()}".`
+                    : "No services available."}
+                </p>
+              )}
+            </div>
+          </aside>
+
+          <section className="cp-panel" aria-label="Service details and application usage">
+            {!selectedService ? (
+              <p className="cp-empty">Select a service on the left to view applications using it.</p>
+            ) : (
+              <>
+                <div className="cp-app-header">
+                  <div>
+                    <div className="cp-app-title">
+                      <SharedElement name={`service-${selectedService.id}`} when={["pick", "drill"]}>
+                        <h2>{selectedService.displayName}</h2>
+                      </SharedElement>
+                      <span className="pill">{selectedService.category}</span>
+                      <span
+                        className={`pill ${selectedService.connectionStatus === "active" ? "good" : ""}`}
+                        style={
+                          selectedService.connectionStatus === "active"
+                            ? undefined
+                            : { color: "var(--warn)" }
+                        }
+                      >
+                        {selectedService.connectionName ?? "Not configured"}
+                      </span>
+                    </div>
+                    <p className="cp-muted">
+                      Route: <code>/{selectedService.slug}/&lt;app&gt;/api/</code>
+                      {selectedService.defaultBaseUrl ? (
+                        <>
+                          {" "}
+                          · Upstream: <code>{selectedService.defaultBaseUrl}</code>
+                        </>
+                      ) : null}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="cp-subblock">
+                  <div className="cp-panel-header">
+                    <div>
+                      <h3>Applications using {selectedService.displayName}</h3>
+                      <span className="cp-muted">
+                        Click an application to open its {selectedService.displayName} screen, or adjust rate limits.
+                      </span>
+                    </div>
+                    <span>{appUsages.length} application(s)</span>
+                  </div>
+
+                  {appsLoading ? (
+                    <p className="cp-muted">Loading application usage...</p>
+                  ) : appUsages.length > 0 ? (
+                    <div className="cp-services-table-wrap">
+                      <table className="cp-services-table">
+                        <thead>
+                          <tr>
+                            <th>Application Name</th>
+                            <th className="num">Total API Calls</th>
+                            <th className="num">Success</th>
+                            <th className="num">Failed</th>
+                            <th className="num">Rate Limit</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {appUsages.map((app) => (
+                            <tr
+                              key={app.id}
+                              className="cp-row-clickable"
+                              onClick={() => openApplicationWorkspace(app)}
+                            >
+                              <td>
+                                <button
+                                  type="button"
+                                  id={`open-app-${app.id}`}
+                                  className="cp-app-open-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openApplicationWorkspace(app);
+                                  }}
+                                >
+                                  <div className="cp-service-cell">
+                                    <div className="cp-service-name-row">
+                                      <SharedElement name={`app-title-${app.id}`} when="drill" motion="shared-label app-title">
+                                        <strong>{app.applicationName}</strong>
+                                      </SharedElement>
+                                      <AppStatus app={app} />
+                                      <ChevronRight size={14} className="cp-row-chevron" aria-hidden />
+                                    </div>
+                                    <code>{app.gatewayPathPrefix}</code>
+                                  </div>
+                                </button>
+                              </td>
+                              <td className="num cp-num">{app.totalCalls.toLocaleString()}</td>
+                              <td className="num cp-num ok">{app.successCalls.toLocaleString()}</td>
+                              <td className={`num cp-num ${app.failedCalls > 0 ? "bad" : ""}`}>
+                                {app.failedCalls.toLocaleString()}
+                              </td>
+                              <td className="num" onClick={(e) => e.stopPropagation()}>
+                                <div className="cp-rate-cell">
+                                  <AppLimit app={app} />
+                                  <button
+                                    type="button"
+                                    className="cp-icon-btn"
+                                    aria-label={`Edit rate limit for ${app.applicationName}`}
+                                    title={
+                                      canManagePolicies
+                                        ? `Configure rate limit for ${app.applicationName}`
+                                        : "Requires owner, admin, or super admin policy permissions"
+                                    }
+                                    disabled={!canManagePolicies}
+                                    onClick={() => {
+                                      onTrack?.({
+                                        eventType: "action_click",
+                                        menu: "services",
+                                        serviceSlug: selectedService.slug,
+                                        applicationId: app.applicationId,
+                                        actionLabel: `Open rate limit modal for ${app.applicationName}`,
+                                      });
+                                      setEditingAppUsage(app);
+                                    }}
+                                  >
+                                    <Settings size={15} aria-hidden />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="cp-empty">
+                      No applications are using {selectedService.displayName} yet. Select this service inside an
+                      application on Applications.
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {editingAppUsage && (
+        <RateLimitModal
+          title={`Rate Limit · ${editingAppUsage.applicationName}`}
+          subtitleLabel={editingAppUsage.providerName}
+          routePrefix={editingAppUsage.gatewayPathPrefix}
+          serviceAssignmentId={editingAppUsage.id}
+          initialLimit={editingAppUsage.rateLimit}
+          organizationId={activeOrg.organizationId}
+          csrfToken={session.csrfToken}
+          canManagePolicies={canManagePolicies}
+          onSaved={() => {
+            onTrack?.({
+              eventType: "action_click",
+              menu: "services",
+              serviceSlug: selectedService?.slug,
+              applicationId: editingAppUsage.applicationId,
+              actionLabel: `Saved rate limit for ${editingAppUsage.applicationName}`,
+            });
+            void loadServiceApplications(selectedServiceId);
+          }}
+          onClose={() => setEditingAppUsage(null)}
+          onFailure={handleFailure}
+        />
+      )}
     </div>
   );
 }

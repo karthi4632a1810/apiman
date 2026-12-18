@@ -29,14 +29,28 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListApplicationsQuery {
     limit: Option<i64>,
+    #[serde(default)]
+    trash: Option<bool>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateApplicationRequest {
     name: String,
-    slug: String,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    service_provider_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetApplicationServicesRequest {
+    provider_ids: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -111,11 +125,49 @@ struct ApplicationSummary {
     description: Option<String>,
     status: String,
     active_key_count: i64,
+    has_password: bool,
+    service_count: i64,
     environments: Vec<EnvironmentSummary>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     updated_at: OffsetDateTime,
+}
+
+#[derive(Serialize)]
+struct AppServiceRateLimit {
+    policy_id: Uuid,
+    requests_per_second: Option<i32>,
+    requests_per_minute: Option<i32>,
+    requests_per_hour: Option<i32>,
+    daily_request_limit: Option<i64>,
+    monthly_request_limit: Option<i64>,
+    status: String,
+}
+
+#[derive(Serialize)]
+struct ApplicationServiceItem {
+    id: Uuid,
+    application_id: Uuid,
+    provider_id: Uuid,
+    provider_slug: String,
+    provider_name: String,
+    category: String,
+    provider_connection_id: Option<Uuid>,
+    connection_name: Option<String>,
+    connection_status: Option<String>,
+    gateway_path_prefix: String,
+    total_calls: i64,
+    success_calls: i64,
+    failed_calls: i64,
+    rate_limit: Option<AppServiceRateLimit>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+}
+
+#[derive(Serialize)]
+struct ApplicationServiceListResponse {
+    items: Vec<ApplicationServiceItem>,
 }
 
 #[derive(Serialize)]
@@ -177,8 +229,34 @@ struct ApplicationRow {
     description: Option<String>,
     status: String,
     active_key_count: i64,
+    has_password: bool,
+    service_count: i64,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+}
+
+#[derive(FromRow)]
+struct ApplicationServiceRow {
+    id: Uuid,
+    application_id: Uuid,
+    provider_id: Uuid,
+    provider_slug: String,
+    provider_name: String,
+    category: String,
+    provider_connection_id: Option<Uuid>,
+    connection_name: Option<String>,
+    connection_status: Option<String>,
+    total_calls: i64,
+    success_calls: i64,
+    failed_calls: i64,
+    policy_id: Option<Uuid>,
+    requests_per_second: Option<i32>,
+    requests_per_minute: Option<i32>,
+    requests_per_hour: Option<i32>,
+    daily_request_limit: Option<i64>,
+    monthly_request_limit: Option<i64>,
+    policy_status: Option<String>,
+    created_at: OffsetDateTime,
 }
 
 #[derive(FromRow)]
@@ -323,15 +401,32 @@ pub(crate) async fn list_applications(
                       AND k.status = 'active'
                       AND (k.expires_at IS NULL OR k.expires_at > now())
                 ) AS active_key_count,
+                EXISTS (
+                    SELECT 1
+                    FROM api_keys AS k
+                    WHERE k.application_id = a.id
+                      AND k.key_prefix = 'app_pwd'
+                      AND k.status = 'active'
+                      AND (k.expires_at IS NULL OR k.expires_at > now())
+                ) AS has_password,
+                (
+                    SELECT count(*)
+                    FROM application_services AS aps
+                    WHERE aps.organization_id = a.organization_id
+                      AND aps.application_id = a.id
+                      AND aps.status = 'active'
+                ) AS service_count,
                 a.created_at,
                 a.updated_at
              FROM applications AS a
              WHERE a.organization_id = $1
+               AND (a.deleted_at IS NULL) = $3
              ORDER BY a.created_at DESC, a.id ASC
              LIMIT $2",
         )
         .bind(organization_id)
         .bind(limit)
+        .bind(!query.trash.unwrap_or(false))
         .fetch_all(state.db.pool()),
     )
     .await
@@ -383,6 +478,8 @@ pub(crate) async fn list_applications(
                 description: app.description,
                 status: app.status,
                 active_key_count: app.active_key_count,
+                has_password: app.has_password,
+                service_count: app.service_count,
                 environments,
                 created_at: app.created_at,
                 updated_at: app.updated_at,
@@ -424,11 +521,32 @@ pub(crate) async fn create_application(
     let Ok(name) = clean_name(&payload.name, "application name") else {
         return ApiError::BadRequest.response(ids);
     };
-    let Ok(slug) = normalize_slug(&payload.slug) else {
-        return ApiError::BadRequest.response(ids);
+    let slug = match payload.slug.as_deref() {
+        Some(raw) => match normalize_slug(raw) {
+            Ok(slug) => slug,
+            Err(_) => return ApiError::BadRequest.response(ids),
+        },
+        None => match derive_app_slug(&name) {
+            Some(slug) => slug,
+            None => return ApiError::BadRequest.response(ids),
+        },
     };
     let Ok(description) = clean_optional_description(payload.description.as_deref(), 500) else {
         return ApiError::BadRequest.response(ids);
+    };
+    let password = match payload.password.as_deref() {
+        Some(raw) => match validate_app_password(raw) {
+            Some(pwd) => Some(pwd.to_owned()),
+            None => return ApiError::BadRequest.response(ids),
+        },
+        None => None,
+    };
+    let initial_provider_ids = match payload.service_provider_ids.as_ref() {
+        Some(ids_list) => match deduplicate_provider_ids(ids_list) {
+            Ok(list) => Some(list),
+            Err(()) => return ApiError::BadRequest.response(ids),
+        },
+        None => None,
     };
 
     let mut tx = match timeout(DB_QUERY_TIMEOUT, state.db.pool().begin()).await {
@@ -441,7 +559,7 @@ pub(crate) async fn create_application(
         sqlx::query_as::<_, ApplicationRow>(
             "INSERT INTO applications (organization_id, name, slug, description, status)
              VALUES ($1, $2, $3, $4, 'active')
-             RETURNING id, organization_id, name, slug, description, status, 0::bigint AS active_key_count, created_at, updated_at",
+             RETURNING id, organization_id, name, slug, description, status, 0::bigint AS active_key_count, false AS has_password, 0::bigint AS service_count, created_at, updated_at",
         )
         .bind(organization_id)
         .bind(&name)
@@ -460,6 +578,76 @@ pub(crate) async fn create_application(
         Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
     };
 
+    let mut environments = Vec::new();
+    let mut active_key_count = 0i64;
+    let mut has_password = false;
+    let mut service_count = 0i64;
+
+    if let Some(provider_ids) = initial_provider_ids.as_deref() {
+        match apply_application_services_tx(
+            &mut tx,
+            organization_id,
+            app.id,
+            provider_ids,
+            session.user_id,
+        )
+        .await
+        {
+            Ok(count) => service_count = count,
+            Err(err) => return err.response(ids),
+        }
+    }
+
+    if let Some(raw_pwd) = password.as_deref() {
+        let env: EnvironmentRow = match timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query_as::<_, EnvironmentRow>(
+                "INSERT INTO application_environments (application_id, name, status)
+                 VALUES ($1, 'production', 'active')
+                 RETURNING id, application_id, name, status, created_at, updated_at",
+            )
+            .bind(app.id)
+            .fetch_one(&mut *tx),
+        )
+        .await
+        {
+            Ok(Ok(row)) => row,
+            Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+        };
+        environments.push(map_env_row(env));
+
+        let slugs = match active_service_slugs_tx(&mut tx, organization_id, app.id).await {
+            Ok(list) => list,
+            Err(()) => return ApiError::ServiceUnavailable.response(ids),
+        };
+        let scopes = scopes_for_service_slugs(&slugs);
+        let key_hash =
+            apiman_shared::crypto::hash_app_password(app.id, raw_pwd, &state.config.api_key_pepper);
+        if !matches!(
+            timeout(
+                DB_QUERY_TIMEOUT,
+                sqlx::query(
+                    "INSERT INTO api_keys (
+                        application_id, environment_id, name, key_prefix, key_hash, scopes, status, created_by_user_id
+                     )
+                     VALUES ($1, $2, 'App Bearer Password', 'app_pwd', $3, $4, 'active', $5)",
+                )
+                .bind(app.id)
+                .bind(environments[0].id)
+                .bind(&key_hash)
+                .bind(json!(scopes))
+                .bind(session.user_id)
+                .execute(&mut *tx),
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            return ApiError::ServiceUnavailable.response(ids);
+        }
+        active_key_count = 1;
+        has_password = true;
+    }
+
     let audit = AuditEntry::with_ids(
         ids,
         Some(organization_id),
@@ -467,7 +655,7 @@ pub(crate) async fn create_application(
         "application.created",
         "application",
         Some(app.id.to_string()),
-        json!({ "slug": app.slug }),
+        json!({ "slug": app.slug, "has_password": has_password, "service_count": service_count }),
     );
     if !matches!(
         timeout(DB_QUERY_TIMEOUT, write_audit_tx(&mut tx, &audit)).await,
@@ -487,8 +675,10 @@ pub(crate) async fn create_application(
         slug: app.slug,
         description: app.description,
         status: app.status,
-        active_key_count: 0,
-        environments: Vec::new(),
+        active_key_count,
+        has_password,
+        service_count,
+        environments,
         created_at: app.created_at,
         updated_at: app.updated_at,
     };
@@ -536,10 +726,25 @@ pub(crate) async fn get_application(
                       AND k.status = 'active'
                       AND (k.expires_at IS NULL OR k.expires_at > now())
                 ) AS active_key_count,
+                EXISTS (
+                    SELECT 1
+                    FROM api_keys AS k
+                    WHERE k.application_id = a.id
+                      AND k.key_prefix = 'app_pwd'
+                      AND k.status = 'active'
+                      AND (k.expires_at IS NULL OR k.expires_at > now())
+                ) AS has_password,
+                (
+                    SELECT count(*)
+                    FROM application_services AS aps
+                    WHERE aps.organization_id = a.organization_id
+                      AND aps.application_id = a.id
+                      AND aps.status = 'active'
+                ) AS service_count,
                 a.created_at,
                 a.updated_at
              FROM applications AS a
-             WHERE a.organization_id = $1 AND a.id = $2",
+             WHERE a.organization_id = $1 AND a.id = $2 AND a.deleted_at IS NULL",
         )
         .bind(organization_id)
         .bind(application_id)
@@ -579,6 +784,8 @@ pub(crate) async fn get_application(
         description: app.description,
         status: app.status,
         active_key_count: app.active_key_count,
+        has_password: app.has_password,
+        service_count: app.service_count,
         environments: envs,
         created_at: app.created_at,
         updated_at: app.updated_at,
@@ -685,6 +892,21 @@ pub(crate) async fn update_application(
                      AND k.status = 'active'
                      AND (k.expires_at IS NULL OR k.expires_at > now())
                ) AS active_key_count,
+               EXISTS (
+                   SELECT 1
+                   FROM api_keys AS k
+                   WHERE k.application_id = applications.id
+                     AND k.key_prefix = 'app_pwd'
+                     AND k.status = 'active'
+                     AND (k.expires_at IS NULL OR k.expires_at > now())
+               ) AS has_password,
+               (
+                   SELECT count(*)
+                   FROM application_services AS aps
+                   WHERE aps.organization_id = applications.organization_id
+                     AND aps.application_id = applications.id
+                     AND aps.status = 'active'
+               ) AS service_count,
                created_at, updated_at",
         )
         .bind(&next_name)
@@ -745,11 +967,164 @@ pub(crate) async fn update_application(
         description: app.description,
         status: app.status,
         active_key_count: app.active_key_count,
+        has_password: app.has_password,
+        service_count: app.service_count,
         environments: envs,
         created_at: app.created_at,
         updated_at: app.updated_at,
     };
     let mut response = (StatusCode::OK, Json(summary)).into_response();
+    attach_refreshed_cookie(&mut response, &session);
+    response
+}
+
+pub(crate) async fn delete_application(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((organization_id, application_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match authenticate_session(&state, ids, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !has_valid_csrf(&headers, &session) {
+        return ApiError::CsrfRejected.response(ids);
+    }
+    if let Err(response) = require_org_permission(
+        &state,
+        ids,
+        &session,
+        organization_id,
+        OrganizationPermission::ApplicationsManage,
+    )
+    .await
+    {
+        return response;
+    }
+
+    let mut tx = match timeout(DB_QUERY_TIMEOUT, state.db.pool().begin()).await {
+        Ok(Ok(tx)) => tx,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+
+    let row: Option<(Uuid,)> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as(
+            "UPDATE applications
+             SET deleted_at = now(), updated_at = now()
+             WHERE organization_id = $1 AND id = $2 AND deleted_at IS NULL
+             RETURNING id",
+        )
+        .bind(organization_id)
+        .bind(application_id)
+        .fetch_optional(&mut *tx),
+    )
+    .await
+    {
+        Ok(Ok(row)) => row,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+    let Some((id,)) = row else {
+        return ApiError::NotFound.response(ids);
+    };
+
+    let audit = AuditEntry::with_ids(
+        ids,
+        Some(organization_id),
+        Some(session.user_id),
+        "application.deleted",
+        "application",
+        Some(application_id.to_string()),
+        json!({}),
+    );
+    if !matches!(
+        timeout(DB_QUERY_TIMEOUT, write_audit_tx(&mut tx, &audit)).await,
+        Ok(Ok(()))
+    ) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+    if !matches!(timeout(DB_QUERY_TIMEOUT, tx.commit()).await, Ok(Ok(()))) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+
+    let mut response = (StatusCode::OK, Json(json!({ "id": id, "deleted": true }))).into_response();
+    attach_refreshed_cookie(&mut response, &session);
+    response
+}
+
+pub(crate) async fn restore_application(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((organization_id, application_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match authenticate_session(&state, ids, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !has_valid_csrf(&headers, &session) {
+        return ApiError::CsrfRejected.response(ids);
+    }
+    if let Err(response) = require_org_permission(
+        &state,
+        ids,
+        &session,
+        organization_id,
+        OrganizationPermission::ApplicationsManage,
+    )
+    .await
+    {
+        return response;
+    }
+
+    let mut tx = match timeout(DB_QUERY_TIMEOUT, state.db.pool().begin()).await {
+        Ok(Ok(tx)) => tx,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+
+    let row: Option<(Uuid,)> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as(
+            "UPDATE applications
+             SET deleted_at = NULL, updated_at = now()
+             WHERE organization_id = $1 AND id = $2 AND deleted_at IS NOT NULL
+             RETURNING id",
+        )
+        .bind(organization_id)
+        .bind(application_id)
+        .fetch_optional(&mut *tx),
+    )
+    .await
+    {
+        Ok(Ok(row)) => row,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+    let Some((id,)) = row else {
+        return ApiError::NotFound.response(ids);
+    };
+
+    let audit = AuditEntry::with_ids(
+        ids,
+        Some(organization_id),
+        Some(session.user_id),
+        "application.restored",
+        "application",
+        Some(application_id.to_string()),
+        json!({}),
+    );
+    if !matches!(
+        timeout(DB_QUERY_TIMEOUT, write_audit_tx(&mut tx, &audit)).await,
+        Ok(Ok(()))
+    ) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+    if !matches!(timeout(DB_QUERY_TIMEOUT, tx.commit()).await, Ok(Ok(()))) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+
+    let mut response =
+        (StatusCode::OK, Json(json!({ "id": id, "restored": true }))).into_response();
     attach_refreshed_cookie(&mut response, &session);
     response
 }
@@ -1568,6 +1943,932 @@ pub(crate) async fn revoke_key(
     }
 
     let mut response = (StatusCode::OK, Json(map_key_row(updated))).into_response();
+    attach_refreshed_cookie(&mut response, &session);
+    response
+}
+
+pub(crate) fn derive_app_slug(name: &str) -> Option<String> {
+    let mut slug = String::with_capacity(name.len());
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            slug.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.len() < 2 || slug.len() > 64 {
+        return None;
+    }
+    Some(slug)
+}
+
+pub(crate) fn validate_app_password(raw: &str) -> Option<&str> {
+    if raw.len() < 8 || raw.len() > 128 {
+        return None;
+    }
+    if raw.starts_with("apm_") {
+        return None;
+    }
+    if !raw.bytes().all(|c| c.is_ascii_graphic()) {
+        return None;
+    }
+    Some(raw)
+}
+
+fn deduplicate_provider_ids(raw: &[Uuid]) -> Result<Vec<Uuid>, ()> {
+    if raw.len() > 50 {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for id in raw {
+        if !out.contains(id) {
+            out.push(*id);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn scopes_for_service_slugs(slugs: &[String]) -> Vec<String> {
+    if slugs.is_empty() {
+        return vec!["proxy:none".to_owned()];
+    }
+    let mut scopes = Vec::with_capacity(slugs.len() * 2);
+    for slug in slugs {
+        scopes.push(format!("proxy:{slug}"));
+        scopes.push(format!("chat:{slug}"));
+    }
+    scopes
+}
+
+pub(crate) async fn active_service_slugs_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    application_id: Uuid,
+) -> Result<Vec<String>, ()> {
+    match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT slug
+             FROM (
+                 SELECT p.slug
+                 FROM application_services AS aps
+                 JOIN providers AS p ON p.id = aps.provider_id
+                 WHERE aps.organization_id = $1
+                   AND aps.application_id = $2
+                   AND aps.status = 'active'
+                 UNION
+                 SELECT p.slug
+                 FROM application_provider_connections AS apc
+                 JOIN provider_connections AS c
+                   ON c.organization_id = apc.organization_id
+                  AND c.id = apc.provider_connection_id
+                 JOIN providers AS p ON p.id = c.provider_id
+                 WHERE apc.organization_id = $1
+                   AND apc.application_id = $2
+                   AND apc.status = 'active'
+             ) AS active_slugs
+             ORDER BY slug ASC",
+        )
+        .bind(organization_id)
+        .bind(application_id)
+        .fetch_all(&mut **tx),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => Ok(rows),
+        Ok(Err(_)) | Err(_) => Err(()),
+    }
+}
+
+pub(crate) async fn sync_app_password_scopes_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    application_id: Uuid,
+) -> Result<(), ()> {
+    let slugs = active_service_slugs_tx(tx, organization_id, application_id).await?;
+    let scopes = json!(scopes_for_service_slugs(&slugs));
+    match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query(
+            "UPDATE api_keys
+             SET scopes = $1
+             WHERE application_id = $2
+               AND key_prefix = 'app_pwd'
+               AND status = 'active'",
+        )
+        .bind(scopes)
+        .bind(application_id)
+        .execute(&mut **tx),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(_)) | Err(_) => Err(()),
+    }
+}
+
+async fn apply_application_services_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    application_id: Uuid,
+    provider_ids: &[Uuid],
+    actor_user_id: Uuid,
+) -> Result<i64, ApiError> {
+    if !provider_ids.is_empty() {
+        let valid_count: i64 = match timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query_scalar(
+                "SELECT count(*) FROM providers WHERE id = ANY($1) AND status = 'active'",
+            )
+            .bind(provider_ids)
+            .fetch_one(&mut **tx),
+        )
+        .await
+        {
+            Ok(Ok(count)) => count,
+            Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable),
+        };
+        if valid_count != i64::try_from(provider_ids.len()).unwrap_or(i64::MAX) {
+            return Err(ApiError::BadRequest);
+        }
+    }
+
+    if !matches!(
+        timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query(
+                "UPDATE application_services
+                 SET status = 'disabled',
+                     updated_at = now()
+                 WHERE organization_id = $1
+                   AND application_id = $2
+                   AND status = 'active'
+                   AND NOT (provider_id = ANY($3))",
+            )
+            .bind(organization_id)
+            .bind(application_id)
+            .bind(provider_ids)
+            .execute(&mut **tx),
+        )
+        .await,
+        Ok(Ok(_))
+    ) {
+        return Err(ApiError::ServiceUnavailable);
+    }
+
+    if !matches!(
+        timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query(
+                "DELETE FROM application_provider_connections AS apc
+                 USING provider_connections AS pc
+                 WHERE apc.organization_id = $1
+                   AND apc.application_id = $2
+                   AND pc.organization_id = apc.organization_id
+                   AND pc.id = apc.provider_connection_id
+                   AND NOT (pc.provider_id = ANY($3))",
+            )
+            .bind(organization_id)
+            .bind(application_id)
+            .bind(provider_ids)
+            .execute(&mut **tx),
+        )
+        .await,
+        Ok(Ok(_))
+    ) {
+        return Err(ApiError::ServiceUnavailable);
+    }
+
+    for &provider_id in provider_ids {
+        let active_conn_id: Option<Uuid> = match timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query_scalar(
+                "SELECT id
+                 FROM provider_connections
+                 WHERE organization_id = $1
+                   AND provider_id = $2
+                   AND status = 'active'
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT 1",
+            )
+            .bind(organization_id)
+            .bind(provider_id)
+            .fetch_optional(&mut **tx),
+        )
+        .await
+        {
+            Ok(Ok(id)) => id,
+            Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable),
+        };
+
+        let resolved_conn_id: Option<Uuid> = match timeout(
+            DB_QUERY_TIMEOUT,
+            sqlx::query_scalar(
+                "INSERT INTO application_services (
+                    organization_id, application_id, provider_id, provider_connection_id, status, created_by_user_id
+                 )
+                 VALUES ($1, $2, $3, $4, 'active', $5)
+                 ON CONFLICT (application_id, provider_id) DO UPDATE
+                 SET status = 'active',
+                     provider_connection_id = COALESCE(
+                         (
+                             SELECT pc.id
+                             FROM provider_connections AS pc
+                             WHERE pc.id = application_services.provider_connection_id
+                               AND pc.organization_id = $1
+                               AND pc.status = 'active'
+                         ),
+                         EXCLUDED.provider_connection_id
+                     ),
+                     updated_at = now()
+                 RETURNING provider_connection_id",
+            )
+            .bind(organization_id)
+            .bind(application_id)
+            .bind(provider_id)
+            .bind(active_conn_id)
+            .bind(actor_user_id)
+            .fetch_one(&mut **tx),
+        )
+        .await
+        {
+            Ok(Ok(id)) => id,
+            Ok(Err(_)) | Err(_) => return Err(ApiError::ServiceUnavailable),
+        };
+
+        if let Some(conn_id) = resolved_conn_id {
+            if !matches!(
+                timeout(
+                    DB_QUERY_TIMEOUT,
+                    sqlx::query(
+                        "INSERT INTO application_provider_connections (
+                            organization_id, application_id, provider_connection_id, status, created_by_user_id
+                         )
+                         SELECT $1, $2, $3, 'active', $4
+                         WHERE NOT EXISTS (
+                             SELECT 1
+                             FROM application_provider_connections AS apc
+                             JOIN provider_connections AS pc
+                               ON pc.organization_id = apc.organization_id
+                              AND pc.id = apc.provider_connection_id
+                             WHERE apc.organization_id = $1
+                               AND apc.application_id = $2
+                               AND pc.provider_id = $5
+                         )
+                         ON CONFLICT (application_id, provider_connection_id) DO UPDATE
+                         SET status = 'active'",
+                    )
+                    .bind(organization_id)
+                    .bind(application_id)
+                    .bind(conn_id)
+                    .bind(actor_user_id)
+                    .bind(provider_id)
+                    .execute(&mut **tx),
+                )
+                .await,
+                Ok(Ok(_))
+            ) {
+                return Err(ApiError::ServiceUnavailable);
+            }
+        }
+    }
+
+    sync_app_password_scopes_tx(tx, organization_id, application_id)
+        .await
+        .map_err(|()| ApiError::ServiceUnavailable)?;
+
+    Ok(i64::try_from(provider_ids.len()).unwrap_or(0))
+}
+
+async fn load_application_services(
+    pool: &sqlx::PgPool,
+    organization_id: Uuid,
+    application_id: Uuid,
+    app_slug: &str,
+) -> Result<Vec<ApplicationServiceItem>, ()> {
+    let rows = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, ApplicationServiceRow>(
+            "SELECT
+                aps.id,
+                aps.application_id,
+                aps.provider_id,
+                p.slug AS provider_slug,
+                p.display_name AS provider_name,
+                p.category,
+                COALESCE(conn.id, active_conn.id) AS provider_connection_id,
+                COALESCE(conn.name, active_conn.name) AS connection_name,
+                COALESCE(conn.status, active_conn.status) AS connection_status,
+                COALESCE(logs.total_calls, 0)::bigint AS total_calls,
+                COALESCE(logs.success_calls, 0)::bigint AS success_calls,
+                COALESCE(logs.failed_calls, 0)::bigint AS failed_calls,
+                up.id AS policy_id,
+                up.requests_per_second,
+                up.requests_per_minute,
+                up.requests_per_hour,
+                up.daily_request_limit,
+                up.monthly_request_limit,
+                up.status AS policy_status,
+                aps.created_at
+             FROM application_services AS aps
+             JOIN providers AS p
+               ON p.id = aps.provider_id
+             LEFT JOIN provider_connections AS conn
+               ON conn.id = aps.provider_connection_id
+              AND conn.organization_id = aps.organization_id
+             LEFT JOIN LATERAL (
+                 SELECT pc.id, pc.name, pc.status
+                 FROM provider_connections AS pc
+                 WHERE pc.organization_id = aps.organization_id
+                   AND pc.provider_id = aps.provider_id
+                   AND pc.status = 'active'
+                 ORDER BY pc.created_at ASC, pc.id ASC
+                 LIMIT 1
+             ) AS active_conn ON conn.id IS NULL
+             LEFT JOIN (
+                 SELECT
+                     provider_slug,
+                     COUNT(*)::bigint AS total_calls,
+                     COUNT(*) FILTER (WHERE success)::bigint AS success_calls,
+                     COUNT(*) FILTER (WHERE NOT success)::bigint AS failed_calls
+                 FROM gateway_request_logs
+                 WHERE organization_id = $1
+                   AND application_id = $2
+                 GROUP BY provider_slug
+             ) AS logs ON logs.provider_slug = p.slug
+             LEFT JOIN usage_policies AS up
+               ON up.organization_id = aps.organization_id
+              AND up.scope_type = 'application_service'
+              AND up.scope_id = aps.id
+             WHERE aps.organization_id = $1
+               AND aps.application_id = $2
+               AND aps.status = 'active'
+             ORDER BY p.display_name ASC, aps.created_at ASC",
+        )
+        .bind(organization_id)
+        .bind(application_id)
+        .fetch_all(pool),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return Err(()),
+    };
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let gateway_path_prefix = format!("/{}/{}/api/", row.provider_slug, app_slug);
+            let rate_limit = row.policy_id.map(|policy_id| AppServiceRateLimit {
+                policy_id,
+                requests_per_second: row.requests_per_second,
+                requests_per_minute: row.requests_per_minute,
+                requests_per_hour: row.requests_per_hour,
+                daily_request_limit: row.daily_request_limit,
+                monthly_request_limit: row.monthly_request_limit,
+                status: row.policy_status.unwrap_or_else(|| "active".to_owned()),
+            });
+            ApplicationServiceItem {
+                id: row.id,
+                application_id: row.application_id,
+                provider_id: row.provider_id,
+                provider_slug: row.provider_slug,
+                provider_name: row.provider_name,
+                category: row.category,
+                provider_connection_id: row.provider_connection_id,
+                connection_name: row.connection_name,
+                connection_status: row.connection_status,
+                gateway_path_prefix,
+                total_calls: row.total_calls,
+                success_calls: row.success_calls,
+                failed_calls: row.failed_calls,
+                rate_limit,
+                created_at: row.created_at,
+            }
+        })
+        .collect())
+}
+
+pub(crate) async fn list_application_services(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((organization_id, application_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match authenticate_session(&state, ids, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_org_permission(
+        &state,
+        ids,
+        &session,
+        organization_id,
+        OrganizationPermission::ApplicationsRead,
+    )
+    .await
+    {
+        return response;
+    }
+
+    let app_slug: Option<String> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_scalar("SELECT slug FROM applications WHERE organization_id = $1 AND id = $2")
+            .bind(organization_id)
+            .bind(application_id)
+            .fetch_optional(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(slug)) => slug,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+    let Some(app_slug) = app_slug else {
+        return ApiError::NotFound.response(ids);
+    };
+
+    let Ok(items) =
+        load_application_services(state.db.pool(), organization_id, application_id, &app_slug)
+            .await
+    else {
+        return ApiError::ServiceUnavailable.response(ids);
+    };
+
+    let mut response = (
+        StatusCode::OK,
+        Json(ApplicationServiceListResponse { items }),
+    )
+        .into_response();
+    attach_refreshed_cookie(&mut response, &session);
+    response
+}
+
+pub(crate) async fn set_application_services(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((organization_id, application_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    ApiJson(payload): ApiJson<SetApplicationServicesRequest>,
+) -> Response {
+    let session = match authenticate_session(&state, ids, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !has_valid_csrf(&headers, &session) {
+        return ApiError::CsrfRejected.response(ids);
+    }
+    if let Err(response) = require_org_permission(
+        &state,
+        ids,
+        &session,
+        organization_id,
+        OrganizationPermission::ApplicationsManage,
+    )
+    .await
+    {
+        return response;
+    }
+
+    let Ok(provider_ids) = deduplicate_provider_ids(&payload.provider_ids) else {
+        return ApiError::BadRequest.response(ids);
+    };
+
+    let mut tx = match timeout(DB_QUERY_TIMEOUT, state.db.pool().begin()).await {
+        Ok(Ok(tx)) => tx,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+
+    let app_slug: Option<String> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_scalar(
+            "SELECT slug FROM applications WHERE organization_id = $1 AND id = $2 FOR UPDATE",
+        )
+        .bind(organization_id)
+        .bind(application_id)
+        .fetch_optional(&mut *tx),
+    )
+    .await
+    {
+        Ok(Ok(slug)) => slug,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+    let Some(app_slug) = app_slug else {
+        return ApiError::NotFound.response(ids);
+    };
+
+    if let Err(err) = apply_application_services_tx(
+        &mut tx,
+        organization_id,
+        application_id,
+        &provider_ids,
+        session.user_id,
+    )
+    .await
+    {
+        return err.response(ids);
+    }
+
+    let audit = AuditEntry::with_ids(
+        ids,
+        Some(organization_id),
+        Some(session.user_id),
+        "application.services_updated",
+        "application",
+        Some(application_id.to_string()),
+        json!({ "provider_ids": provider_ids }),
+    );
+    if !matches!(
+        timeout(DB_QUERY_TIMEOUT, write_audit_tx(&mut tx, &audit)).await,
+        Ok(Ok(()))
+    ) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+
+    if !matches!(timeout(DB_QUERY_TIMEOUT, tx.commit()).await, Ok(Ok(()))) {
+        return ApiError::ServiceUnavailable.response(ids);
+    }
+
+    let Ok(items) =
+        load_application_services(state.db.pool(), organization_id, application_id, &app_slug)
+            .await
+    else {
+        return ApiError::ServiceUnavailable.response(ids);
+    };
+
+    let mut response = (
+        StatusCode::OK,
+        Json(ApplicationServiceListResponse { items }),
+    )
+        .into_response();
+    attach_refreshed_cookie(&mut response, &session);
+    response
+}
+
+#[derive(Serialize)]
+struct OrgServiceSummary {
+    id: Uuid,
+    slug: String,
+    display_name: String,
+    category: String,
+    default_base_url: Option<String>,
+    status: String,
+    connection_name: Option<String>,
+    connection_status: Option<String>,
+    application_count: i64,
+    total_calls: i64,
+    success_calls: i64,
+    failed_calls: i64,
+}
+
+#[derive(Serialize)]
+struct OrgServiceListResponse {
+    items: Vec<OrgServiceSummary>,
+}
+
+#[derive(FromRow)]
+struct OrgServiceRow {
+    id: Uuid,
+    slug: String,
+    display_name: String,
+    category: String,
+    default_base_url: Option<String>,
+    status: String,
+    connection_name: Option<String>,
+    connection_status: Option<String>,
+    application_count: i64,
+    total_calls: i64,
+    success_calls: i64,
+    failed_calls: i64,
+}
+
+#[derive(Serialize)]
+struct ServiceApplicationUsageItem {
+    id: Uuid,
+    application_id: Uuid,
+    application_name: String,
+    application_slug: String,
+    application_status: String,
+    provider_id: Uuid,
+    provider_slug: String,
+    provider_name: String,
+    provider_connection_id: Option<Uuid>,
+    connection_name: Option<String>,
+    connection_status: Option<String>,
+    has_password_key: bool,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_used_at: Option<OffsetDateTime>,
+    gateway_path_prefix: String,
+    total_calls: i64,
+    success_calls: i64,
+    failed_calls: i64,
+    rate_limit: Option<AppServiceRateLimit>,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+}
+
+#[derive(Serialize)]
+struct ServiceApplicationUsageResponse {
+    items: Vec<ServiceApplicationUsageItem>,
+}
+
+#[derive(FromRow)]
+struct ServiceApplicationUsageRow {
+    id: Uuid,
+    application_id: Uuid,
+    application_name: String,
+    application_slug: String,
+    application_status: String,
+    provider_connection_id: Option<Uuid>,
+    connection_name: Option<String>,
+    connection_status: Option<String>,
+    has_password_key: bool,
+    last_used_at: Option<OffsetDateTime>,
+    total_calls: i64,
+    success_calls: i64,
+    failed_calls: i64,
+    policy_id: Option<Uuid>,
+    requests_per_second: Option<i32>,
+    requests_per_minute: Option<i32>,
+    requests_per_hour: Option<i32>,
+    daily_request_limit: Option<i64>,
+    monthly_request_limit: Option<i64>,
+    policy_status: Option<String>,
+    created_at: OffsetDateTime,
+}
+
+pub(crate) async fn list_organization_services(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path(organization_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match authenticate_session(&state, ids, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_org_permission(
+        &state,
+        ids,
+        &session,
+        organization_id,
+        OrganizationPermission::ProvidersRead,
+    )
+    .await
+    {
+        return response;
+    }
+
+    let rows = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, OrgServiceRow>(
+            "SELECT
+                p.id,
+                p.slug,
+                p.display_name,
+                p.category,
+                p.default_base_url,
+                p.status,
+                active_conn.name AS connection_name,
+                active_conn.status AS connection_status,
+                COALESCE(svc.app_count, 0)::bigint AS application_count,
+                COALESCE(logs.total_calls, 0)::bigint AS total_calls,
+                COALESCE(logs.success_calls, 0)::bigint AS success_calls,
+                COALESCE(logs.failed_calls, 0)::bigint AS failed_calls
+             FROM providers AS p
+             LEFT JOIN LATERAL (
+                 SELECT pc.name, pc.status
+                 FROM provider_connections AS pc
+                 WHERE pc.organization_id = $1
+                   AND pc.provider_id = p.id
+                   AND pc.status = 'active'
+                 ORDER BY pc.created_at ASC, pc.id ASC
+                 LIMIT 1
+             ) AS active_conn ON true
+             LEFT JOIN (
+                 SELECT aps.provider_id, COUNT(*)::bigint AS app_count
+                 FROM application_services AS aps
+                 JOIN applications AS a
+                   ON a.organization_id = aps.organization_id
+                  AND a.id = aps.application_id
+                  AND a.deleted_at IS NULL
+                 WHERE aps.organization_id = $1
+                   AND aps.status = 'active'
+                 GROUP BY aps.provider_id
+             ) AS svc ON svc.provider_id = p.id
+             LEFT JOIN (
+                 SELECT
+                     provider_slug,
+                     COUNT(*)::bigint AS total_calls,
+                     COUNT(*) FILTER (WHERE success)::bigint AS success_calls,
+                     COUNT(*) FILTER (WHERE NOT success)::bigint AS failed_calls
+                 FROM gateway_request_logs
+                 WHERE organization_id = $1
+                 GROUP BY provider_slug
+             ) AS logs ON logs.provider_slug = p.slug
+             WHERE p.status = 'active'
+             ORDER BY CASE WHEN active_conn.status = 'active' THEN 0 ELSE 1 END,
+                      p.display_name ASC",
+        )
+        .bind(organization_id)
+        .fetch_all(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+
+    let items = rows
+        .into_iter()
+        .map(|row| OrgServiceSummary {
+            id: row.id,
+            slug: row.slug,
+            display_name: row.display_name,
+            category: row.category,
+            default_base_url: row.default_base_url,
+            status: row.status,
+            connection_name: row.connection_name,
+            connection_status: row.connection_status,
+            application_count: row.application_count,
+            total_calls: row.total_calls,
+            success_calls: row.success_calls,
+            failed_calls: row.failed_calls,
+        })
+        .collect();
+
+    let mut response = (StatusCode::OK, Json(OrgServiceListResponse { items })).into_response();
+    attach_refreshed_cookie(&mut response, &session);
+    response
+}
+
+pub(crate) async fn list_service_applications(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((organization_id, provider_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match authenticate_session(&state, ids, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_org_permission(
+        &state,
+        ids,
+        &session,
+        organization_id,
+        OrganizationPermission::ApplicationsRead,
+    )
+    .await
+    {
+        return response;
+    }
+
+    let provider: Option<(String, String)> = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as("SELECT slug, display_name FROM providers WHERE id = $1")
+            .bind(provider_id)
+            .fetch_optional(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(row)) => row,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+    let Some((provider_slug, provider_name)) = provider else {
+        return ApiError::NotFound.response(ids);
+    };
+
+    let rows = match timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as::<_, ServiceApplicationUsageRow>(
+            "SELECT
+                aps.id,
+                aps.application_id,
+                a.name AS application_name,
+                a.slug AS application_slug,
+                a.status AS application_status,
+                COALESCE(conn.id, active_conn.id) AS provider_connection_id,
+                COALESCE(conn.name, active_conn.name) AS connection_name,
+                COALESCE(conn.status, active_conn.status) AS connection_status,
+                EXISTS (
+                    SELECT 1 FROM api_keys AS k
+                    WHERE k.application_id = a.id
+                      AND k.key_prefix = 'app_pwd'
+                      AND k.status = 'active'
+                ) AS has_password_key,
+                (
+                    SELECT MAX(k.last_used_at) FROM api_keys AS k
+                    WHERE k.application_id = a.id
+                      AND k.status = 'active'
+                ) AS last_used_at,
+                COALESCE(logs.total_calls, 0)::bigint AS total_calls,
+                COALESCE(logs.success_calls, 0)::bigint AS success_calls,
+                COALESCE(logs.failed_calls, 0)::bigint AS failed_calls,
+                up.id AS policy_id,
+                up.requests_per_second,
+                up.requests_per_minute,
+                up.requests_per_hour,
+                up.daily_request_limit,
+                up.monthly_request_limit,
+                up.status AS policy_status,
+                aps.created_at
+             FROM application_services AS aps
+             JOIN applications AS a
+               ON a.organization_id = aps.organization_id
+              AND a.id = aps.application_id
+             LEFT JOIN provider_connections AS conn
+               ON conn.id = aps.provider_connection_id
+              AND conn.organization_id = aps.organization_id
+             LEFT JOIN LATERAL (
+                 SELECT pc.id, pc.name, pc.status
+                 FROM provider_connections AS pc
+                 WHERE pc.organization_id = aps.organization_id
+                   AND pc.provider_id = aps.provider_id
+                   AND pc.status = 'active'
+                 ORDER BY pc.created_at ASC, pc.id ASC
+                 LIMIT 1
+             ) AS active_conn ON true
+             LEFT JOIN (
+                 SELECT
+                     application_id,
+                     COUNT(*)::bigint AS total_calls,
+                     COUNT(*) FILTER (WHERE success)::bigint AS success_calls,
+                     COUNT(*) FILTER (WHERE NOT success)::bigint AS failed_calls
+                 FROM gateway_request_logs
+                 WHERE organization_id = $1
+                   AND provider_slug = $3
+                 GROUP BY application_id
+             ) AS logs ON logs.application_id = aps.application_id
+             LEFT JOIN usage_policies AS up
+               ON up.organization_id = aps.organization_id
+              AND up.scope_type = 'application_service'
+              AND up.scope_id = aps.id
+             WHERE aps.organization_id = $1
+               AND aps.provider_id = $2
+               AND aps.status = 'active'
+               AND a.deleted_at IS NULL
+             ORDER BY a.name ASC, aps.created_at ASC",
+        )
+        .bind(organization_id)
+        .bind(provider_id)
+        .bind(&provider_slug)
+        .fetch_all(state.db.pool()),
+    )
+    .await
+    {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(_)) | Err(_) => return ApiError::ServiceUnavailable.response(ids),
+    };
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let gateway_path_prefix = format!("/{provider_slug}/{}/api/", row.application_slug);
+            let rate_limit = row.policy_id.map(|policy_id| AppServiceRateLimit {
+                policy_id,
+                requests_per_second: row.requests_per_second,
+                requests_per_minute: row.requests_per_minute,
+                requests_per_hour: row.requests_per_hour,
+                daily_request_limit: row.daily_request_limit,
+                monthly_request_limit: row.monthly_request_limit,
+                status: row.policy_status.unwrap_or_else(|| "active".to_owned()),
+            });
+            ServiceApplicationUsageItem {
+                id: row.id,
+                application_id: row.application_id,
+                application_name: row.application_name,
+                application_slug: row.application_slug,
+                application_status: row.application_status,
+                provider_id,
+                provider_slug: provider_slug.clone(),
+                provider_name: provider_name.clone(),
+                provider_connection_id: row.provider_connection_id,
+                connection_name: row.connection_name,
+                connection_status: row.connection_status,
+                has_password_key: row.has_password_key,
+                last_used_at: row.last_used_at,
+                gateway_path_prefix,
+                total_calls: row.total_calls,
+                success_calls: row.success_calls,
+                failed_calls: row.failed_calls,
+                rate_limit,
+                created_at: row.created_at,
+            }
+        })
+        .collect();
+
+    let mut response = (
+        StatusCode::OK,
+        Json(ServiceApplicationUsageResponse { items }),
+    )
+        .into_response();
     attach_refreshed_cookie(&mut response, &session);
     response
 }

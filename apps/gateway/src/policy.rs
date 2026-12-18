@@ -27,6 +27,7 @@ pub struct UsagePolicyRecord {
     pub id: Uuid,
     pub requests_per_second: Option<i32>,
     pub requests_per_minute: Option<i32>,
+    pub requests_per_hour: Option<i32>,
     pub daily_request_limit: Option<i64>,
     pub monthly_request_limit: Option<i64>,
     pub monthly_budget_microusd: Option<i64>,
@@ -167,6 +168,7 @@ pub async fn load_applicable_usage_policies(
     key_id: Uuid,
     application_id: Uuid,
     connection_id: Uuid,
+    wati_operation: Option<&str>,
 ) -> Result<Vec<UsagePolicyRecord>, ApiError> {
     timeout(
         DB_QUERY_TIMEOUT,
@@ -175,6 +177,7 @@ pub async fn load_applicable_usage_policies(
                 id,
                 requests_per_second,
                 requests_per_minute,
+                requests_per_hour,
                 daily_request_limit,
                 monthly_request_limit,
                 monthly_budget_microusd,
@@ -188,13 +191,44 @@ pub async fn load_applicable_usage_policies(
                     (scope_type = 'api_key' AND scope_id = $2)
                  OR (scope_type = 'application' AND scope_id = $3)
                  OR (scope_type = 'provider_connection' AND scope_id = $4)
+                 OR (
+                     scope_type = 'application_service'
+                     AND scope_id IN (
+                         SELECT aps.id
+                         FROM application_services AS aps
+                         JOIN provider_connections AS pc
+                           ON pc.id = $4
+                          AND pc.organization_id = $1
+                         WHERE aps.organization_id = $1
+                           AND aps.application_id = $3
+                           AND aps.provider_id = pc.provider_id
+                           AND aps.status = 'active'
+                     )
+                 )
+                 OR (
+                     scope_type = 'application_provider_connection'
+                     AND scope_id IN (
+                         SELECT apc.id
+                         FROM application_provider_connections AS apc
+                         WHERE apc.organization_id = $1
+                           AND apc.application_id = $3
+                           AND apc.provider_connection_id = $4
+                           AND apc.status = 'active'
+                     )
+                 )
                )
+             UNION ALL
+             SELECT id, NULL::integer, requests_per_minute, NULL::integer, NULL::bigint,
+                    NULL::bigint, NULL::bigint, 0::bigint, 0::bigint, 0::bigint
+             FROM wati_endpoint_limits
+             WHERE organization_id = $1 AND application_id = $3 AND operation = $5
              ORDER BY id ASC",
         )
         .bind(organization_id)
         .bind(key_id)
         .bind(application_id)
         .bind(connection_id)
+        .bind(wati_operation)
         .fetch_all(pool),
     )
     .await
@@ -550,6 +584,8 @@ fn build_rate_quota_checks(
     let unix_secs = now.unix_timestamp().max(0) as u64;
     let minute_bucket = unix_secs / 60;
     let min_ttl = 60 - (unix_secs % 60);
+    let hour_bucket = unix_secs / 3600;
+    let hour_ttl = 3600 - (unix_secs % 3600);
     let day_bucket = format!(
         "{:04}{:02}{:02}",
         now.year(),
@@ -575,6 +611,14 @@ fn build_rate_quota_checks(
                 limit: i64::from(rpm),
                 kind: LimitKind::RateLimit,
                 ttl_secs: min_ttl.max(1),
+            });
+        }
+        if let Some(rph) = pol.requests_per_hour {
+            checks.push(RateQuotaCheck {
+                key: format!("apiman:rl:hr:{}:{hour_bucket}", pol.id),
+                limit: i64::from(rph),
+                kind: LimitKind::RateLimit,
+                ttl_secs: hour_ttl.max(1),
             });
         }
         if let Some(daily) = pol.daily_request_limit {
@@ -710,6 +754,7 @@ mod tests {
             id: Uuid::new_v4(),
             requests_per_second: Some(5),
             requests_per_minute: Some(60),
+            requests_per_hour: Some(600),
             daily_request_limit: Some(500),
             monthly_request_limit: None,
             monthly_budget_microusd: Some(50_000),
@@ -723,6 +768,6 @@ mod tests {
         assert_eq!(compute_reservation_amount(&pol, 400, None), 1_000);
 
         let checks = build_rate_quota_checks(&[pol], OffsetDateTime::now_utc());
-        assert_eq!(checks.len(), 3);
+        assert_eq!(checks.len(), 4);
     }
 }

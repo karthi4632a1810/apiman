@@ -3,7 +3,7 @@ services:
   postgres:
     image: postgres:17-alpine
     environment: { POSTGRES_DB: apiman, POSTGRES_USER: apiman, POSTGRES_PASSWORD: change_me_local_only }
-    ports: ["5432:5432"]
+    ports: ["4008:5432"]
     volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck: { test: ["CMD-SHELL","pg_isready -U apiman -d apiman"], interval: 5s, timeout: 3s, retries: 10 }
 
@@ -12,18 +12,18 @@ services:
     command: ["--logtostderr"]
     ulimits:
       memlock: -1
-    ports: ["6379:6379"]
+    ports: ["5008:6379"]
 
   rabbitmq:
     image: rabbitmq:4-management-alpine
     environment: { RABBITMQ_DEFAULT_USER: apiman, RABBITMQ_DEFAULT_PASS: change_me_local_only }
-    ports: ["5672:5672", "15672:15672"]
+    ports: ["6008:5672", "7008:15672"]
     volumes: [rabbitmq_data:/var/lib/rabbitmq]
     healthcheck: { test: ["CMD","rabbitmq-diagnostics","-q","ping"], interval: 10s, timeout: 5s, retries: 10 }
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.12
-    ports: ["8123:8123", "9000:9000"]
+    ports: ["8008:8123", "9008:9000"]
     volumes: [clickhouse_data:/var/lib/clickhouse]
 
   gateway:
@@ -118,6 +118,7 @@ services:
     working_dir: /home/node
     environment:
       APIMAN_DASHBOARD_NETWORK: compose
+      APIMAN_DASHBOARD_ALLOWED_HOSTS: ${APIMAN_DASHBOARD_ALLOWED_HOSTS-}
     command: sh -c "npm ci && npm run dev -- --port 1008"
     volumes:
       - ./frontend/dashboard/package.json:/home/node/package.json:ro

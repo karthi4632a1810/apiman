@@ -82,6 +82,10 @@ pub fn hash_api_key(full_key: &str, pepper: &[u8; KEY_LEN]) -> String {
     format!("hmac-sha256-v1:{}", to_lower_hex(&bytes))
 }
 
+pub fn hash_app_password(application_id: Uuid, password: &str, pepper: &[u8; KEY_LEN]) -> String {
+    hash_api_key(&format!("app:{application_id}:{password}"), pepper)
+}
+
 fn to_lower_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -337,5 +341,14 @@ mod tests {
         assert!(h1.starts_with("hmac-sha256-v1:"));
         assert_eq!(h1.len(), "hmac-sha256-v1:".len() + 64);
         assert!(!h1.contains("apm_prd_abc123_secret"));
+
+        let app_1 = Uuid::new_v4();
+        let app_2 = Uuid::new_v4();
+        let p1 = hash_app_password(app_1, "ipreport-pass-123", &pepper_a);
+        let p2 = hash_app_password(app_1, "ipreport-pass-123", &pepper_a);
+        let p3 = hash_app_password(app_2, "ipreport-pass-123", &pepper_a);
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p3);
+        assert!(!p1.contains("ipreport-pass-123"));
     }
 }

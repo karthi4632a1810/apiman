@@ -1,5 +1,19 @@
 import type { ControlFailure, ControlResult } from "./controlPlane";
 
+export const providerSlugs = ["wati", "sarvam", "openrouter", "gemini", "groq"] as const;
+
+export const providerNames: Record<string, string> = {
+  wati: "WATI",
+  sarvam: "Sarvam AI",
+  openrouter: "OpenRouter",
+  gemini: "Google Gemini",
+  groq: "Groq",
+};
+
+export function isAllowedProviderSlug(slug: string | null | undefined) {
+  return !!slug && (providerSlugs as readonly string[]).includes(slug);
+}
+
 export type ProviderCatalogItem = {
   id: string;
   slug: string;
@@ -379,9 +393,10 @@ export async function listProviders(): Promise<ControlResult<ProviderCatalogItem
 
 export async function listProviderConnections(
   organizationId: string,
+  provider?: string,
 ): Promise<ControlResult<ProviderConnectionSummary[]>> {
   return requestProviderApi(
-    `/api/v1/organizations/${organizationId}/provider-connections`,
+    `/api/v1/organizations/${organizationId}/provider-connections` + (provider ? `?provider_slug=${encodeURIComponent(provider)}&limit=100` : ""),
     { method: "GET" },
     (raw) => {
       const o = asObj(raw);

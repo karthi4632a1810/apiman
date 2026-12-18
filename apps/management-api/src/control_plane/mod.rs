@@ -1,9 +1,11 @@
+pub mod analytics;
 pub mod applications;
 pub mod audit;
 pub mod keys;
 pub mod organizations;
 pub mod policies;
 pub mod providers;
+mod wati;
 
 use crate::auth::AuthState;
 use axum::{
@@ -39,7 +41,13 @@ pub fn router(state: AuthState) -> Router {
         )
         .route(
             "/organizations/{organization_id}/applications/{application_id}",
-            get(applications::get_application).patch(applications::update_application),
+            get(applications::get_application)
+                .patch(applications::update_application)
+                .delete(applications::delete_application),
+        )
+        .route(
+            "/organizations/{organization_id}/applications/{application_id}/restore",
+            post(applications::restore_application),
         )
         .route(
             "/organizations/{organization_id}/applications/{application_id}/environments",
@@ -54,6 +62,19 @@ pub fn router(state: AuthState) -> Router {
             get(applications::list_keys).post(applications::issue_key),
         )
         .route(
+            "/organizations/{organization_id}/applications/{application_id}/services",
+            get(applications::list_application_services)
+                .put(applications::set_application_services),
+        )
+        .route(
+            "/organizations/{organization_id}/services",
+            get(applications::list_organization_services),
+        )
+        .route(
+            "/organizations/{organization_id}/services/{provider_id}/applications",
+            get(applications::list_service_applications),
+        )
+        .route(
             "/organizations/{organization_id}/keys/{key_id}/rotate",
             post(applications::rotate_key),
         )
@@ -65,7 +86,13 @@ pub fn router(state: AuthState) -> Router {
             "/organizations/{organization_id}/audit-logs",
             get(audit::list_audit_logs),
         )
+        .route(
+            "/organizations/{organization_id}/audit-activity",
+            get(audit::get_audit_activity_summary).post(audit::record_audit_activity),
+        )
         .with_state(state.clone())
         .merge(providers::router(state.clone()))
-        .merge(policies::router(state))
+        .merge(policies::router(state.clone()))
+        .merge(wati::router(state.clone()))
+        .merge(analytics::router(state))
 }

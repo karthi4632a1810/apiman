@@ -3,6 +3,7 @@ use crate::{
         AssistantDelta, FinishReason, NormalizedUsage, SseParsedChunk, UnifiedAdapter,
         UnifiedChatRequest, UnifiedStreamDelta, UnifiedStreamDone,
     },
+    analytics::{GatewayRequestLogEntry, spawn_record_request_log},
     policy::{
         self, BudgetOutcome, BudgetReservationHandle, evaluate_access_policy,
         load_applicable_usage_policies, reconcile_budgets, reserve_budgets,
@@ -51,6 +52,7 @@ pub async fn chat_completions(
         Ok(ctx) => ctx,
         Err(response) => return response,
     };
+    let call_started = Instant::now();
 
     match check_content_length(&headers, state.config.max_request_body_bytes) {
         Ok(()) => {}
@@ -69,21 +71,31 @@ pub async fn chat_completions(
         return err.response(ids);
     }
 
+    // Attribute only authenticated requests with a validated provider. The
+    // stream pump records its own outcome once the response has finished.
+    let mut log = UnifiedRequestLog {
+        pool: state.db.pool(),
+        ids,
+        key: &key_ctx,
+        provider: &req.provider,
+        connection_id: None,
+        upstream_status: None,
+        call_started,
+    };
     if !has_unified_chat_scope(&key_ctx.scopes, &req.provider) {
-        return ApiError::ScopeDenied.response(ids);
+        return log.failure(ApiError::ScopeDenied);
     }
 
     let Some((global_permit, org_permit)) = state.limiter.try_acquire(key_ctx.organization_id)
     else {
-        return ApiError::ConcurrencyLimited {
+        return log.failure(ApiError::ConcurrencyLimited {
             retry_after_secs: 1,
-        }
-        .response(ids);
+        });
     };
 
     let requested_connection_id = match extract_connection_id(&headers) {
         Ok(id) => id,
-        Err(err) => return err.response(ids),
+        Err(err) => return log.failure(err),
     };
 
     let selected = match resolve_provider_connection(
@@ -96,18 +108,19 @@ pub async fn chat_completions(
     .await
     {
         Ok(conn) => conn,
-        Err(response) => return response,
+        Err(response) => return log.failure_response(response, "CONNECTION_RESOLUTION_FAILED"),
     };
+    log.connection_id = Some(selected.connection_id);
 
     if !capability_enabled(&selected.capabilities, "unified_chat") {
-        return ApiError::UnsupportedCapability.response(ids);
+        return log.failure(ApiError::UnsupportedCapability);
     }
     let adapter = match UnifiedAdapter::from_adapter_key(&selected.adapter_key) {
         Ok(adapter) => adapter,
-        Err(err) => return err.response(ids),
+        Err(err) => return log.failure(err),
     };
     if req.stream && !capability_enabled(&selected.capabilities, "streaming") {
-        return ApiError::UnsupportedCapability.response(ids);
+        return log.failure(ApiError::UnsupportedCapability);
     }
 
     if let Err(response) = check_gateway_routes(
@@ -120,7 +133,7 @@ pub async fn chat_completions(
     )
     .await
     {
-        return response;
+        return log.failure_response(response, "GATEWAY_ROUTE_DENIED");
     }
 
     if let Err(err) = evaluate_access_policy(
@@ -135,7 +148,7 @@ pub async fn chat_completions(
     )
     .await
     {
-        return err.response(ids);
+        return log.failure(err);
     }
 
     let usage_policies = match load_applicable_usage_policies(
@@ -144,11 +157,12 @@ pub async fn chat_completions(
         key_ctx.key_id,
         key_ctx.application_id,
         selected.connection_id,
+        None,
     )
     .await
     {
         Ok(policies) => policies,
-        Err(err) => return err.response(ids),
+        Err(err) => return log.failure(err),
     };
 
     if let Err(err) = policy::enforce_dragonfly_limits(
@@ -158,7 +172,7 @@ pub async fn chat_completions(
     )
     .await
     {
-        return err.response(ids);
+        return log.failure(err);
     }
 
     let reservations = match reserve_budgets(
@@ -175,7 +189,7 @@ pub async fn chat_completions(
     .await
     {
         Ok(reservations) => reservations,
-        Err(err) => return err.response(ids),
+        Err(err) => return log.failure(err),
     };
 
     let Some(raw_base) = selected
@@ -184,19 +198,19 @@ pub async fn chat_completions(
         .or(selected.default_base_url.as_deref())
     else {
         reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-        return ApiError::ProviderDisabled.response(ids);
+        return log.failure(ApiError::ProviderDisabled);
     };
     let allow_loopback = state.config.allow_loopback_upstreams;
     let Ok(base_url) = validate_base_url(raw_base, allow_loopback) else {
         reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-        return ApiError::ProviderDisabled.response(ids);
+        return log.failure(ApiError::ProviderDisabled);
     };
 
     let (upstream_url, upstream_payload) = match adapter.build_upstream_request(&base_url, &req) {
         Ok(built) => built,
         Err(err) => {
             reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-            return err.response(ids);
+            return log.failure(err);
         }
     };
 
@@ -204,7 +218,7 @@ pub async fn chat_completions(
         Ok(client) => client,
         Err(response) => {
             reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-            return response;
+            return log.failure_response(response, "UPSTREAM_BLOCKED");
         }
     };
 
@@ -212,7 +226,7 @@ pub async fn chat_completions(
         Ok(secret) => secret,
         Err(response) => {
             reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-            return response;
+            return log.failure_response(response, "CREDENTIAL_DECRYPTION_FAILED");
         }
     };
 
@@ -227,14 +241,14 @@ pub async fn chat_completions(
         Err(err) => {
             drop(secret);
             reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-            return err.response(ids);
+            return log.failure(err);
         }
     };
     drop(secret);
 
     let Ok(payload_bytes) = serde_json::to_vec(&upstream_payload) else {
         reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-        return ApiError::Internal.response(ids);
+        return log.failure(ApiError::Internal);
     };
     req_builder = req_builder.body(payload_bytes);
 
@@ -244,7 +258,7 @@ pub async fn chat_completions(
             Ok(Ok(resp)) => resp,
             Ok(Err(_)) => {
                 reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-                return ApiError::UpstreamUnavailable.response(ids);
+                return log.failure(ApiError::UpstreamUnavailable);
             }
             Err(_) => {
                 reconcile_budgets(
@@ -253,12 +267,13 @@ pub async fn chat_completions(
                     BudgetOutcome::SettledEstimated,
                 )
                 .await;
-                return ApiError::UpstreamTimeout.response(ids);
+                return log.failure(ApiError::UpstreamTimeout);
             }
         };
     let header_latency_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let upstream_status = upstream_response.status().as_u16();
+    log.upstream_status = Some(upstream_status);
     if !upstream_response.status().is_success() {
         let retry_after = upstream_response
             .headers()
@@ -278,8 +293,9 @@ pub async fn chat_completions(
             header_latency_ms,
             "unified_chat_upstream_error"
         );
+        let response = log.failure(err);
         reconcile_budgets(state.db.pool(), &reservations, BudgetOutcome::Released).await;
-        return err.response(ids);
+        return response;
     }
 
     spawn_touch_api_key_last_used(state.db.pool().clone(), key_ctx.key_id);
@@ -299,7 +315,7 @@ pub async fn chat_completions(
                     BudgetOutcome::SettledEstimated,
                 )
                 .await;
-                return err.response(ids);
+                return log.failure(err);
             }
             Err(_) => {
                 reconcile_budgets(
@@ -308,7 +324,7 @@ pub async fn chat_completions(
                     BudgetOutcome::SettledEstimated,
                 )
                 .await;
-                return ApiError::UpstreamTimeout.response(ids);
+                return log.failure(ApiError::UpstreamTimeout);
             }
         };
         drop((global_permit, org_permit));
@@ -322,7 +338,7 @@ pub async fn chat_completions(
                     BudgetOutcome::SettledEstimated,
                 )
                 .await;
-                return ApiError::UpstreamUnavailable.response(ids);
+                return log.failure(ApiError::UpstreamUnavailable);
             }
         };
         let normalized = match adapter.normalize_response(
@@ -340,7 +356,7 @@ pub async fn chat_completions(
                     BudgetOutcome::SettledEstimated,
                 )
                 .await;
-                return err.response(ids);
+                return log.failure(err);
             }
         };
 
@@ -352,6 +368,7 @@ pub async fn chat_completions(
             None => BudgetOutcome::SettledEstimated,
         };
         reconcile_budgets(state.db.pool(), &reservations, outcome).await;
+        log.record(StatusCode::OK, None);
 
         tracing::info!(
             service = "gateway",
@@ -384,6 +401,7 @@ pub async fn chat_completions(
         requested_model: req.model,
         organization_id: key_ctx.organization_id,
         application_id: key_ctx.application_id,
+        application_slug: key_ctx.application_slug,
         environment_id: key_ctx.environment_id,
         key_id: key_ctx.key_id,
         connection_id: selected.connection_id,
@@ -392,6 +410,7 @@ pub async fn chat_completions(
         max_stream_duration,
         pool: state.db.pool().clone(),
         reservations,
+        call_started,
     };
     tokio::spawn(async move {
         pump_unified_sse(upstream_response, tx, global_permit, org_permit, ctx).await;
@@ -416,6 +435,7 @@ struct StreamPumpContext {
     requested_model: String,
     organization_id: Uuid,
     application_id: Uuid,
+    application_slug: String,
     environment_id: Uuid,
     key_id: Uuid,
     connection_id: Uuid,
@@ -424,6 +444,58 @@ struct StreamPumpContext {
     max_stream_duration: Duration,
     pool: PgPool,
     reservations: Vec<BudgetReservationHandle>,
+    call_started: Instant,
+}
+
+struct UnifiedRequestLog<'a> {
+    pool: &'a PgPool,
+    ids: RequestIds,
+    key: &'a crate::proxy::ApiKeyContextRow,
+    provider: &'a str,
+    connection_id: Option<Uuid>,
+    upstream_status: Option<u16>,
+    call_started: Instant,
+}
+
+impl UnifiedRequestLog<'_> {
+    fn failure(self, error: ApiError) -> Response {
+        let (_, code) = error.status_and_code();
+        let response = error.response(self.ids);
+        self.failure_response(response, code)
+    }
+
+    fn failure_response(self, response: Response, code: &'static str) -> Response {
+        self.record(response.status(), Some(code));
+        response
+    }
+
+    fn record(self, status: StatusCode, error: Option<&'static str>) {
+        spawn_record_request_log(
+            self.pool.clone(),
+            GatewayRequestLogEntry {
+                organization_id: self.key.organization_id,
+                application_id: self.key.application_id,
+                environment_id: Some(self.key.environment_id),
+                api_key_id: Some(self.key.key_id),
+                provider_connection_id: self.connection_id,
+                request_id: self.ids.request_id,
+                correlation_id: self.ids.correlation_id,
+                provider_slug: self.provider.to_owned(),
+                application_slug: self.key.application_slug.clone(),
+                mode: "unified",
+                method: "POST".to_owned(),
+                route_path: "/v1/chat/completions".to_owned(),
+                template_name: None,
+                http_status: status.as_u16(),
+                upstream_status: self.upstream_status,
+                success: error.is_none(),
+                error_code: error.map(str::to_owned),
+                failure_reason: error.map(str::to_owned),
+                latency_ms: i32::try_from(self.call_started.elapsed().as_millis())
+                    .unwrap_or(i32::MAX),
+            },
+        );
+    }
 }
 
 async fn pump_unified_sse(
@@ -593,6 +665,31 @@ async fn pump_unified_sse(
         None => BudgetOutcome::SettledEstimated,
     };
     reconcile_budgets(&ctx.pool, &ctx.reservations, outcome).await;
+    spawn_record_request_log(
+        ctx.pool.clone(),
+        GatewayRequestLogEntry {
+            organization_id: ctx.organization_id,
+            application_id: ctx.application_id,
+            environment_id: Some(ctx.environment_id),
+            api_key_id: Some(ctx.key_id),
+            provider_connection_id: Some(ctx.connection_id),
+            request_id: ctx.ids.request_id,
+            correlation_id: ctx.ids.correlation_id,
+            provider_slug: ctx.provider_slug.clone(),
+            application_slug: ctx.application_slug.clone(),
+            mode: "unified",
+            method: "POST".to_owned(),
+            route_path: "/v1/chat/completions".to_owned(),
+            template_name: None,
+            http_status: if stream_completed { 200 } else { 502 },
+            upstream_status: Some(ctx.upstream_status),
+            success: stream_completed,
+            error_code: (!stream_completed).then(|| "STREAM_INCOMPLETE".to_owned()),
+            failure_reason: (!stream_completed)
+                .then(|| "Unified chat stream did not finish cleanly".to_owned()),
+            latency_ms: i32::try_from(ctx.call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
+        },
+    );
     if stream_completed {
         log_stream_completion(&ctx, latest_usage.as_ref());
     }

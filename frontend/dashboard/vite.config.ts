@@ -54,6 +54,11 @@ function managementApi(): ProxyOptions {
   };
 }
 
+const allowedHosts = process.env.APIMAN_DASHBOARD_ALLOWED_HOSTS
+  ?.split(",")
+  .map((host) => host.trim())
+  .filter(Boolean);
+
 const proxy = {
   "^/status/gateway$": readiness("gateway", 2008),
   "^/status/management-api$": readiness("management-api", 3008),
@@ -67,7 +72,15 @@ export default defineConfig({
     port: 1008,
     strictPort: true,
     cors: false,
+    ...(allowedHosts?.length ? { allowedHosts } : {}),
     proxy,
   },
-  preview: { port: 1008, strictPort: true, cors: false, proxy },
+  preview: {
+    host: "0.0.0.0",
+    port: 1008,
+    strictPort: true,
+    cors: false,
+    ...(allowedHosts?.length ? { allowedHosts } : {}),
+    proxy,
+  },
 });

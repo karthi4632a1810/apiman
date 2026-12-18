@@ -6,6 +6,12 @@ APIMAN aims to let applications call providers with organization-issued keys whi
 
 See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verification steps](docs/development/local-setup.md).
 
+## WhatsApp applications
+
+Open **WATI Apps** to create an application, browse APIs, set per-app operation limits, submit and select templates, and inspect individual calls. See [WATI setup, integration and upgrade steps](docs/api/wati.md). Updating an existing checkout requires rebuilding management and gateway together.
+
+Under **Overview → Application traffic**, select an application to compare gateway calls across providers. **Analytics** covers the whole organization. **WATI Apps → Analytics** lets you [compare API operations and inspect specific periods](docs/api/wati.md#call-analytics).
+
 ## Technology stack
 
 - **Backend:** Rust, Axum, Tokio, Tower and SQLx for PostgreSQL. Reqwest integration is planned.
@@ -31,12 +37,12 @@ See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verificati
 | Frontend dashboard | 1008 | 1008 |
 | Public API gateway | 2008 | 2008 |
 | Management backend API | 3008 | 3008 |
-| PostgreSQL | 5432 | 5432 |
-| DragonflyDB | 6379 | 6379 |
-| RabbitMQ | 5672 | 5672 |
-| RabbitMQ management UI | 15672 | 15672 |
-| ClickHouse HTTP | 8123 | 8123 |
-| ClickHouse native | 9000 | 9000 |
+| PostgreSQL | 4008 | 5432 |
+| DragonflyDB | 5008 | 6379 |
+| RabbitMQ | 6008 | 5672 |
+| RabbitMQ management UI | 7008 | 15672 |
+| ClickHouse HTTP | 8008 | 8123 |
+| ClickHouse native | 9008 | 9000 |
 
 ## Run locally with Docker
 
@@ -63,13 +69,13 @@ Open these local endpoints:
 - Dashboard: http://localhost:1008
 - Gateway health: http://localhost:2008/health/ready
 - Management API health: http://localhost:3008/health/ready
-- RabbitMQ management: http://localhost:15672
+- RabbitMQ management: http://localhost:7008
 
 Stop the stack with `docker compose down`. Persistent database data remains in Docker volumes.
 
 ## Run Rust services directly
 
-Start a development PostgreSQL instance with `docker compose up -d --wait postgres`. Configure `DATABASE_URL` in the management process environment for the database you want to migrate. Use `127.0.0.1:5432` for the local Compose instance. The `postgres` hostname in the example file works inside Compose. See [local setup](docs/development/local-setup.md#configuration). Run each binary in its own terminal.
+Start a development PostgreSQL instance with `docker compose up -d --wait postgres`. Configure `DATABASE_URL` in the management process environment for the database you want to migrate. Use `127.0.0.1:4008` (and `127.0.0.1:5008` for DragonflyDB) for the local Compose instance. The `postgres` hostname in the example file works inside Compose. See [local setup](docs/development/local-setup.md#configuration). Run each binary in its own terminal.
 
 ```bash
 GATEWAY_PORT=2008 cargo run --locked -p apiman-gateway
@@ -82,7 +88,7 @@ cargo run --locked -p apiman-usage-worker
 The current foundation includes the following components.
 
 - Rust workspace with separate gateway, management API and usage-worker packages.
-- Axum health endpoints and tracing. Management readiness checks PostgreSQL and the latest migration; gateway readiness checks PostgreSQL schema version 7+ and DragonflyDB connectivity without running migrations.
+- Axum health endpoints and tracing. Management readiness checks PostgreSQL and the latest migration; gateway readiness checks PostgreSQL schema version 9+ and DragonflyDB connectivity without running migrations.
 - Locked Rust and dashboard dependency graphs with CI checks.
 - [PostgreSQL migrations](docs/database/schema.md) with isolated tests for route/connection ownership and identity constraints. Run `database/tests/run.sh` to verify them. The management API embeds and applies them automatically.
 - Operator-only `bootstrap-admin` CLI, Argon2id password hashing, SHA-256 hashed PostgreSQL sessions, `HttpOnly` cookie + HMAC CSRF protection, per-email/IP login throttling, transactional audit logging and separate platform/organization RBAC.

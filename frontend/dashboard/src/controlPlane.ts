@@ -41,9 +41,84 @@ export type ApplicationSummary = {
   description: string | null;
   status: "active" | "suspended" | "archived";
   activeKeyCount: number;
+  hasPassword: boolean;
+  serviceCount: number;
   environments: EnvironmentSummary[];
   createdAt: string;
   updatedAt: string;
+};
+
+export type AppServiceRateLimit = {
+  policyId: string;
+  requestsPerSecond: number | null;
+  requestsPerMinute: number | null;
+  requestsPerHour: number | null;
+  dailyRequestLimit: number | null;
+  monthlyRequestLimit: number | null;
+  status: "active" | "disabled";
+};
+
+export type ApplicationServiceItem = {
+  id: string;
+  applicationId: string;
+  providerId: string;
+  providerSlug: string;
+  providerName: string;
+  category: string;
+  providerConnectionId: string | null;
+  connectionName: string | null;
+  connectionStatus: string | null;
+  gatewayPathPrefix: string;
+  totalCalls: number;
+  successCalls: number;
+  failedCalls: number;
+  rateLimit: AppServiceRateLimit | null;
+  createdAt: string;
+};
+
+export type OrgServiceSummary = {
+  id: string;
+  slug: string;
+  displayName: string;
+  category: string;
+  defaultBaseUrl: string | null;
+  status: "active" | "disabled";
+  connectionName: string | null;
+  connectionStatus: string | null;
+  applicationCount: number;
+  totalCalls: number;
+  successCalls: number;
+  failedCalls: number;
+};
+
+export type ServiceApplicationUsageItem = {
+  id: string;
+  applicationId: string;
+  applicationName: string;
+  applicationSlug: string;
+  applicationStatus: "active" | "suspended" | "archived";
+  providerId: string;
+  providerSlug: string;
+  providerName: string;
+  providerConnectionId: string | null;
+  connectionName: string | null;
+  connectionStatus: string | null;
+  hasPasswordKey: boolean;
+  lastUsedAt: string | null;
+  gatewayPathPrefix: string;
+  totalCalls: number;
+  successCalls: number;
+  failedCalls: number;
+  rateLimit: AppServiceRateLimit | null;
+  createdAt: string;
+};
+
+export type UpsertRateLimitInput = {
+  requestsPerSecond?: number | null;
+  requestsPerMinute?: number | null;
+  requestsPerHour?: number | null;
+  dailyRequestLimit?: number | null;
+  monthlyRequestLimit?: number | null;
 };
 
 export type ApiKeySummary = {
@@ -74,6 +149,17 @@ export type RotatedKeyPayload = {
   secret: string;
 };
 
+export type AuditCategory =
+  | "menu"
+  | "service"
+  | "application"
+  | "action"
+  | "presence"
+  | "policy"
+  | "auth";
+
+export type AuditMenu = "overview" | "applications" | "services" | "analytics" | "audit";
+
 export type AuditLogItem = {
   id: number;
   organizationId: string | null;
@@ -85,8 +171,69 @@ export type AuditLogItem = {
   resourceId: string | null;
   requestId: string | null;
   correlationId: string | null;
+  category: string;
+  menu: string | null;
+  serviceSlug: string | null;
+  applicationId: string | null;
+  applicationName: string | null;
+  tabState: "live" | "inactive" | null;
+  durationSeconds: number | null;
   metadata: Record<string, unknown>;
   createdAt: string;
+};
+
+export type ActivePresenceItem = {
+  sessionId: string;
+  userId: string;
+  actorEmail: string | null;
+  actorDisplayName: string | null;
+  currentMenu: string;
+  menuEnteredAt: string;
+  menuElapsedSeconds: number;
+  tabState: "live" | "inactive";
+  effectiveTabState: "live" | "inactive";
+  stateChangedAt: string;
+  stateElapsedSeconds: number;
+  liveSecondsTotal: number;
+  inactiveSecondsTotal: number;
+  currentServiceSlug: string | null;
+  currentApplicationId: string | null;
+  currentApplicationName: string | null;
+  lastHeartbeatAt: string;
+};
+
+export type MenuTimeSummary = {
+  menu: string;
+  totalSeconds: number;
+  visits: number;
+};
+
+export type CategoryCountItem = {
+  category: string;
+  count: number;
+};
+
+export type AuditActivitySummary = {
+  presence: ActivePresenceItem[];
+  menuTotals: MenuTimeSummary[];
+  categoryCounts: CategoryCountItem[];
+};
+
+export type AuditActivityInput = {
+  eventType:
+    | "menu_enter"
+    | "service_open"
+    | "app_open"
+    | "action_click"
+    | "tab_state"
+    | "heartbeat"
+    | "session_end";
+  menu: AuditMenu;
+  tabState?: "live" | "inactive";
+  serviceSlug?: string;
+  applicationId?: string;
+  actionLabel?: string;
+  detail?: Record<string, string | number | boolean | null>;
 };
 
 export type AuditLogPage = {
@@ -126,7 +273,7 @@ function mapControlErrorMessage(code: ControlErrorCode): string {
     case "CSRF_REJECTED":
       return "Request verification failed. Reload the page and try again.";
     case "CONFLICT":
-      return "That change conflicts with the existing record state.";
+      return "That name or identifier already exists. Use a different name or add a suffix (e.g. -2).";
     case "NOT_FOUND":
       return "The requested resource was not found.";
     case "RATE_LIMITED":
@@ -277,6 +424,10 @@ function parseEnvironment(raw: unknown): EnvironmentSummary | undefined {
   return { id, applicationId, name, status, createdAt, updatedAt };
 }
 
+function asNullableNum(v: unknown): number | null | undefined {
+  return v === null ? null : typeof v === "number" ? v : undefined;
+}
+
 function parseApplication(raw: unknown): ApplicationSummary | undefined {
   const o = asObj(raw);
   if (!o) return undefined;
@@ -287,6 +438,8 @@ function parseApplication(raw: unknown): ApplicationSummary | undefined {
   const description = asNullableStr(o.description);
   const status = asStr(o.status) as ApplicationSummary["status"] | undefined;
   const activeKeyCount = typeof o.active_key_count === "number" ? o.active_key_count : undefined;
+  const hasPassword = typeof o.has_password === "boolean" ? o.has_password : false;
+  const serviceCount = typeof o.service_count === "number" ? o.service_count : 0;
   const createdAt = asStr(o.created_at);
   const updatedAt = asStr(o.updated_at);
   if (
@@ -317,9 +470,100 @@ function parseApplication(raw: unknown): ApplicationSummary | undefined {
     description,
     status,
     activeKeyCount,
+    hasPassword,
+    serviceCount,
     environments,
     createdAt,
     updatedAt,
+  };
+}
+
+function parseAppServiceRateLimit(raw: unknown): AppServiceRateLimit | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  const o = asObj(raw);
+  if (!o) return undefined;
+  const policyId = asStr(o.policy_id);
+  const requestsPerSecond = asNullableNum(o.requests_per_second);
+  const requestsPerMinute = asNullableNum(o.requests_per_minute);
+  const requestsPerHour = asNullableNum(o.requests_per_hour);
+  const dailyRequestLimit = asNullableNum(o.daily_request_limit);
+  const monthlyRequestLimit = asNullableNum(o.monthly_request_limit);
+  const status = asStr(o.status) as AppServiceRateLimit["status"] | undefined;
+  if (
+    !policyId ||
+    requestsPerSecond === undefined ||
+    requestsPerMinute === undefined ||
+    requestsPerHour === undefined ||
+    dailyRequestLimit === undefined ||
+    monthlyRequestLimit === undefined ||
+    (status !== "active" && status !== "disabled")
+  ) {
+    return undefined;
+  }
+  return {
+    policyId,
+    requestsPerSecond,
+    requestsPerMinute,
+    requestsPerHour,
+    dailyRequestLimit,
+    monthlyRequestLimit,
+    status,
+  };
+}
+
+function parseApplicationService(raw: unknown): ApplicationServiceItem | undefined {
+  const o = asObj(raw);
+  if (!o) return undefined;
+  const id = asStr(o.id);
+  const applicationId = asStr(o.application_id);
+  const providerId = asStr(o.provider_id);
+  const providerSlug = asStr(o.provider_slug);
+  const providerName = asStr(o.provider_name);
+  const category = asStr(o.category);
+  const providerConnectionId = asNullableStr(o.provider_connection_id);
+  const connectionName = asNullableStr(o.connection_name);
+  const connectionStatus = asNullableStr(o.connection_status);
+  const gatewayPathPrefix = asStr(o.gateway_path_prefix);
+  const totalCalls = typeof o.total_calls === "number" ? o.total_calls : undefined;
+  const successCalls = typeof o.success_calls === "number" ? o.success_calls : undefined;
+  const failedCalls = typeof o.failed_calls === "number" ? o.failed_calls : undefined;
+  const rateLimit = parseAppServiceRateLimit(o.rate_limit);
+  const createdAt = asStr(o.created_at);
+  if (
+    !id ||
+    !applicationId ||
+    !providerId ||
+    !providerSlug ||
+    !providerName ||
+    !category ||
+    providerConnectionId === undefined ||
+    connectionName === undefined ||
+    connectionStatus === undefined ||
+    !gatewayPathPrefix ||
+    totalCalls === undefined ||
+    successCalls === undefined ||
+    failedCalls === undefined ||
+    rateLimit === undefined ||
+    !createdAt
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    applicationId,
+    providerId,
+    providerSlug,
+    providerName,
+    category,
+    providerConnectionId,
+    connectionName,
+    connectionStatus,
+    gatewayPathPrefix,
+    totalCalls,
+    successCalls,
+    failedCalls,
+    rateLimit,
+    createdAt,
   };
 }
 
@@ -474,6 +718,17 @@ function parseAuditLog(raw: unknown): AuditLogItem | undefined {
   ) {
     return undefined;
   }
+  const category = asStr(o.category) ?? "action";
+  const menu = o.menu === undefined ? null : asNullableStr(o.menu) ?? null;
+  const serviceSlug = o.service_slug === undefined ? null : asNullableStr(o.service_slug) ?? null;
+  const applicationId =
+    o.application_id === undefined ? null : asNullableStr(o.application_id) ?? null;
+  const applicationName =
+    o.application_name === undefined ? null : asNullableStr(o.application_name) ?? null;
+  const tabState =
+    o.tab_state === "live" || o.tab_state === "inactive" ? o.tab_state : null;
+  const durationSeconds =
+    typeof o.duration_seconds === "number" ? o.duration_seconds : null;
   return {
     id,
     organizationId,
@@ -485,6 +740,13 @@ function parseAuditLog(raw: unknown): AuditLogItem | undefined {
     resourceId,
     requestId,
     correlationId,
+    category,
+    menu,
+    serviceSlug,
+    applicationId,
+    applicationName,
+    tabState,
+    durationSeconds,
     metadata,
     createdAt,
   };
@@ -558,9 +820,10 @@ export async function updateMember(
 
 export async function listApplications(
   organizationId: string,
+  options?: { trash?: boolean },
 ): Promise<ControlResult<ApplicationSummary[]>> {
   return requestJson(
-    `/api/v1/organizations/${organizationId}/applications`,
+    `/api/v1/organizations/${organizationId}/applications${options?.trash ? "?trash=true" : ""}`,
     { method: "GET" },
     (raw) => {
       const o = asObj(raw);
@@ -578,7 +841,13 @@ export async function listApplications(
 
 export async function createApplication(
   organizationId: string,
-  input: { name: string; slug: string; description?: string },
+  input: {
+    name: string;
+    slug?: string;
+    description?: string;
+    password?: string;
+    serviceProviderIds?: string[];
+  },
   csrfToken: string,
 ): Promise<ControlResult<ApplicationSummary>> {
   return requestJson(
@@ -587,13 +856,182 @@ export async function createApplication(
       method: "POST",
       body: JSON.stringify({
         name: input.name,
-        slug: input.slug,
+        ...(input.slug ? { slug: input.slug } : {}),
         ...(input.description ? { description: input.description } : {}),
+        ...(input.password ? { password: input.password } : {}),
+        ...(input.serviceProviderIds ? { service_provider_ids: input.serviceProviderIds } : {}),
       }),
     },
     parseApplication,
     csrfToken,
   );
+}
+
+export async function deleteApplication(
+  organizationId: string,
+  applicationId: string,
+  csrfToken: string,
+): Promise<ControlResult<{ id: string; deleted: boolean }>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/applications/${applicationId}`,
+    { method: "DELETE" },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o) return undefined;
+      const id = asStr(o.id);
+      const deleted = typeof o.deleted === "boolean" ? o.deleted : undefined;
+      return id && deleted !== undefined ? { id, deleted } : undefined;
+    },
+    csrfToken,
+  );
+}
+
+export async function restoreApplication(
+  organizationId: string,
+  applicationId: string,
+  csrfToken: string,
+): Promise<ControlResult<{ id: string; restored: boolean }>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/applications/${applicationId}/restore`,
+    { method: "POST" },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o) return undefined;
+      const id = asStr(o.id);
+      const restored = typeof o.restored === "boolean" ? o.restored : undefined;
+      return id && restored !== undefined ? { id, restored } : undefined;
+    },
+    csrfToken,
+  );
+}
+
+export async function updateApplicationPassword(
+  organizationId: string,
+  applicationId: string,
+  password: string,
+  csrfToken: string,
+): Promise<ControlResult<{ applicationId: string; updated: boolean }>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/applications/${applicationId}/password`,
+    {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o) return undefined;
+      const appId = asStr(o.application_id);
+      const updated = typeof o.updated === "boolean" ? o.updated : undefined;
+      return appId && updated !== undefined ? { applicationId: appId, updated } : undefined;
+    },
+    csrfToken,
+  );
+}
+
+export async function listApplicationServices(
+  organizationId: string,
+  applicationId: string,
+): Promise<ControlResult<ApplicationServiceItem[]>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/applications/${applicationId}/services`,
+    { method: "GET" },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o || !Array.isArray(o.items)) return undefined;
+      const items: ApplicationServiceItem[] = [];
+      for (const item of o.items) {
+        const parsed = parseApplicationService(item);
+        if (!parsed) return undefined;
+        items.push(parsed);
+      }
+      return items;
+    },
+  );
+}
+
+export async function setApplicationServices(
+  organizationId: string,
+  applicationId: string,
+  providerIds: string[],
+  csrfToken: string,
+): Promise<ControlResult<ApplicationServiceItem[]>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/applications/${applicationId}/services`,
+    { method: "PUT", body: JSON.stringify({ provider_ids: providerIds }) },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o || !Array.isArray(o.items)) return undefined;
+      const items: ApplicationServiceItem[] = [];
+      for (const item of o.items) {
+        const parsed = parseApplicationService(item);
+        if (!parsed) return undefined;
+        items.push(parsed);
+      }
+      return items;
+    },
+    csrfToken,
+  );
+}
+
+export async function upsertAppServiceRateLimit(
+  organizationId: string,
+  applicationServiceId: string,
+  input: UpsertRateLimitInput,
+  csrfToken: string,
+): Promise<ControlResult<AppServiceRateLimit>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/usage-policies/application_service/${applicationServiceId}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        requests_per_second: input.requestsPerSecond ?? null,
+        requests_per_minute: input.requestsPerMinute ?? null,
+        requests_per_hour: input.requestsPerHour ?? null,
+        daily_request_limit: input.dailyRequestLimit ?? null,
+        monthly_request_limit: input.monthlyRequestLimit ?? null,
+      }),
+    },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o) return undefined;
+      return parseAppServiceRateLimit({ ...o, policy_id: o.id }) ?? undefined;
+    },
+    csrfToken,
+  );
+}
+
+export async function deleteAppServiceRateLimit(
+  organizationId: string,
+  applicationServiceId: string,
+  csrfToken: string,
+): Promise<ControlResult<null>> {
+  const deadline = AbortSignal.timeout(8000);
+  const headers = new Headers();
+  const correlationId = globalThis.crypto?.randomUUID?.();
+  if (correlationId) headers.set("X-Correlation-ID", correlationId);
+  headers.set("X-CSRF-Token", csrfToken);
+
+  try {
+    const response = await fetch(
+      `/api/v1/organizations/${organizationId}/usage-policies/application_service/${applicationServiceId}`,
+      {
+        method: "DELETE",
+        headers,
+        cache: "no-store",
+        credentials: "same-origin",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal: deadline,
+      },
+    );
+    if (response.status === 204 || response.ok) {
+      return { ok: true, data: null };
+    }
+    return readControlFailure(response);
+  } catch {
+    const code: ControlErrorCode = deadline.aborted ? "TIMEOUT" : "SERVICE_UNAVAILABLE";
+    return { ok: false, code, message: mapControlErrorMessage(code) };
+  }
 }
 
 export async function createEnvironment(
@@ -711,10 +1149,26 @@ export async function revokeApiKey(
 
 export async function listAuditLogs(
   organizationId: string,
-  filters: { action?: string; beforeId?: number; limit?: number } = {},
+  filters: {
+    action?: string;
+    category?: string;
+    menu?: string;
+    serviceSlug?: string;
+    applicationId?: string;
+    tabState?: "live" | "inactive";
+    search?: string;
+    beforeId?: number;
+    limit?: number;
+  } = {},
 ): Promise<ControlResult<AuditLogPage>> {
   const params = new URLSearchParams();
   if (filters.action) params.set("action", filters.action);
+  if (filters.category) params.set("category", filters.category);
+  if (filters.menu) params.set("menu", filters.menu);
+  if (filters.serviceSlug) params.set("service_slug", filters.serviceSlug);
+  if (filters.applicationId) params.set("application_id", filters.applicationId);
+  if (filters.tabState) params.set("tab_state", filters.tabState);
+  if (filters.search) params.set("search", filters.search);
   if (filters.beforeId) params.set("before_id", String(filters.beforeId));
   if (filters.limit) params.set("limit", String(filters.limit));
   const qs = params.toString();
@@ -742,4 +1196,333 @@ export async function listAuditLogs(
   );
 }
 
+function buildAuditActivityBody(input: AuditActivityInput): string {
+  return JSON.stringify({
+    event_type: input.eventType,
+    menu: input.menu,
+    ...(input.tabState ? { tab_state: input.tabState } : {}),
+    ...(input.serviceSlug ? { service_slug: input.serviceSlug } : {}),
+    ...(input.applicationId ? { application_id: input.applicationId } : {}),
+    ...(input.actionLabel ? { action_label: input.actionLabel } : {}),
+    ...(input.detail ? { detail: input.detail } : {}),
+  });
+}
+
+export async function recordAuditActivity(
+  organizationId: string,
+  input: AuditActivityInput,
+  csrfToken: string,
+): Promise<ControlResult<{ recorded: boolean; eventsWritten: number }>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/audit-activity`,
+    {
+      method: "POST",
+      body: buildAuditActivityBody(input),
+    },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o || typeof o.recorded !== "boolean" || typeof o.events_written !== "number") {
+        return undefined;
+      }
+      return { recorded: o.recorded, eventsWritten: o.events_written };
+    },
+    csrfToken,
+  );
+}
+
+export function sendAuditActivityKeepalive(
+  organizationId: string,
+  input: AuditActivityInput,
+  csrfToken: string,
+): void {
+  try {
+    void fetch(`/api/v1/organizations/${organizationId}/audit-activity`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+      },
+      body: buildAuditActivityBody(input),
+      credentials: "same-origin",
+      keepalive: true,
+    });
+  } catch {
+    /* ignore unload network cancellation */
+  }
+}
+
+export async function getAuditActivitySummary(
+  organizationId: string,
+): Promise<ControlResult<AuditActivitySummary>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/audit-activity`,
+    { method: "GET" },
+    (raw) => {
+      const o = asObj(raw);
+      if (
+        !o ||
+        !Array.isArray(o.presence) ||
+        !Array.isArray(o.menu_totals) ||
+        !Array.isArray(o.category_counts)
+      ) {
+        return undefined;
+      }
+      const presence: ActivePresenceItem[] = [];
+      for (const item of o.presence) {
+        const p = asObj(item);
+        if (!p) return undefined;
+        const sessionId = asStr(p.session_id);
+        const userId = asStr(p.user_id);
+        const actorEmail = asNullableStr(p.actor_email);
+        const actorDisplayName = asNullableStr(p.actor_display_name);
+        const currentMenu = asStr(p.current_menu);
+        const menuEnteredAt = asStr(p.menu_entered_at);
+        const menuElapsedSeconds =
+          typeof p.menu_elapsed_seconds === "number" ? p.menu_elapsed_seconds : undefined;
+        const tabState = p.tab_state === "live" || p.tab_state === "inactive" ? p.tab_state : undefined;
+        const effectiveTabState =
+          p.effective_tab_state === "live" || p.effective_tab_state === "inactive"
+            ? p.effective_tab_state
+            : undefined;
+        const stateChangedAt = asStr(p.state_changed_at);
+        const stateElapsedSeconds =
+          typeof p.state_elapsed_seconds === "number" ? p.state_elapsed_seconds : undefined;
+        const liveSecondsTotal =
+          typeof p.live_seconds_total === "number" ? p.live_seconds_total : undefined;
+        const inactiveSecondsTotal =
+          typeof p.inactive_seconds_total === "number" ? p.inactive_seconds_total : undefined;
+        const currentServiceSlug = asNullableStr(p.current_service_slug);
+        const currentApplicationId = asNullableStr(p.current_application_id);
+        const currentApplicationName = asNullableStr(p.current_application_name);
+        const lastHeartbeatAt = asStr(p.last_heartbeat_at);
+        if (
+          !sessionId ||
+          !userId ||
+          actorEmail === undefined ||
+          actorDisplayName === undefined ||
+          !currentMenu ||
+          !menuEnteredAt ||
+          menuElapsedSeconds === undefined ||
+          !tabState ||
+          !effectiveTabState ||
+          !stateChangedAt ||
+          stateElapsedSeconds === undefined ||
+          liveSecondsTotal === undefined ||
+          inactiveSecondsTotal === undefined ||
+          currentServiceSlug === undefined ||
+          currentApplicationId === undefined ||
+          currentApplicationName === undefined ||
+          !lastHeartbeatAt
+        ) {
+          return undefined;
+        }
+        presence.push({
+          sessionId,
+          userId,
+          actorEmail,
+          actorDisplayName,
+          currentMenu,
+          menuEnteredAt,
+          menuElapsedSeconds,
+          tabState,
+          effectiveTabState,
+          stateChangedAt,
+          stateElapsedSeconds,
+          liveSecondsTotal,
+          inactiveSecondsTotal,
+          currentServiceSlug,
+          currentApplicationId,
+          currentApplicationName,
+          lastHeartbeatAt,
+        });
+      }
+      const menuTotals: MenuTimeSummary[] = [];
+      for (const item of o.menu_totals) {
+        const m = asObj(item);
+        if (
+          !m ||
+          !asStr(m.menu) ||
+          typeof m.total_seconds !== "number" ||
+          typeof m.visits !== "number"
+        ) {
+          return undefined;
+        }
+        menuTotals.push({
+          menu: asStr(m.menu)!,
+          totalSeconds: m.total_seconds,
+          visits: m.visits,
+        });
+      }
+      const categoryCounts: CategoryCountItem[] = [];
+      for (const item of o.category_counts) {
+        const c = asObj(item);
+        if (!c || !asStr(c.category) || typeof c.count !== "number") {
+          return undefined;
+        }
+        categoryCounts.push({
+          category: asStr(c.category)!,
+          count: c.count,
+        });
+      }
+      return { presence, menuTotals, categoryCounts };
+    },
+  );
+}
+
 export type { AuthFailure };
+
+function parseOrgService(raw: unknown): OrgServiceSummary | undefined {
+  const o = asObj(raw);
+  if (!o) return undefined;
+  const id = asStr(o.id);
+  const slug = asStr(o.slug);
+  const displayName = asStr(o.display_name);
+  const category = asStr(o.category);
+  const defaultBaseUrl = asNullableStr(o.default_base_url);
+  const status = asStr(o.status) as OrgServiceSummary["status"] | undefined;
+  const connectionName = asNullableStr(o.connection_name);
+  const connectionStatus = asNullableStr(o.connection_status);
+  const applicationCount = typeof o.application_count === "number" ? o.application_count : undefined;
+  const totalCalls = typeof o.total_calls === "number" ? o.total_calls : undefined;
+  const successCalls = typeof o.success_calls === "number" ? o.success_calls : undefined;
+  const failedCalls = typeof o.failed_calls === "number" ? o.failed_calls : undefined;
+  if (
+    !id ||
+    !slug ||
+    !displayName ||
+    !category ||
+    defaultBaseUrl === undefined ||
+    (status !== "active" && status !== "disabled") ||
+    connectionName === undefined ||
+    connectionStatus === undefined ||
+    applicationCount === undefined ||
+    totalCalls === undefined ||
+    successCalls === undefined ||
+    failedCalls === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    slug,
+    displayName,
+    category,
+    defaultBaseUrl,
+    status,
+    connectionName,
+    connectionStatus,
+    applicationCount,
+    totalCalls,
+    successCalls,
+    failedCalls,
+  };
+}
+
+function parseServiceApplicationUsage(raw: unknown): ServiceApplicationUsageItem | undefined {
+  const o = asObj(raw);
+  if (!o) return undefined;
+  const id = asStr(o.id);
+  const applicationId = asStr(o.application_id);
+  const applicationName = asStr(o.application_name);
+  const applicationSlug = asStr(o.application_slug);
+  const applicationStatus = asStr(o.application_status) as
+    | ServiceApplicationUsageItem["applicationStatus"]
+    | undefined;
+  const providerId = asStr(o.provider_id);
+  const providerSlug = asStr(o.provider_slug);
+  const providerName = asStr(o.provider_name);
+  const gatewayPathPrefix = asStr(o.gateway_path_prefix);
+  const totalCalls = typeof o.total_calls === "number" ? o.total_calls : undefined;
+  const successCalls = typeof o.success_calls === "number" ? o.success_calls : undefined;
+  const failedCalls = typeof o.failed_calls === "number" ? o.failed_calls : undefined;
+  const rateLimit = parseAppServiceRateLimit(o.rate_limit);
+  const createdAt = asStr(o.created_at);
+  if (
+    !id ||
+    !applicationId ||
+    !applicationName ||
+    !applicationSlug ||
+    !applicationStatus ||
+    !providerId ||
+    !providerSlug ||
+    !providerName ||
+    !gatewayPathPrefix ||
+    totalCalls === undefined ||
+    successCalls === undefined ||
+    failedCalls === undefined ||
+    rateLimit === undefined ||
+    !createdAt
+  ) {
+    return undefined;
+  }
+  const providerConnectionId =
+    o.provider_connection_id === undefined ? null : asNullableStr(o.provider_connection_id) ?? null;
+  const connectionName =
+    o.connection_name === undefined ? null : asNullableStr(o.connection_name) ?? null;
+  const connectionStatus =
+    o.connection_status === undefined ? null : asNullableStr(o.connection_status) ?? null;
+  const hasPasswordKey = typeof o.has_password_key === "boolean" ? o.has_password_key : true;
+  const lastUsedAt = o.last_used_at === undefined ? null : asNullableStr(o.last_used_at) ?? null;
+  return {
+    id,
+    applicationId,
+    applicationName,
+    applicationSlug,
+    applicationStatus,
+    providerId,
+    providerSlug,
+    providerName,
+    providerConnectionId,
+    connectionName,
+    connectionStatus,
+    hasPasswordKey,
+    lastUsedAt,
+    gatewayPathPrefix,
+    totalCalls,
+    successCalls,
+    failedCalls,
+    rateLimit,
+    createdAt,
+  };
+}
+
+export async function listOrganizationServices(
+  organizationId: string,
+): Promise<ControlResult<OrgServiceSummary[]>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/services`,
+    { method: "GET" },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o || !Array.isArray(o.items)) return undefined;
+      const items: OrgServiceSummary[] = [];
+      for (const item of o.items) {
+        const parsed = parseOrgService(item);
+        if (!parsed) return undefined;
+        items.push(parsed);
+      }
+      return items;
+    },
+  );
+}
+
+export async function listServiceApplications(
+  organizationId: string,
+  serviceId: string,
+): Promise<ControlResult<ServiceApplicationUsageItem[]>> {
+  return requestJson(
+    `/api/v1/organizations/${organizationId}/services/${serviceId}/applications`,
+    { method: "GET" },
+    (raw) => {
+      const o = asObj(raw);
+      if (!o || !Array.isArray(o.items)) return undefined;
+      const items: ServiceApplicationUsageItem[] = [];
+      for (const item of o.items) {
+        const parsed = parseServiceApplicationUsage(item);
+        if (!parsed) return undefined;
+        items.push(parsed);
+      }
+      return items;
+    },
+  );
+}

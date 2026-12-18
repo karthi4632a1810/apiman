@@ -1,2 +1,31 @@
 <!doctype html>
-<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="theme-color" content="#090d18"/><meta name="description" content="APIMAN API management dashboard"/><title>APIMAN Console</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<!-- Keep the whole document available for circular reveals when React isolates the trigger. -->
+<html lang="en" data-theme="dark" style="view-transition-name: root">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#06080f" />
+    <meta name="description" content="APIMAN API management dashboard" />
+    <link rel="icon" type="image/png" href="/src/assets/icon.png" />
+    <link rel="apple-touch-icon" href="/src/assets/icon.png" />
+    <title>APIMAN Console</title>
+    <script>
+      // Resolve the palette before the first paint, even if storage is disabled.
+      (() => {
+        let theme;
+        try {
+          theme = localStorage.getItem("apiman-theme");
+        } catch {}
+        if (theme !== "light" && theme !== "dark") {
+          theme = window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        }
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#eef1f8" : "#06080f";
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
