@@ -575,6 +575,22 @@ html[data-theme="light"] .workspace-nav button.active svg {
 /* ----------------------------------------------------------- sections ----- */
 .cp-section { padding-top: 8px; }
 .cp-intro { padding: 20px 0 18px; }
+.cp-intro-back { display: flex; align-items: flex-start; gap: 14px; min-width: 0; }
+.cp-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  min-height: 36px;
+  margin-top: 2px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--text-dim);
+}
+.cp-back-btn:hover { color: var(--text); background: var(--panel-hover); }
 .cp-lead { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .cp-alert { margin-bottom: 18px; }
 .cp-grid { display: grid; grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.55fr); gap: 20px; align-items: start; }

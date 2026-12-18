@@ -246,6 +246,7 @@ type Props = {
   expire: () => void;
   application?: { applicationId: string; name: string };
   initial?: WindowSelection;
+  initialProvider?: string;
   watiCatalog?: Operation[];
   apps?: ApplicationSummary[];
   shared?: boolean;
@@ -259,6 +260,7 @@ export function CallAnalytics({
   expire,
   application,
   initial,
+  initialProvider,
   watiCatalog,
   apps,
   shared,
@@ -268,7 +270,7 @@ export function CallAnalytics({
 }: Props) {
   const wati = !!watiCatalog;
   const [app, setApp] = useState(application?.applicationId ?? "");
-  const [provider, setProvider] = useState(wati ? "wati" : "");
+  const [provider, setProvider] = useState(wati ? "wati" : (initialProvider ?? ""));
   const [operation, setOperation] = useState<Operation>();
   const [watiSent, setWatiSent] = useState(true);
   const [watiWebhook, setWatiWebhook] = useState(true);

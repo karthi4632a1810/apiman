@@ -279,6 +279,7 @@ export default function App() {
                 admin={adminMode}
                 onSessionInvalid={auth.handleSessionExpired}
                 onTrack={track}
+                onServiceThemeChange={(slug) => setTabTheme("applications", slug)}
               />
             </div>
           )}

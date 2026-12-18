@@ -29,11 +29,13 @@ import {
   deleteApplication,
   getAuditActivitySummary,
   listApplications,
+  listApplicationServices,
   listAuditLogs,
   listMembers,
   listOrganizationServices,
   updateApplicationPassword,
   updateMember,
+  type ApplicationServiceItem,
   type ApplicationSummary,
   type AuditActivitySummary,
   type AuditLogItem,
@@ -41,6 +43,7 @@ import {
   type MemberItem,
   type OrgServiceSummary,
 } from "./controlPlane";
+import { ServiceAppWorkspace, type ServiceAppTarget } from "./ServiceAppWorkspace";
 import {
   isAllowedProviderSlug,
   listProviderConnections,
@@ -62,6 +65,33 @@ function ErrorBanner({ failure }: { failure: ControlFailure | null }) {
   );
 }
 
+function toAppServiceTarget(
+  app: ApplicationSummary,
+  svc: ApplicationServiceItem,
+): ServiceAppTarget {
+  return {
+    assignmentId: svc.id,
+    applicationId: app.id,
+    applicationName: app.name,
+    applicationSlug: app.slug,
+    applicationStatus: app.status,
+    hasPasswordKey: app.hasPassword,
+    lastUsedAt: null,
+    providerId: svc.providerId,
+    providerSlug: svc.providerSlug,
+    providerName: svc.providerName,
+    providerConnectionId: svc.providerConnectionId,
+    connectionName: svc.connectionName,
+    connectionStatus: svc.connectionStatus,
+    gatewayPathPrefix: svc.gatewayPathPrefix,
+    totalCalls: svc.totalCalls,
+    successCalls: svc.successCalls,
+    failedCalls: svc.failedCalls,
+    rateLimit: svc.rateLimit,
+    createdAt: svc.createdAt,
+  };
+}
+
 export function ApplicationsView({
   session,
   activeOrg,
@@ -69,6 +99,7 @@ export function ApplicationsView({
   admin = false,
   onSessionInvalid,
   onTrack,
+  onServiceThemeChange,
 }: {
   session: AuthSession;
   activeOrg: OrganizationMembership;
@@ -76,6 +107,7 @@ export function ApplicationsView({
   admin?: boolean;
   onSessionInvalid: () => void;
   onTrack?: AuditTrackFn;
+  onServiceThemeChange?: (serviceSlug: string) => void;
 }) {
   const [apps, setApps] = useState<ApplicationSummary[]>([]);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
@@ -96,6 +128,11 @@ export function ApplicationsView({
   const [showNewPwd, setShowNewPwd] = useState(false);
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [openedService, setOpenedService] = useState<ApplicationServiceItem | null>(null);
+  const [refreshingService, setRefreshingService] = useState(false);
+  const [workspaceThemeSlug, setWorkspaceThemeSlug] = useState<string | null>(null);
+  const workspaceHeadingRef = useRef<HTMLHeadingElement>(null);
+  const returnToRef = useRef<{ row: string; y: number } | null>(null);
 
   const canManageApps = activeOrg.permissions.includes("applications:manage");
   const canManageKeys = activeOrg.permissions.includes("api_keys:manage");
@@ -161,7 +198,47 @@ export function ApplicationsView({
     setNewPassword("");
     setShowNewPwd(false);
     setPasswordError(null);
+    setOpenedService(null);
+    setWorkspaceThemeSlug(null);
+    returnToRef.current = null;
   }, [selectedApp?.id]);
+
+  useEffect(() => {
+    if (active) {
+      onServiceThemeChange?.(openedService ? (workspaceThemeSlug ?? openedService.providerSlug) : "");
+    }
+  }, [active, openedService, workspaceThemeSlug, onServiceThemeChange]);
+
+  useLayoutEffect(() => {
+    const origin = returnToRef.current;
+    if (!origin) return;
+    if (openedService) {
+      workspaceHeadingRef.current?.focus({ preventScroll: true });
+      if (workspaceHeadingRef.current && workspaceHeadingRef.current.getBoundingClientRect().top < 0) {
+        workspaceHeadingRef.current.scrollIntoView({ block: "start", behavior: "instant" });
+      }
+    } else {
+      window.scrollTo({ top: origin.y, behavior: "instant" });
+      document.getElementById(origin.row)?.focus({ preventScroll: true });
+      returnToRef.current = null;
+    }
+  }, [openedService]);
+
+  const refreshOpenedService = useCallback(async () => {
+    if (!selectedApp || !openedService) return;
+    setRefreshingService(true);
+    const [, svcRes] = await Promise.all([
+      loadApps(),
+      listApplicationServices(activeOrg.organizationId, selectedApp.id),
+    ]);
+    setRefreshingService(false);
+    if (svcRes.ok) {
+      const updated = svcRes.data.find(
+        (s) => s.id === openedService.id || s.providerId === openedService.providerId,
+      );
+      if (updated) setOpenedService(updated);
+    }
+  }, [activeOrg.organizationId, loadApps, openedService, selectedApp]);
 
   async function handleCreateApp(event: FormEvent) {
     event.preventDefault();
@@ -268,19 +345,6 @@ export function ApplicationsView({
 
   return (
     <div className="cp-section">
-      <div className="intro cp-intro">
-        <div>
-          <h1>Applications</h1>
-          <p className="cp-lead">
-            Manage applications, service access, rate limits, and Bearer passwords for {activeOrg.organizationName}.
-          </p>
-        </div>
-        <button type="button" className="cp-secondary" onClick={() => void loadApps()} disabled={loading}>
-          <RefreshCw size={15} aria-hidden />
-          Refresh
-        </button>
-      </div>
-
       <ErrorBanner failure={failure} />
       {notice && (
         <div className="cp-success cp-alert" role="status">
@@ -289,7 +353,59 @@ export function ApplicationsView({
         </div>
       )}
 
-      <div className="cp-grid">
+      {selectedApp && openedService ? (
+        <ServiceAppWorkspace
+          session={session}
+          activeOrg={activeOrg}
+          target={toAppServiceTarget(selectedApp, openedService)}
+          backLabel={`Back to ${selectedApp.name}`}
+          auditMenu="applications"
+          refreshing={loading || refreshingService}
+          headingRef={workspaceHeadingRef}
+          appTransitionName={`app-${selectedApp.id}`}
+          serviceTransitionName={`app-service-title-${openedService.id}`}
+          onBack={() => {
+            onTrack?.({
+              eventType: "action_click",
+              menu: "applications",
+              serviceSlug: openedService.providerSlug,
+              applicationId: selectedApp.id,
+              actionLabel: `Back to ${selectedApp.name}`,
+            });
+            setWorkspaceThemeSlug(null);
+            changeView("drill", () => setOpenedService(null));
+          }}
+          onRefresh={() => {
+            onTrack?.({
+              eventType: "action_click",
+              menu: "applications",
+              serviceSlug: openedService.providerSlug,
+              applicationId: selectedApp.id,
+              actionLabel: `Refresh ${openedService.providerName} on ${selectedApp.name}`,
+            });
+            void refreshOpenedService();
+          }}
+          onFailure={handleFailure}
+          onSessionInvalid={onSessionInvalid}
+          onTrack={onTrack}
+          onServiceThemeChange={(slug) => setWorkspaceThemeSlug(slug)}
+        />
+      ) : (
+        <>
+          <div className="intro cp-intro">
+            <div>
+              <h1>Applications</h1>
+              <p className="cp-lead">
+                Manage applications, service access, rate limits, and Bearer passwords for {activeOrg.organizationName}.
+              </p>
+            </div>
+            <button type="button" className="cp-secondary" onClick={() => void loadApps()} disabled={loading}>
+              <RefreshCw size={15} aria-hidden />
+              Refresh
+            </button>
+          </div>
+
+          <div className="cp-grid">
         <aside className="cp-panel" aria-label="Applications">
           <div className="cp-panel-header">
             <h2>Applications</h2>
@@ -505,6 +621,18 @@ export function ApplicationsView({
                 canManageApps={canManageApps}
                 canManagePolicies={canManagePolicies}
                 onServicesChanged={loadApps}
+                onOpenService={(svc) => {
+                  returnToRef.current = { row: `open-service-${svc.id}`, y: window.scrollY };
+                  setWorkspaceThemeSlug(null);
+                  changeView("drill", () => setOpenedService(svc));
+                  onTrack?.({
+                    eventType: "app_open",
+                    menu: "applications",
+                    serviceSlug: svc.providerSlug,
+                    applicationId: selectedApp.id,
+                    actionLabel: `Opened ${svc.providerName} on ${selectedApp.name}`,
+                  });
+                }}
                 onFailure={handleFailure}
                 onTrack={onTrack}
                 active={active}
@@ -513,6 +641,8 @@ export function ApplicationsView({
           )}
         </section>
       </div>
+        </>
+      )}
     </div>
   );
 }

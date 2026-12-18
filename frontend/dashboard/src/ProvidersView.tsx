@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, CircleAlert, RefreshCw, Search, Settings } from "lucide-react";
+import { ChevronRight, CircleAlert, RefreshCw, Search, Settings } from "lucide-react";
 import { changeView, SharedElement } from "./viewTransition";
 import type { AuthSession, OrganizationMembership } from "./auth";
 import type { AuditTrackFn } from "./auditTracker";
@@ -10,34 +10,33 @@ import {
   type OrgServiceSummary,
   type ServiceApplicationUsageItem,
 } from "./controlPlane";
-import { RateLimitModal, formatRateLimitSummary } from "./RateLimitModal";
-import { CallAnalytics } from "./WatiAnalyticsViews";
-import { WatiApplicationWorkspace } from "./WatiAppsView";
-import { Clip, origin } from "./WatiControls";
+import { RateLimitModal } from "./RateLimitModal";
+import { RateLimitBadge, ServiceAppWorkspace, type ServiceAppTarget } from "./ServiceAppWorkspace";
 import { isAllowedProviderSlug } from "./providers";
-import type { ProviderAppItem } from "./watiAnalytics";
 
-function toProviderAppItem(
-  organizationId: string,
+function toServiceAppTarget(
   service: OrgServiceSummary,
   app: ServiceApplicationUsageItem,
-): ProviderAppItem {
+): ServiceAppTarget {
   return {
+    assignmentId: app.id,
     applicationId: app.applicationId,
-    organizationId,
-    name: app.applicationName,
-    slug: app.applicationSlug,
-    status: app.applicationStatus,
-    providerSlug: service.slug,
-    providerConnectionId: app.providerConnectionId ?? "",
-    connectionName: app.connectionName ?? service.connectionName ?? "Service connection",
-    connectionStatus: app.connectionStatus ?? service.connectionStatus ?? "disabled",
-    gatewayPathPrefix: app.gatewayPathPrefix,
+    applicationName: app.applicationName,
+    applicationSlug: app.applicationSlug,
+    applicationStatus: app.applicationStatus,
     hasPasswordKey: app.hasPasswordKey,
     lastUsedAt: app.lastUsedAt,
+    providerId: service.id,
+    providerSlug: service.slug,
+    providerName: service.displayName,
+    providerConnectionId: app.providerConnectionId,
+    connectionName: app.connectionName ?? service.connectionName,
+    connectionStatus: app.connectionStatus ?? service.connectionStatus,
+    gatewayPathPrefix: app.gatewayPathPrefix,
     totalCalls: app.totalCalls,
     successCalls: app.successCalls,
     failedCalls: app.failedCalls,
+    rateLimit: app.rateLimit,
     createdAt: app.createdAt,
   };
 }
@@ -47,14 +46,6 @@ function AppStatus({ app }: { app: ServiceApplicationUsageItem }) {
     <span className={`pill ${app.applicationStatus === "active" ? "good" : "bad"}`}>
       {app.applicationStatus}
     </span>
-  );
-}
-
-function AppLimit({ app }: { app: ServiceApplicationUsageItem }) {
-  return app.rateLimit ? (
-    <span className="cp-rate-pill">{formatRateLimitSummary(app.rateLimit)}</span>
-  ) : (
-    <span className="cp-muted">Unlimited</span>
   );
 }
 
@@ -82,10 +73,10 @@ export function ProvidersView({
   const [appsLoading, setAppsLoading] = useState(false);
   const [failure, setFailure] = useState<ControlFailure | null>(null);
   const [editingAppUsage, setEditingAppUsage] = useState<ServiceApplicationUsageItem | null>(null);
+  const [workspaceThemeSlug, setWorkspaceThemeSlug] = useState<string | null>(null);
 
   const canManagePolicies = activeOrg.permissions.includes("policies:manage");
   const canReadApps = activeOrg.permissions.includes("applications:read");
-  const canViewUsage = activeOrg.permissions.includes("usage:read");
 
   const handleFailure = useCallback(
     (res: ControlFailure) => {
@@ -160,15 +151,20 @@ export function ProvidersView({
   }, [selectedServiceId, loadServiceApplications]);
 
   const selectedService = services.find((s) => s.id === selectedServiceId) ?? null;
-  useEffect(() => {
-    if (active) {
-      onServiceThemeChange?.(selectedService?.slug ?? "");
-    }
-  }, [active, selectedService?.slug, onServiceThemeChange]);
   const openedApp =
     openedAppId !== null
       ? (appUsages.find((item) => item.applicationId === openedAppId) ?? null)
       : null;
+  useEffect(() => {
+    setWorkspaceThemeSlug(null);
+  }, [openedAppId, selectedServiceId]);
+  useEffect(() => {
+    if (active) {
+      onServiceThemeChange?.(
+        openedApp ? (workspaceThemeSlug ?? selectedService?.slug ?? "") : (selectedService?.slug ?? ""),
+      );
+    }
+  }, [active, openedApp, workspaceThemeSlug, selectedService?.slug, onServiceThemeChange]);
 
   const needle = search.trim().toLowerCase();
   // Keep all services in the left list in their own order.
@@ -216,69 +212,6 @@ export function ProvidersView({
 
   return (
     <div className="cp-section">
-      <div className="intro cp-intro">
-        <div>
-          {openedApp && selectedService ? (
-            <h1 ref={heading} tabIndex={-1} className="service-workspace-title">
-              <SharedElement name={`app-title-${openedApp.id}`} when="drill" motion="shared-label app-title">
-                <span>{openedApp.applicationName}</span>
-              </SharedElement>
-              {" · "}
-              <SharedElement name={`service-${selectedService.id}`} when="drill">
-                <span>{selectedService.displayName}</span>
-              </SharedElement>
-            </h1>
-          ) : (
-            <h1>Services</h1>
-          )}
-          <p className="cp-lead">
-            {openedApp && selectedService
-              ? `Service endpoints, usage analytics, and limits for ${openedApp.applicationName} on ${selectedService.displayName}.`
-              : `Inspect available gateway services, connected status, and per-application call analytics for ${activeOrg.organizationName}.`}
-          </p>
-        </div>
-        <div className="cp-actions">
-          {openedApp && selectedService && (
-            <button
-              type="button"
-              className="cp-secondary"
-              onClick={() => {
-                onTrack?.({
-                  eventType: "action_click",
-                  menu: "services",
-                  serviceSlug: selectedService.slug,
-                  applicationId: openedApp.applicationId,
-                  actionLabel: `Back to ${selectedService.displayName}`,
-                });
-                changeView("drill", () => setOpenedAppId(null));
-              }}
-            >
-              <ArrowLeft size={15} aria-hidden />
-              Back to {selectedService.displayName}
-            </button>
-          )}
-          <button
-            type="button"
-            className="cp-secondary"
-            onClick={() => {
-              onTrack?.({
-                eventType: "action_click",
-                menu: "services",
-                serviceSlug: selectedService?.slug,
-                applicationId: openedApp?.applicationId,
-                actionLabel: "Refresh services",
-              });
-              void loadServices();
-              if (selectedServiceId) void loadServiceApplications(selectedServiceId);
-            }}
-            disabled={loading || appsLoading}
-          >
-            <RefreshCw size={15} aria-hidden />
-            Refresh
-          </button>
-        </div>
-      </div>
-
       {failure && (
         <div className="auth-alert cp-alert" role="alert">
           <CircleAlert size={16} aria-hidden />
@@ -290,103 +223,75 @@ export function ProvidersView({
       )}
 
       {openedApp && selectedService ? (
-        <div className="cp-service-workspace">
-          <div className="cp-panel cp-service-workspace-head">
-            <div className="cp-app-header">
-              <div>
-                <div className="cp-app-title">
-                  <h2>{openedApp.applicationName}</h2>
-                  <AppStatus app={openedApp} />
-                  <span className="pill">{selectedService.displayName}</span>
-                  <span
-                    className={`pill ${
-                      (openedApp.connectionStatus ?? selectedService.connectionStatus) === "active"
-                        ? "good"
-                        : ""
-                    }`}
-                  >
-                    {openedApp.connectionName ?? selectedService.connectionName ?? "Not configured"}
-                  </span>
-                </div>
-                <p className="cp-muted">
-                  Endpoint base: <code>{origin + openedApp.gatewayPathPrefix}</code> ·{" "}
-                  {openedApp.totalCalls.toLocaleString()} total · {openedApp.successCalls.toLocaleString()} success ·{" "}
-                  {openedApp.failedCalls.toLocaleString()} failed
-                </p>
-              </div>
-              <div className="cp-rate-cell">
-                <AppLimit app={openedApp} />
-                <button
-                  type="button"
-                  className="cp-secondary"
-                  disabled={!canManagePolicies}
-                  onClick={() => {
-                    onTrack?.({
-                      eventType: "action_click",
-                      menu: "services",
-                      serviceSlug: selectedService.slug,
-                      applicationId: openedApp.applicationId,
-                      actionLabel: `Open rate limit for ${openedApp.applicationName}`,
-                    });
-                    setEditingAppUsage(openedApp);
-                  }}
-                >
-                  <Settings size={15} aria-hidden />
-                  Rate limit
-                </button>
-              </div>
+        <ServiceAppWorkspace
+          session={session}
+          activeOrg={activeOrg}
+          target={toServiceAppTarget(selectedService, openedApp)}
+          backLabel={`Back to ${selectedService.displayName}`}
+          auditMenu="services"
+          refreshing={loading || appsLoading}
+          headingRef={heading}
+          appTransitionName={`app-title-${openedApp.id}`}
+          serviceTransitionName={`service-${selectedService.id}`}
+          onBack={() => {
+            onTrack?.({
+              eventType: "action_click",
+              menu: "services",
+              serviceSlug: selectedService.slug,
+              applicationId: openedApp.applicationId,
+              actionLabel: `Back to ${selectedService.displayName}`,
+            });
+            changeView("drill", () => setOpenedAppId(null));
+          }}
+          onRefresh={() => {
+            onTrack?.({
+              eventType: "action_click",
+              menu: "services",
+              serviceSlug: selectedService.slug,
+              applicationId: openedApp.applicationId,
+              actionLabel: "Refresh services",
+            });
+            void loadServices();
+            if (selectedServiceId) void loadServiceApplications(selectedServiceId);
+          }}
+          onFailure={setFailure}
+          onSessionInvalid={onSessionInvalid}
+          onTrack={onTrack}
+          onServiceThemeChange={(slug) => setWorkspaceThemeSlug(slug)}
+        />
+      ) : (
+        <>
+          <div className="intro cp-intro">
+            <div>
+              <h1>Services</h1>
+              <p className="cp-lead">
+                Inspect available gateway services, connected status, and per-application call analytics for{" "}
+                {activeOrg.organizationName}.
+              </p>
+            </div>
+            <div className="cp-actions">
+              <button
+                type="button"
+                className="cp-secondary"
+                onClick={() => {
+                  onTrack?.({
+                    eventType: "action_click",
+                    menu: "services",
+                    serviceSlug: selectedService?.slug,
+                    actionLabel: "Refresh services",
+                  });
+                  void loadServices();
+                  if (selectedServiceId) void loadServiceApplications(selectedServiceId);
+                }}
+                disabled={loading || appsLoading}
+              >
+                <RefreshCw size={15} aria-hidden />
+                Refresh
+              </button>
             </div>
           </div>
 
-          {selectedService.slug === "wati" && openedApp.providerConnectionId ? (
-            <WatiApplicationWorkspace
-              key={`${openedApp.applicationId}-${openedApp.providerConnectionId}`}
-              context={{
-                app: toProviderAppItem(activeOrg.organizationId, selectedService, openedApp),
-                org: activeOrg.organizationId,
-                csrf: session.csrfToken,
-                permissions: activeOrg.permissions,
-                expire: onSessionInvalid,
-                updateTotals: () => void loadServiceApplications(selectedServiceId),
-              }}
-              assignments={[toProviderAppItem(activeOrg.organizationId, selectedService, openedApp)]}
-              onTrack={onTrack}
-            />
-          ) : (
-            <div className="cp-panel">
-              <div className="cp-app-header" style={{ paddingBottom: "14px" }}>
-                <div>
-                  <h3>Gateway Route</h3>
-                  <p className="cp-muted">Send requests with your application Bearer password.</p>
-                </div>
-                <div className="wa">
-                  <Clip label="Copy base URL" value={origin + openedApp.gatewayPathPrefix} />
-                </div>
-              </div>
-              {selectedService.slug === "wati" && !openedApp.providerConnectionId && (
-                <p className="cp-muted" style={{ marginBottom: "12px" }}>
-                  This WATI service does not have an active upstream connection configured yet.
-                </p>
-              )}
-              {canViewUsage ? (
-                <div className="wa wa-embedded">
-                  <CallAnalytics
-                    org={activeOrg.organizationId}
-                    expire={onSessionInvalid}
-                    application={{
-                      applicationId: openedApp.applicationId,
-                      name: openedApp.applicationName,
-                    }}
-                  />
-                </div>
-              ) : (
-                <p className="cp-empty">Analytics permission is required to view call charts.</p>
-              )}
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="cp-grid">
+          <div className="cp-grid">
           <aside className="cp-panel" aria-label="Services">
             <div className="cp-panel-header">
               <h2>Services</h2>
@@ -546,7 +451,7 @@ export function ProvidersView({
                               </td>
                               <td className="num" onClick={(e) => e.stopPropagation()}>
                                 <div className="cp-rate-cell">
-                                  <AppLimit app={app} />
+                                  <RateLimitBadge limit={app.rateLimit} />
                                   <button
                                     type="button"
                                     className="cp-icon-btn"
@@ -588,6 +493,7 @@ export function ProvidersView({
             )}
           </section>
         </div>
+        </>
       )}
 
       {editingAppUsage && (

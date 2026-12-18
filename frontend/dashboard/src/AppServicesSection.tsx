@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Settings } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Settings } from "lucide-react";
 import type { AuditTrackFn } from "./auditTracker";
 import {
   listApplicationServices,
@@ -9,6 +9,7 @@ import {
   type ControlFailure,
 } from "./controlPlane";
 import { isAllowedProviderSlug, type ProviderCatalogItem, type ProviderConnectionSummary } from "./providers";
+import { SharedElement } from "./viewTransition";
 import { RateLimitModal, formatRateLimitSummary } from "./RateLimitModal";
 
 export function AppServicesSection({
@@ -20,6 +21,7 @@ export function AppServicesSection({
   canManageApps,
   canManagePolicies,
   onServicesChanged,
+  onOpenService,
   onFailure,
   onTrack,
   active = true,
@@ -32,6 +34,7 @@ export function AppServicesSection({
   canManageApps: boolean;
   canManagePolicies: boolean;
   onServicesChanged: () => Promise<void> | void;
+  onOpenService?: (service: ApplicationServiceItem) => void;
   onFailure: (failure: ControlFailure) => void;
   onTrack?: AuditTrackFn;
   active?: boolean;
@@ -242,32 +245,69 @@ export function AppServicesSection({
             </thead>
             <tbody>
               {services.map((svc) => (
-                <tr key={svc.id}>
+                <tr
+                  key={svc.id}
+                  className={onOpenService ? "cp-row-clickable" : undefined}
+                  onClick={() => onOpenService?.(svc)}
+                >
                   <td>
-                    <div className="cp-service-cell">
-                      <div className="cp-service-name-row">
-                        <strong>{svc.providerName}</strong>
-                        <span
-                          className="pill"
-                          style={{
-                            color:
-                              svc.connectionStatus === "active"
-                                ? "var(--good)"
-                                : "var(--warn)",
-                          }}
-                        >
-                          {svc.connectionName ?? "Not configured"}
-                        </span>
+                    {onOpenService ? (
+                      <button
+                        type="button"
+                        id={`open-service-${svc.id}`}
+                        className="cp-app-open-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenService(svc);
+                        }}
+                      >
+                        <div className="cp-service-cell">
+                          <div className="cp-service-name-row">
+                            <SharedElement name={`app-service-title-${svc.id}`} when="drill">
+                              <strong>{svc.providerName}</strong>
+                            </SharedElement>
+                            <span
+                              className="pill"
+                              style={{
+                                color:
+                                  svc.connectionStatus === "active"
+                                    ? "var(--good)"
+                                    : "var(--warn)",
+                              }}
+                            >
+                              {svc.connectionName ?? "Not configured"}
+                            </span>
+                            <ChevronRight size={14} className="cp-row-chevron" aria-hidden />
+                          </div>
+                          <code>{svc.gatewayPathPrefix}</code>
+                        </div>
+                      </button>
+                    ) : (
+                      <div className="cp-service-cell">
+                        <div className="cp-service-name-row">
+                          <strong>{svc.providerName}</strong>
+                          <span
+                            className="pill"
+                            style={{
+                              color:
+                                svc.connectionStatus === "active"
+                                  ? "var(--good)"
+                                  : "var(--warn)",
+                            }}
+                          >
+                            {svc.connectionName ?? "Not configured"}
+                          </span>
+                        </div>
+                        <code>{svc.gatewayPathPrefix}</code>
                       </div>
-                      <code>{svc.gatewayPathPrefix}</code>
-                    </div>
+                    )}
                   </td>
                   <td className="num cp-num">{svc.totalCalls.toLocaleString()}</td>
                   <td className="num cp-num ok">{svc.successCalls.toLocaleString()}</td>
                   <td className={`num cp-num ${svc.failedCalls > 0 ? "bad" : ""}`}>
                     {svc.failedCalls.toLocaleString()}
                   </td>
-                  <td className="num">
+                  <td className="num" onClick={(e) => e.stopPropagation()}>
                     <div className="cp-rate-cell">
                       {svc.rateLimit ? (
                         <span className="cp-rate-pill">{formatRateLimitSummary(svc.rateLimit)}</span>

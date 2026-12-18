@@ -241,6 +241,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 12px;
 }
