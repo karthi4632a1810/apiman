@@ -158,7 +158,7 @@ export type AuditCategory =
   | "policy"
   | "auth";
 
-export type AuditMenu = "overview" | "applications" | "services" | "analytics" | "audit";
+export type AuditMenu = "overview" | "applications" | "services" | "analytics" | "docs" | "audit";
 
 export type AuditLogItem = {
   id: number;

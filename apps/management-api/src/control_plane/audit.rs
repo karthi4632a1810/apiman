@@ -222,6 +222,7 @@ fn normalize_menu(raw: &str) -> Option<&'static str> {
         "applications" => Some("applications"),
         "services" => Some("services"),
         "analytics" => Some("analytics"),
+        "docs" => Some("docs"),
         "audit" => Some("audit"),
         _ => None,
     }
@@ -361,6 +362,7 @@ fn menu_display_name(menu: &str) -> &'static str {
         "applications" => "Applications",
         "services" => "Services",
         "analytics" => "Analytics",
+        "docs" => "Docs",
         "audit" => "Audit",
         _ => "Overview",
     }
@@ -1302,6 +1304,7 @@ mod tests {
     #[test]
     fn activity_validators_reject_unexpected_values_and_controls() {
         assert_eq!(normalize_menu("services"), Some("services"));
+        assert_eq!(normalize_menu("docs"), Some("docs"));
         assert_eq!(normalize_menu("members"), None);
         assert_eq!(normalize_event_type("app_open"), Some("app_open"));
         assert_eq!(normalize_event_type("eval"), None);

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
+  BookOpen,
   ChevronDown,
   CircleAlert,
   KeyRound,
@@ -16,6 +17,7 @@ import logoUrl from "./assets/logo.png";
 import { useAuditActivity } from "./auditTracker";
 import type { AuditMenu } from "./controlPlane";
 import { ApplicationsView, AuditView } from "./ControlPlaneViews";
+import { DocsView } from "./DocsView";
 import { TrashView } from "./TrashView";
 import { LoginView } from "./LoginView";
 import { ProvidersView } from "./ProvidersView";
@@ -49,6 +51,7 @@ export default function App() {
     { id: "applications", label: "Applications", Icon: KeyRound, enabled: canViewApps },
     { id: "services", label: "Services", Icon: PlugZap, enabled: canViewProviders },
     { id: "analytics", label: "Analytics", Icon: Layers3, enabled: canViewAnalytics },
+    { id: "docs", label: "Docs", Icon: BookOpen, enabled: true },
     { id: "audit", label: "Audit", Icon: ScrollText, enabled: canViewAudit },
     { id: "trash", label: "Trash", Icon: Trash2, enabled: adminMode && canViewApps },
   ] as const;
@@ -315,6 +318,15 @@ export default function App() {
               />
             </div>
           )}
+
+          <div className="view-pane" hidden={currentTab !== "docs"}>
+            <DocsView
+              activeOrg={activeOrg}
+              active={currentTab === "docs"}
+              onSessionInvalid={auth.handleSessionExpired}
+              onTrack={track}
+            />
+          </div>
         </div>
       </main>
     </>

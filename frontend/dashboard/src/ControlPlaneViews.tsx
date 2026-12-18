@@ -827,6 +827,7 @@ const MENU_LABELS: Record<string, string> = {
   applications: "Applications",
   services: "Services",
   analytics: "Analytics",
+  docs: "Docs",
   audit: "Audit",
 };
 
