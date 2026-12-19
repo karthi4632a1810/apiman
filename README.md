@@ -113,3 +113,5 @@ The [architecture specification](docs/architecture-and-phase-1.md) describes the
 ## Security
 
 Never commit real provider credentials, APIMAN master keys, production database passwords or API keys. The values in the local Compose file are development-only placeholders. Production secrets must be injected through a secret manager or deployment environment.
+
+See [live dashboard sync](docs/live-sync.md) for the WebSocket proxy and deployment steps.

@@ -681,6 +681,7 @@ function cachedAnalyticsGet<T>(
   const pending = analyticsPending.get(path);
   if (pending) return pending as Promise<ControlResult<T>>;
   const request = apiRequest(path, { parser }).then((result) => {
+    if (analyticsPending.get(path) !== request) return result;
     analyticsPending.delete(path);
     if (result.ok && !path.includes("/analytics/requests?")) analyticsCache.set(path, result);
     return result;

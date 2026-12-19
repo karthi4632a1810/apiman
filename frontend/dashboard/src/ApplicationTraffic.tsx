@@ -1,3 +1,4 @@
+import { useLiveRefresh } from "./LiveSync";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ChartSpline, ChevronRight, History, Search, Table2 } from "lucide-react";
 import { changeView, SharedElement } from "./viewTransition";
@@ -192,20 +193,19 @@ export function ApplicationTraffic({
     window.addEventListener("apiman-restore-overview",restore);
     return ()=>window.removeEventListener("apiman-restore-overview",restore);
   },[active,selected,period,data]);
+  useLiveRefresh(org, active, reload);
   const wasActive = useRef(active);
   useEffect(() => {
     if (active && !wasActive.current) reload();
     wasActive.current = active;
   }, [active, reload]);
-  // Warm the detail analytics while the overview is shown, so opening a row never waits.
-  useEffect(() => {
+  // Warm only the row being opened, not every application on each event.
+  function warm(applicationId: string) {
     if (!data || period !== data.period) return;
-    for (const app of data.items) {
-      const filters = { applicationId: app.applicationId, range: data.range };
-      prefetchAnalyticsSummary(org, filters);
-      prefetchAnalyticsRequests(org, { ...filters, outcome: "all", limit: 21 });
-    }
-  }, [data, period, org]);
+    const filters = { applicationId, range: data.range };
+    prefetchAnalyticsSummary(org, filters);
+    prefetchAnalyticsRequests(org, { ...filters, outcome: "all", limit: 21 });
+  }
   useLayoutEffect(() => {
     if (selected) {
       if (returnScroll.current === null) returnScroll.current = window.scrollY;
@@ -326,6 +326,8 @@ export function ApplicationTraffic({
                     >
                     <button
                       className="traffic-row"
+                      onMouseEnter={() => warm(app.applicationId)}
+                      onFocus={() => warm(app.applicationId)}
                       aria-label={`${app.name}, ${totals.totalCalls} calls, ${totals.successCalls} succeeded, ${totals.failedCalls} failed. Open analytics`}
                       onClick={() =>
                         changeView("traffic", () =>

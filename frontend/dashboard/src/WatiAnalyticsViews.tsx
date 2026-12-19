@@ -1,3 +1,4 @@
+import { useLiveRefresh } from "./LiveSync";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { RefreshCw, X } from "lucide-react";
 import type { OrganizationMembership } from "./auth";
@@ -338,7 +339,13 @@ export function CallAnalytics({
   }, [active, effectiveProvider, onServiceThemeChange]);
   const load = useCallback(() => fetchAnalyticsSummary(org, filters), [org, filters]);
   const summaryKey = analyticsSummaryKey(org, filters);
-  const { data, loading, error, reload } = useResource(load, expire, false, summaryKey);
+  // Only retain rows while moving the end of the same time preset.
+  const viewKey = JSON.stringify([org, app, effectiveProvider, operation?.id, watiChannel, period, period === "custom" && range]);
+  const { data, loading, error, reload } = useResource(load, expire, true, summaryKey, viewKey);
+  useLiveRefresh(org, active, () => {
+    if (top.current?.closest("[hidden]")) return;
+    select(prev => ({period: prev.period, range: prev.period === "custom" ? {...prev.range} : preset(prev.period)}));
+  });
   const sharedAppId = shared ? application?.applicationId : undefined;
   function showTrend() {
     top.current?.scrollIntoView({ block: "start" });
@@ -574,11 +581,11 @@ export function CallAnalytics({
           {section === "calls" && (
             <>
               {data.totals.totalCalls > 0 ? (
-                <RecentCalls onOutcome={setInitialOutcome} initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />
+                <RecentCalls onOutcome={setInitialOutcome} initialOutcome={initialOutcome} key={viewKey+initialOutcome} org={org} expire={expire} filters={filters} />
               ) : (
                 <p className="traffic-message">No calls in this period.</p>
               )}
-              {isWati && !operation && watiWebhook && <WatiWebhookFeed key={summaryKey} statusFilter={statusFilter} setStatusFilter={setStatusFilter} org={org} expire={expire} filters={filters} />}
+              {isWati && !operation && watiWebhook && <WatiWebhookFeed key={viewKey} statusFilter={statusFilter} setStatusFilter={setStatusFilter} org={org} expire={expire} filters={filters} />}
               <p className="traffic-note">
                 Recorded gateway calls across all connections.{" "}
                 {(!filters.providerSlug || filters.providerSlug === "wati") &&
@@ -640,8 +647,8 @@ export function CallAnalytics({
               </div>
             )}
           </div>
-          {data.totals.totalCalls > 0 && <RecentCalls onOutcome={setInitialOutcome} initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />}
-          {isWati && !operation && watiWebhook && <WatiWebhookFeed key={summaryKey} statusFilter={statusFilter} setStatusFilter={setStatusFilter} org={org} expire={expire} filters={filters} />}
+          {data.totals.totalCalls > 0 && <RecentCalls onOutcome={setInitialOutcome} initialOutcome={initialOutcome} key={viewKey+initialOutcome} org={org} expire={expire} filters={filters} />}
+          {isWati && !operation && watiWebhook && <WatiWebhookFeed key={viewKey} statusFilter={statusFilter} setStatusFilter={setStatusFilter} org={org} expire={expire} filters={filters} />}
           <p className="traffic-note">
             Recorded gateway calls across all connections.{" "}
             {(!filters.providerSlug || filters.providerSlug === "wati") &&
@@ -667,6 +674,7 @@ export function AnalyticsView({
   const org = activeOrg.organizationId;
   const getApps = useCallback(() => listApplications(org), [org]);
   const apps = useResource(getApps, onSessionInvalid, true);
+  useLiveRefresh(org, active, apps.reload, true);
   const wasActive = useRef(active);
   useEffect(() => {
     if (active && !wasActive.current) apps.reload();

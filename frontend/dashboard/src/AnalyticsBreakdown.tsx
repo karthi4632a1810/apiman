@@ -277,7 +277,7 @@ export function RecentCalls({
     [org, filters, outcome, beforeId],
   );
   const requestsKey = analyticsRequestsKey(org, { ...filters, outcome, beforeId, limit: 21 });
-  const { data, loading, error, reload } = useResource(load, expire, false, requestsKey);
+  const { data, loading, error, reload } = useResource(load, expire, true, requestsKey, JSON.stringify([outcome, beforeId]));
   return (
     <section className="traffic-section">
       <div className="traffic-heading">
@@ -394,7 +394,7 @@ export function WatiWebhookFeed({
     [org, filters.applicationId, statusFilter, filters.range, beforeId],
   );
   const key = watiWebhooksKey(org, query);
-  const { data, loading, error, reload } = useResource(load, expire, false, key);
+  const { data, loading, error, reload } = useResource(load, expire, true, key, JSON.stringify([statusFilter, beforeId]));
   return (
     <section className="traffic-section">
       <div className="traffic-heading">

@@ -1,3 +1,4 @@
+import { useLiveRefresh } from "./LiveSync";
 import { CallButton, ProviderMark } from "./CallButton";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
@@ -20,9 +21,8 @@ export function Calls({
   const [op, setOp] = useState(initial);
   const [outcome, setOutcome] = useState<"all" | "success" | "failed">("all");
   const [cursors, setCursors] = useState<string[]>([]);
-  const [auto, setAuto] = useState(false);
+  const [auto, setAuto] = useState(true);
   const [all, setAll] = useState(false);
-  const [tick, setTick] = useState(0);
   const beforeId = cursors.at(-1);
   const { org, app } = ctx;
   const load = useCallback(
@@ -35,19 +35,15 @@ export function Calls({
         beforeId,
         limit: 21,
       }),
-    [org, app.applicationId, outcome, op, beforeId, tick, all],
+    [org, app.applicationId, outcome, op, beforeId, all],
   );
-  const { data, error, loading, reload } = useResource(load, ctx.expire);
+  const { data, error, loading, reload } = useResource(load, ctx.expire, true, undefined, JSON.stringify([org, app.applicationId, outcome, op, beforeId, all]));
   const latest = data?.[0]?.id;
   const { updateTotals } = ctx;
   useEffect(() => {
     if (latest && !beforeId) updateTotals();
   }, [latest, beforeId, updateTotals]);
-  useEffect(() => {
-    if (!auto || beforeId || loading || error) return;
-    const timer = setTimeout(() => setTick((v) => v + 1), 15000);
-    return () => clearTimeout(timer);
-  }, [auto, beforeId, loading, error]);
+  useLiveRefresh(org, auto && !beforeId, reload);
   return (
     <>
       <div className="wa-tools">
@@ -98,7 +94,7 @@ export function Calls({
               setCursors([]);
             }}
           />
-          Live · 15s
+          Live updates
         </label>
         <button
           className="wa-icon"

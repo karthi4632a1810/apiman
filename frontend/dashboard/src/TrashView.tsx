@@ -1,3 +1,4 @@
+import { useLiveRefresh } from "./LiveSync";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { AuthSession, OrganizationMembership } from "./auth";
@@ -50,6 +51,7 @@ export function TrashView({
     setApps(res.data);
   }, [activeOrg.organizationId, handleFailure]);
 
+  useLiveRefresh(activeOrg.organizationId, active, () => void load(true), true);
   useLayoutEffect(() => {
     setNotice(null);
     void load();

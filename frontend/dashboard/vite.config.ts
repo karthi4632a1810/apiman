@@ -42,6 +42,7 @@ function managementApi(): ProxyOptions {
   ]);
   return {
     target: `http://${host}:3008`,
+    ws: true,
     changeOrigin: false,
     proxyTimeout: 10000,
     configure(proxy) {

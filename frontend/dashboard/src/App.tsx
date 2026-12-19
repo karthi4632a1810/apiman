@@ -22,6 +22,7 @@ import { DocsView } from "./DocsView";
 import { TrashView } from "./TrashView";
 import { LoginView } from "./LoginView";
 import { ProvidersView } from "./ProvidersView";
+import { LiveSync } from "./LiveSync";
 import { AnalyticsView } from "./WatiAnalyticsViews";
 import { ApplicationTraffic } from "./ApplicationTraffic";
 import { useAuth } from "./useAuth";
@@ -184,6 +185,7 @@ export default function App() {
             aria-label="APIMAN Overview"
           >
             <img className="brand-logo" src={logoUrl} alt="APIMAN" />
+            {activeOrg && canViewAnalytics && <LiveSync key={activeOrg.organizationId} org={activeOrg.organizationId} />}
           </a>
 
           <nav className="workspace-nav" ref={tabsRef} aria-label="Control plane sections">

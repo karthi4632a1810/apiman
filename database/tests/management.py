@@ -2751,6 +2751,68 @@ class ManagementTest(unittest.TestCase):
         read("summary", operation="sendtemplatemessage", status=400)
         read("requests", provider_slug="wati", operation="unknown", status=400)
 
+    def test_live_dashboard(self):
+        self.sql("CREATE DATABASE live_dashboard")
+        url = self.url.replace("/postgres?", "/live_dashboard?")
+        email, password = "live@example.test", "LiveOwnerPass#2026"
+        boot = self.run_cli(
+            "bootstrap-admin", "--stdin-json", DATABASE_URL=url,
+            stdin_text=json.dumps(dict(organization_name="Live Demo", organization_slug="live-demo",
+                                      email=email, display_name="Live Owner", password=password)),
+        )
+        self.assertEqual(boot.returncode, 0, boot.stderr)
+        with self.service(DATABASE_URL=url) as port:
+            self.wait_ready(port)
+            _, _, session, token = self.login(port, email, password)
+            org = session["active_organization_id"]
+
+            def connect(target, expected, origin="http://localhost:1008", cookie=token):
+                conn = HTTPConnection("127.0.0.1", port, timeout=5)
+                self.addCleanup(conn.close)
+                headers = {
+                    "Upgrade": "websocket", "Connection": "Upgrade",
+                    "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+                    "Cookie": f"apiman_session={cookie}",
+                }
+                if origin:
+                    headers["Origin"] = origin
+                conn.request("GET", f"/api/v1/organizations/{target}/live", headers=headers)
+                response = conn.getresponse()
+                self.addCleanup(response.close)
+                self.assertEqual(response.status, expected)
+                return response.fp
+
+            connect(org, 403, origin=None)
+            connect(org, 403, origin="https://untrusted.invalid")
+            connect(org, 401, cookie="")
+            connect(str(uuid4()), 403)
+            stream = connect(org, 101)
+
+            def frame(expected):
+                # All server notifications fit in one unmasked short text frame.
+                self.assertEqual(stream.read(2), bytes([0x81, len(expected)]))
+                self.assertEqual(stream.read(len(expected)), expected)
+
+            frame(b"ready")
+            self.sql(f"""
+                BEGIN;
+                UPDATE applications SET name=name WHERE organization_id='{org}';
+                ROLLBACK;
+                SELECT pg_notify('apiman_dashboard','{uuid4()}:catalog');
+            """, "live_dashboard")
+            time.sleep(1)
+            self.sql(f"""
+                INSERT INTO gateway_request_logs (organization_id,application_id,request_id,
+                    correlation_id,provider_slug,application_slug,mode,method,route_path,http_status,success)
+                SELECT organization_id,id,gen_random_uuid(),gen_random_uuid(),'gemini',slug,
+                    'transparent','POST','/test',200,true FROM applications WHERE organization_id='{org}';
+            """, "live_dashboard")
+            frame(b"traffic")
+            self.sql(f"INSERT INTO wati_webhook_events(organization_id,event_type) VALUES ('{org}','read')", "live_dashboard")
+            frame(b"traffic")
+            self.sql(f"UPDATE applications SET name=name WHERE organization_id='{org}'", "live_dashboard")
+            frame(b"catalog")
+
     def test_migrations_outage_recovery_and_drift(self):
         with self.service() as first, self.service() as second:
             self.wait_ready(first)
@@ -2761,7 +2823,7 @@ class ManagementTest(unittest.TestCase):
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16",
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -2797,7 +2859,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 16")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 17")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass

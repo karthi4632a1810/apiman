@@ -1,3 +1,4 @@
+import { useLiveRefresh } from "./LiveSync";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, CircleAlert, RefreshCw, Search, Settings } from "lucide-react";
 import { changeView, SharedElement } from "./viewTransition";
@@ -126,6 +127,10 @@ export function ProvidersView({
     [activeOrg.organizationId, canReadApps, handleFailure],
   );
 
+  useLiveRefresh(activeOrg.organizationId, active, () => {
+    void loadServices(true);
+    if (selectedServiceId) void loadServiceApplications(selectedServiceId, true);
+  });
   const wasActiveRef = useRef(active);
   useEffect(() => {
     const wasActive = wasActiveRef.current;

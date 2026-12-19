@@ -1,3 +1,4 @@
+import { trackRead } from "./LiveSync";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, X } from "lucide-react";
 import type { ControlFailure, ControlResult } from "./controlPlane";
@@ -21,29 +22,30 @@ export function useResource<T>(
   expire: () => void,
   preserve = false,
   peekKey?: string,
+  displayKey = peekKey,
 ) {
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((v) => v + 1), []);
   const peek = peekKey ? peekAnalyticsCache<T>(peekKey) : undefined;
   const [state, setState] = useState<{ key?: string; result?: ControlResult<T> }>(() => ({
-    key: peekKey,
+    key: displayKey,
     result: peek,
   }));
   // Show a cached result immediately. Load or refresh in parallel with any moving label.
-  const result = state.key === peekKey ? state.result : peek;
+  const result = state.key === displayKey ? state.result : peek;
   useLayoutEffect(() => {
     let current = true;
     const cached = peekKey ? peekAnalyticsCache<T>(peekKey) : undefined;
-    if (cached || !preserve) setState({ key: peekKey, result: cached });
-    load().then((value) => {
+    if (cached || !preserve) setState({ key: displayKey, result: cached });
+    trackRead(load()).then((value) => {
       if (!current) return;
       if (!value.ok && value.code === "UNAUTHENTICATED") expire();
-      else setState({ key: peekKey, result: value });
+      else setState({ key: displayKey, result: value });
     });
     return () => {
       current = false;
     };
-  }, [load, expire, revision, preserve, peekKey]);
+  }, [load, expire, revision, preserve, peekKey, displayKey]);
   return {
     data: result?.ok ? result.data : undefined,
     error: result && !result.ok ? result : undefined,

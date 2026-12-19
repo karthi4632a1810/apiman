@@ -3,6 +3,7 @@ pub mod applications;
 mod assistant_memory;
 pub mod audit;
 pub mod keys;
+mod live;
 pub mod organizations;
 pub mod policies;
 pub mod providers;
@@ -95,5 +96,6 @@ pub fn router(state: AuthState) -> Router {
         .merge(providers::router(state.clone()))
         .merge(policies::router(state.clone()))
         .merge(wati::router(state.clone()))
+        .merge(live::router(state.clone()))
         .merge(analytics::router(state))
 }

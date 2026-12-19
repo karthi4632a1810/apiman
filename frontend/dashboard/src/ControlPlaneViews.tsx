@@ -1,3 +1,4 @@
+import { useLiveRefresh } from "./LiveSync";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
@@ -217,6 +218,7 @@ export function ApplicationsView({
     void loadApps();
   }, [loadApps]);
 
+  useLiveRefresh(activeOrg.organizationId, active, () => void loadApps(), true);
   const wasActiveRef = useRef(active);
   useEffect(() => {
     const wasActive = wasActiveRef.current;
