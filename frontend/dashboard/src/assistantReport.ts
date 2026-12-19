@@ -73,34 +73,41 @@ export function summaryAnswer(
   const failure = summary.byFailure
     .slice()
     .sort((a, b) => b.count - a.count)[0];
-  return (
-    "I found " +
-    summary.totals[key] +
-    " " +
-    (outcome === "all"
+  const readablePeak = peak
+    ? (() => {
+        const dt = new Date(peak.bucket);
+        if (Number.isNaN(dt.getTime())) return peak.bucket.replace("T", " ");
+        return dt.toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+        });
+      })()
+    : "";
+  const readableError = failure
+    ? failure.errorCode.replace(/^UPSTREAM_HTTP_(\d+)$/i, "HTTP $1").replace(/_/g, " ")
+    : "";
+  const total = summary.totals[key];
+  const kind =
+    outcome === "all"
       ? "gateway"
       : outcome === "success"
         ? "successful"
-        : "failed") +
-    " calls." +
+        : "failed";
+  return (
+    (total === 0
+      ? `No ${kind} calls turned up in this window.`
+      : `There are ${total} ${kind} ${total === 1 ? "call" : "calls"} here.`) +
     (ranked.length
-      ? " By application, " +
+      ? " Most came from " +
         ranked.map(([app, n]) => app + " (" + n + ")").join(", ") +
         "."
       : "") +
     (peak
-      ? " Peak interval started " +
-        peak.bucket.replace("T", " ") +
-        " with " +
-        peak[key] +
-        " calls."
+      ? ` It peaked around ${readablePeak} with ${peak[key]} ${peak[key] === 1 ? "call" : "calls"}.`
       : "") +
     (outcome !== "success" && failure
-      ? " Most frequent error code was " +
-        failure.errorCode +
-        " (" +
-        failure.count +
-        ")."
+      ? ` The most common issue was ${readableError} (${failure.count} ${failure.count === 1 ? "time" : "times"}).`
       : "")
   );
 }
@@ -136,13 +143,13 @@ export function describe(rows: RequestLogItem[], partial: boolean) {
     .map(([app, n]) => app + " (" + n + ")")
     .join(", ");
   return (
-    (partial ? "Among the latest 1,000 calls, " : "") +
-    "I found " +
-    rows.length +
-    (rows.length === 1
-      ? " matching gateway call. It " + (failed ? "failed." : "succeeded.")
-      : " matching gateway calls. " + failed + " failed.") +
-    (ranking ? " By application, " + ranking + "." : "")
+    (partial ? "Looking at the latest 1,000 calls, " : "") +
+    (rows.length === 0
+      ? "I didn't find any matching calls here."
+      : rows.length === 1
+        ? "I found 1 matching call — it " + (failed ? "failed." : "went through fine.")
+        : "I found " + rows.length + " matching calls, and " + failed + " failed.") +
+    (ranking ? " Breakdown: " + ranking + "." : "")
   );
 }
 

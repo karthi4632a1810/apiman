@@ -65,6 +65,10 @@
   --svc-openrouter: #e879f9;
   --svc-sarvam: #fb923c;
 
+  /* assistant chat bubble accents follow active theme */
+  --guide-user-bg: linear-gradient(135deg, #5eead4 0%, #2dd4bf 100%);
+  --guide-user-fg: #052628;
+
   /* motion */
   --ease-liquid: cubic-bezier(0.25, 1.1, 0.35, 1);
   --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
@@ -136,6 +140,8 @@ html[data-service="wati"] {
   --teal-text: #7dd3fc;
   --code-fg: #7dd3fc;
   --grad-brand: linear-gradient(120deg, #0284c7 0%, #eab308 100%);
+  --guide-user-bg: linear-gradient(135deg, #7dd3fc 0%, #38bdf8 100%);
+  --guide-user-fg: #062133;
   --aurora-1: rgba(56, 189, 248, 0.28);
   --aurora-2: rgba(250, 204, 21, 0.16);
   --aurora-3: rgba(14, 165, 233, 0.18);
@@ -146,6 +152,8 @@ html[data-theme="light"][data-service="wati"] {
   --teal-deep: #0369a1;
   --teal-text: #0369a1;
   --code-fg: #0369a1;
+  --guide-user-bg: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%);
+  --guide-user-fg: #ffffff;
   --aurora-1: rgba(56, 189, 248, 0.16);
   --aurora-2: rgba(250, 204, 21, 0.12);
 }
@@ -157,6 +165,8 @@ html[data-service="gemini"] {
   --teal-text: #a5b4fc;
   --code-fg: #a5b4fc;
   --grad-brand: linear-gradient(120deg, #4f46e5 0%, #38bdf8 100%);
+  --guide-user-bg: linear-gradient(135deg, #818cf8 0%, #6366f1 100%);
+  --guide-user-fg: #f8faff;
   --aurora-1: rgba(99, 102, 241, 0.30);
   --aurora-2: rgba(129, 140, 248, 0.24);
   --aurora-3: rgba(67, 56, 202, 0.18);
@@ -167,6 +177,8 @@ html[data-theme="light"][data-service="gemini"] {
   --teal-deep: #3730a3;
   --teal-text: #4338ca;
   --code-fg: #4338ca;
+  --guide-user-bg: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
+  --guide-user-fg: #ffffff;
 }
 
 html[data-service="groq"] {
@@ -176,6 +188,8 @@ html[data-service="groq"] {
   --teal-text: #d8b4fe;
   --code-fg: #d8b4fe;
   --grad-brand: linear-gradient(120deg, #9333ea 0%, #6366f1 100%);
+  --guide-user-bg: linear-gradient(135deg, #c084fc 0%, #9333ea 100%);
+  --guide-user-fg: #faf5ff;
   --aurora-1: rgba(168, 85, 247, 0.30);
   --aurora-2: rgba(192, 132, 252, 0.22);
   --aurora-3: rgba(126, 34, 206, 0.16);
@@ -186,6 +200,8 @@ html[data-theme="light"][data-service="groq"] {
   --teal-deep: #6b21a8;
   --teal-text: #7e22ce;
   --code-fg: #7e22ce;
+  --guide-user-bg: linear-gradient(135deg, #9333ea 0%, #7e22ce 100%);
+  --guide-user-fg: #ffffff;
 }
 
 html[data-service="openrouter"] {
@@ -195,6 +211,8 @@ html[data-service="openrouter"] {
   --teal-text: #f0abfc;
   --code-fg: #f0abfc;
   --grad-brand: linear-gradient(120deg, #c026d3 0%, #8b5cf6 100%);
+  --guide-user-bg: linear-gradient(135deg, #e879f9 0%, #c026d3 100%);
+  --guide-user-fg: #fdf4ff;
   --aurora-1: rgba(217, 70, 239, 0.28);
   --aurora-2: rgba(232, 121, 249, 0.22);
   --aurora-3: rgba(162, 28, 175, 0.18);
@@ -205,6 +223,8 @@ html[data-theme="light"][data-service="openrouter"] {
   --teal-deep: #86198f;
   --teal-text: #a21caf;
   --code-fg: #a21caf;
+  --guide-user-bg: linear-gradient(135deg, #c026d3 0%, #a21caf 100%);
+  --guide-user-fg: #ffffff;
 }
 
 html[data-service="sarvam"] {
@@ -214,6 +234,8 @@ html[data-service="sarvam"] {
   --teal-text: #fdba74;
   --code-fg: #fdba74;
   --grad-brand: linear-gradient(120deg, #ea580c 0%, #f59e0b 100%);
+  --guide-user-bg: linear-gradient(135deg, #fb923c 0%, #ea580c 100%);
+  --guide-user-fg: #ffffff;
   --aurora-1: rgba(249, 115, 22, 0.30);
   --aurora-2: rgba(245, 158, 11, 0.24);
   --aurora-3: rgba(234, 88, 12, 0.18);
@@ -224,6 +246,8 @@ html[data-theme="light"][data-service="sarvam"] {
   --teal-deep: #9a3412;
   --teal-text: #c2410c;
   --code-fg: #c2410c;
+  --guide-user-bg: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+  --guide-user-fg: #ffffff;
 }
 
 /* ------------------------------------------------------------------ base -- */

@@ -21,17 +21,17 @@
   cursor: pointer;
   font: inherit;
   transition: background 180ms ease, color 180ms ease, transform 180ms ease,
-    border-color 180ms ease;
+    border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .apiman-guide button:hover {
-  background: rgba(100, 229, 202, 0.16);
+  background: color-mix(in srgb, var(--teal) 18%, transparent);
   color: var(--text, #ffffff);
 }
 
 .apiman-guide button[aria-pressed="true"] {
-  background: rgba(100, 229, 202, 0.22);
-  color: #6ee9cf;
+  background: color-mix(in srgb, var(--teal) 24%, transparent);
+  color: var(--teal-text);
 }
 
 .apiman-guide button:disabled {
@@ -41,15 +41,15 @@
 
 .apiman-guide button.guide-launch,
 .apiman-guide button.guide-send {
-  background: linear-gradient(135deg, #74f0d6 0%, #48d6bc 100%);
-  color: #06282a;
-  box-shadow: 0 8px 24px rgba(72, 214, 188, 0.28);
+  background: var(--guide-user-bg);
+  color: var(--guide-user-fg);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--teal) 32%, transparent);
 }
 
 .apiman-guide button.guide-launch:hover,
 .apiman-guide button.guide-send:hover {
-  background: linear-gradient(135deg, #8ff7e1 0%, #5eead4 100%);
-  color: #041d1f;
+  filter: brightness(1.08);
+  color: var(--guide-user-fg);
   transform: translateY(-1px);
 }
 
@@ -59,7 +59,7 @@
   border-radius: 50%;
 }
 
-/* Floating transparent AI chat panel — no outer box or card chrome on desktop */
+/* Floating transparent AI chat panel — follows active theme with zero outer card chrome on desktop */
 .apiman-guide .guide-panel {
   width: min(440px, calc(100vw - 36px));
   height: min(640px, 78dvh);
@@ -90,75 +90,19 @@
   gap: 8px;
 }
 
-/* Minimal floating header */
+/* Hide top header — scrolling messages softly fade out via the gradient opacity mask */
 .guide-head {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 2px 2px 6px;
-}
-
-.guide-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 11px;
-  background: rgba(100, 229, 202, 0.14);
-  border: 1px solid rgba(100, 229, 202, 0.28);
-  color: #6ee9cf;
-  flex: none;
-}
-
-.guide-title {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.guide-title strong {
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: var(--text, #eef6f9);
-  line-height: 1.2;
-}
-
-.guide-scope {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: #5eead4;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.guide-scope > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.guide-scope i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
-  flex: none;
+  display: none;
 }
 
 .guide-notice {
   font-size: 11.5px;
   color: var(--muted, #98a3b8);
-  padding: 4px 10px;
+  padding: 5px 11px;
   border-radius: 10px;
-  background: rgba(15, 25, 38, 0.58);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--panel-solid) 72%, transparent);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(12px);
 }
 
 .memory-confirm {
@@ -168,8 +112,8 @@
   padding: 10px 12px;
   border-radius: 14px;
   font-size: 12.5px;
-  background: rgba(20, 32, 46, 0.85);
-  border: 1px solid rgba(255, 107, 129, 0.35);
+  background: color-mix(in srgb, var(--panel-solid) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent);
   backdrop-filter: blur(14px);
 }
 
@@ -184,21 +128,48 @@
 }
 
 .memory-confirm-actions button:first-child {
-  background: rgba(255, 107, 129, 0.22);
-  color: #ff99ab;
+  background: color-mix(in srgb, var(--bad) 22%, transparent);
+  color: var(--bad);
 }
 
-/* Floating conversation thread */
+/* Floating conversation thread with top gradient opacity fade-out mask */
 .guide-thread {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 6px 2px 4px;
+  padding: 76px 2px 6px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.08) 7%,
+    rgba(0, 0, 0, 0.5) 15%,
+    rgba(0, 0, 0, 0.9) 22%,
+    #000 28%,
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.08) 7%,
+    rgba(0, 0, 0, 0.5) 15%,
+    rgba(0, 0, 0, 0.9) 22%,
+    #000 28%,
+    #000 100%
+  );
+}
+
+.guide-thread::-webkit-scrollbar {
+  display: none;
+}
+
+/* Keep short chats anchored cleanly near the composer while tall chats scroll & fade at top */
+.guide-thread > :first-child {
+  margin-top: auto;
 }
 
 .guide-msg-group {
@@ -218,9 +189,9 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 550;
-  color: var(--text-dim, #c8d2e4);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--teal-text);
+  background: color-mix(in srgb, var(--teal) 12%, var(--panel-solid));
+  border: 1px solid color-mix(in srgb, var(--teal) 24%, transparent);
   backdrop-filter: blur(10px);
 }
 
@@ -239,7 +210,7 @@
   height: 24px;
   margin-top: 4px;
   flex: none;
-  color: #6ee9cf;
+  color: var(--teal-bright);
 }
 
 .guide-thread p {
@@ -253,13 +224,13 @@
 }
 
 .guide-thread .from-guide p {
-  background: rgba(22, 34, 48, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--panel-solid) 74%, transparent);
+  border: 1px solid color-mix(in srgb, var(--teal) 14%, var(--border));
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-radius: 6px 16px 16px 16px;
   color: var(--text, #eef2f9);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
   max-width: calc(100% - 32px);
 }
 
@@ -268,12 +239,12 @@
 }
 
 .guide-thread .from-user p {
-  background: linear-gradient(135deg, #86f5df 0%, #5ae3cb 100%);
+  background: var(--guide-user-bg);
   border-radius: 16px 6px 16px 16px;
-  color: #072830;
+  color: var(--guide-user-fg);
   font-weight: 500;
   max-width: 86%;
-  box-shadow: 0 10px 26px rgba(64, 214, 188, 0.22);
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--teal) 26%, transparent);
 }
 
 .guide-thread time {
@@ -287,12 +258,12 @@
 
 .guide-thread .from-user time {
   justify-content: space-between;
-  color: #0c3d46;
-  opacity: 0.78;
+  color: var(--guide-user-fg);
+  opacity: 0.8;
 }
 
 .guide-step {
-  color: #84e1d0;
+  color: var(--teal-text);
   padding-left: 32px;
   font-size: 12.5px;
 }
@@ -306,7 +277,7 @@
 }
 
 .guide-results details {
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: 1px solid var(--border);
   padding: 8px 0;
   font-size: 12px;
 }
@@ -324,8 +295,8 @@
 .guide-exports button {
   padding: 5px 10px;
   font-size: 12px;
-  background: rgba(22, 34, 48, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: color-mix(in srgb, var(--panel-solid) 76%, transparent);
+  border: 1px solid var(--border);
 }
 
 .guide-empty {
@@ -341,7 +312,7 @@
 }
 
 .guide-empty svg {
-  color: #6ee9cf;
+  color: var(--teal-bright);
   margin-bottom: 2px;
 }
 
@@ -374,8 +345,8 @@
   padding: 0;
   border-radius: 50%;
   flex: none;
-  background: rgba(18, 28, 42, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: color-mix(in srgb, var(--panel-solid) 62%, transparent);
+  border: 1px solid var(--border-strong);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   color: var(--text-dim, #c8d2e4);
@@ -383,30 +354,30 @@
 }
 
 .guide-rail button:hover {
-  background: rgba(100, 229, 202, 0.2);
-  border-color: rgba(100, 229, 202, 0.42);
+  background: color-mix(in srgb, var(--teal) 22%, transparent);
+  border-color: color-mix(in srgb, var(--teal) 50%, transparent);
   color: var(--text, #ffffff);
   transform: scale(1.06);
 }
 
 .guide-rail button[aria-pressed="true"] {
-  background: rgba(100, 229, 202, 0.24);
-  border-color: rgba(100, 229, 202, 0.55);
-  color: #6ee9cf;
-  box-shadow: 0 0 14px rgba(94, 234, 212, 0.2);
+  background: color-mix(in srgb, var(--teal) 26%, transparent);
+  border-color: color-mix(in srgb, var(--teal) 60%, transparent);
+  color: var(--teal-text);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--teal) 28%, transparent);
 }
 
 .guide-rail button.guide-rail-close:hover {
-  background: rgba(255, 107, 129, 0.2);
-  border-color: rgba(255, 107, 129, 0.45);
-  color: #ff8fa3;
+  background: color-mix(in srgb, var(--bad) 22%, transparent);
+  border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+  color: var(--bad);
 }
 
 .guide-rail-sep {
   width: 20px;
   height: 1px;
   margin: 2px 0;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--border-strong);
   flex: none;
 }
 
@@ -423,8 +394,9 @@
   line-height: 1;
   padding: 1px 2.5px;
   border-radius: 4px;
-  background: rgba(10, 18, 28, 0.9);
-  color: #6ee9cf;
+  background: var(--panel-solid);
+  color: var(--teal-text);
+  border: 1px solid color-mix(in srgb, var(--teal) 30%, transparent);
 }
 
 /* Transparent floating composer line at the bottom */
@@ -437,12 +409,12 @@
   padding: 10px 0 0;
   background: transparent;
   border: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: 1px solid var(--border-strong);
   border-radius: 0;
 }
 
 .guide-panel .guide-composer:focus-within {
-  border-top-color: rgba(110, 233, 207, 0.55);
+  border-top-color: color-mix(in srgb, var(--teal) 65%, transparent);
 }
 
 .guide-panel .guide-composer input[aria-label="Ask APIMAN"] {
@@ -468,13 +440,13 @@
   align-items: center;
   gap: 4px;
   position: relative;
-  color: #8ee2d6;
+  color: var(--teal-text);
   cursor: pointer;
   border-radius: 10px;
 }
 
 .guide-panel .guide-files:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--teal) 14%, transparent);
 }
 
 .guide-panel .guide-files input {
@@ -488,7 +460,7 @@
 }
 
 .guide-files:focus-within {
-  outline: 2px solid #64e5ca;
+  outline: 2px solid var(--teal);
 }
 
 .guide-panel button.guide-send {
@@ -499,67 +471,153 @@
   flex: none;
 }
 
+/* Standalone top-right live subtitle — ALWAYS detached from chatbox, works even when chat is closed */
+.guide-caption {
+  position: fixed;
+  top: 84px;
+  right: 22px;
+  z-index: 1200;
+  width: min(390px, calc(100vw - 36px));
+  padding: 11px 14px 13px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--panel-solid) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--teal) 36%, var(--border-strong));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.34),
+    0 0 24px color-mix(in srgb, var(--teal) 14%, transparent);
+  color: var(--text);
+  transition: opacity 0.45s ease, transform 0.45s ease;
+  animation: caption-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.guide-caption.finished {
+  opacity: 0.72;
+}
+
+.guide-caption-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.guide-caption-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guide-caption-meta small {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--teal-text);
+  text-transform: uppercase;
+}
+
+.guide-caption-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+}
+
+.guide-caption-wave i {
+  display: block;
+  width: 2.5px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--teal-bright);
+  opacity: 0.75;
+}
+
+.guide-caption:not(.finished) .guide-caption-wave i {
+  animation: caption-wave 0.9s ease-in-out infinite;
+}
+
+.guide-caption:not(.finished) .guide-caption-wave i:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.guide-caption:not(.finished) .guide-caption-wave i:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+.guide-caption:not(.finished) .guide-caption-wave i:nth-child(4) {
+  animation-delay: 0.42s;
+}
+
+.guide-caption-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.guide-caption-actions button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.guide-caption-actions button:hover {
+  background: color-mix(in srgb, var(--teal) 18%, transparent);
+  color: var(--text);
+}
+
+.guide-caption-actions button[aria-pressed="true"] {
+  color: var(--teal-text);
+  background: color-mix(in srgb, var(--teal) 16%, transparent);
+}
+
+.guide-caption-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.guide-caption-text .outgoing {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.guide-caption-text .active-line {
+  font-size: 14px;
+  line-height: 1.48;
+  font-weight: 500;
+  color: var(--text);
+  animation: caption-line 0.25s ease-out;
+}
+
 /* Light theme refinements */
 html[data-theme="light"] .guide-thread .from-guide p {
   background: rgba(255, 255, 255, 0.88);
-  border-color: rgba(15, 23, 42, 0.1);
+  border-color: color-mix(in srgb, var(--teal) 22%, rgba(15, 23, 42, 0.08));
   color: #101522;
   box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
 }
 
-html[data-theme="light"] .guide-day span {
-  background: rgba(255, 255, 255, 0.82);
-  border-color: rgba(15, 23, 42, 0.1);
-  color: #334155;
-}
-
-html[data-theme="light"] .guide-scope {
-  color: #0f766e;
-}
-
-html[data-theme="light"] .guide-avatar {
-  background: rgba(15, 118, 110, 0.1);
-  border-color: rgba(15, 118, 110, 0.25);
-  color: #0f766e;
-}
-
-html[data-theme="light"] .guide-bot-icon {
-  color: #0f766e;
-}
-
 html[data-theme="light"] .guide-rail button {
-  background: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.84);
   border-color: rgba(15, 23, 42, 0.12);
   color: #334155;
 }
 
 html[data-theme="light"] .guide-rail button[aria-pressed="true"] {
-  background: rgba(20, 184, 166, 0.18);
-  border-color: rgba(15, 118, 110, 0.42);
-  color: #0f766e;
+  background: color-mix(in srgb, var(--teal) 16%, #ffffff);
+  border-color: color-mix(in srgb, var(--teal) 45%, transparent);
+  color: var(--teal-text);
 }
 
-html[data-theme="light"] .guide-rail-sep {
-  background: rgba(15, 23, 42, 0.14);
-}
-
-html[data-theme="light"] .guide-pace-tag {
-  background: rgba(255, 255, 255, 0.96);
-  color: #0f766e;
-}
-
-html[data-theme="light"] .guide-panel .guide-composer {
-  border-top-color: rgba(15, 23, 42, 0.14);
-}
-
-html[data-theme="light"] .guide-panel .guide-files {
-  color: #0f766e;
-}
-
-html[data-theme="light"] .guide-notice,
-html[data-theme="light"] .memory-confirm {
-  background: rgba(255, 255, 255, 0.92);
-  color: #1e293b;
+html[data-theme="light"] .guide-caption {
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
 }
 
 /* Pointer and suggestion bubble */
@@ -581,10 +639,10 @@ html[data-theme="light"] .memory-confirm {
   bottom: 68px;
   width: min(315px, calc(100vw - 36px));
   padding: 16px 16px 12px;
-  background: rgba(21, 45, 59, 0.94);
+  background: color-mix(in srgb, var(--panel-solid) 94%, transparent);
   backdrop-filter: blur(18px);
-  color: #edf9f7;
-  border: 1px solid rgba(100, 229, 202, 0.25);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--teal) 32%, transparent);
   border-radius: 19px 19px 4px 19px;
   box-shadow: 0 8px 38px rgba(5, 31, 54, 0.32);
 }
@@ -596,9 +654,9 @@ html[data-theme="light"] .memory-confirm {
   bottom: -7px;
   width: 12px;
   height: 12px;
-  background: rgba(21, 45, 59, 0.94);
+  background: color-mix(in srgb, var(--panel-solid) 94%, transparent);
   transform: rotate(45deg);
-  border: solid rgba(100, 229, 202, 0.25);
+  border: solid color-mix(in srgb, var(--teal) 32%, transparent);
   border-width: 0 1px 1px 0;
 }
 
@@ -623,15 +681,15 @@ html[data-theme="light"] .memory-confirm {
 
 .guide-bubble > div button:first-child {
   font-size: 13px;
-  background: #64e5ca;
-  color: #092725;
+  background: var(--guide-user-bg);
+  color: var(--guide-user-fg);
   padding: 7px 12px;
 }
 
 .guide-bubble > div button:last-child {
   font-size: 12px;
   background: none;
-  color: #c2d9df;
+  color: var(--muted);
 }
 
 /* Desktop docked split — fully transparent floating chat with room beside page */
@@ -643,24 +701,29 @@ html[data-theme="light"] .memory-confirm {
   }
   .apiman-guide .guide-panel {
     width: 432px;
-    height: min(740px, calc(100dvh - 42px));
+    height: min(680px, calc(100dvh - 196px));
   }
 }
 
 /* Mobile & narrow screens — add soft backdrop blur so floating text stays readable */
 @media (max-width: 1099px) {
+  .guide-caption {
+    top: 76px;
+    right: 14px;
+    left: 14px;
+    width: auto;
+  }
   .apiman-guide .guide-panel {
     padding: 14px;
     border-radius: 20px;
-    background: rgba(12, 22, 34, 0.82);
+    background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
     backdrop-filter: blur(24px);
     -webkit-backdrop-filter: blur(24px);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid var(--border-strong);
     box-shadow: 0 22px 70px rgba(0, 0, 0, 0.45);
   }
-  html[data-theme="light"] .apiman-guide .guide-panel {
-    background: rgba(248, 250, 252, 0.88);
-    border-color: rgba(15, 23, 42, 0.12);
+  .guide-thread {
+    padding-top: 44px;
   }
   .apiman-guide.is-guiding .guide-panel {
     height: auto;
@@ -669,6 +732,31 @@ html[data-theme="light"] .memory-confirm {
   .is-guiding .guide-panel .guide-rail,
   .is-guiding .guide-panel .guide-composer {
     display: none !important;
+  }
+}
+
+@keyframes caption-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes caption-line {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes caption-wave {
+  0%, 100% {
+    height: 4px;
+    opacity: 0.5;
+  }
+  50% {
+    height: 12px;
+    opacity: 1;
   }
 }
 
@@ -696,7 +784,11 @@ html[data-theme="light"] .memory-confirm {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .guide-pointer {
+  .guide-pointer,
+  .guide-caption,
+  .guide-caption-wave i,
+  .guide-caption-text .active-line {
     transition: none !important;
+    animation: none !important;
   }
 }

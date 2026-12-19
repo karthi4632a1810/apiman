@@ -86,10 +86,36 @@ export function Assistant({
   screen: string;
 }) {
   const [open, toggle] = useState(false),
-    [captions, showCaptions] = useState(true),
+    [captions, showCaptions] = useState(() => {
+      try {
+        return localStorage.getItem("apiman-guide-captions") !== "off";
+      } catch {
+        return true;
+      }
+    }),
     [replyId, nextReply] = useState(0),
-    [voice, speak] = useState(false),
+    [voice, speak] = useState(() => {
+      try {
+        return localStorage.getItem("apiman-guide-voice") === "on";
+      } catch {
+        return false;
+      }
+    }),
     [cloud, useCloud] = useState(false);
+  useEffect(() => {
+    try {
+      localStorage.setItem("apiman-guide-captions", captions ? "on" : "off");
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [captions]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("apiman-guide-voice", voice ? "on" : "off");
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [voice]);
   const [question, ask] = useState(""),
     [answer, setAnswer] = useState(""),
     [busy, setBusy] = useState(false);
@@ -324,7 +350,7 @@ export function Assistant({
       if (!click)
         el.animate?.(
           [
-            { outline: "3px solid #19cbb3" },
+            { outline: "3px solid var(--teal)" },
             { outline: "3px solid transparent" },
           ],
           550,
@@ -470,16 +496,32 @@ export function Assistant({
         say(intro + "You're on " + scope(here) + ". " + screens[screen]);
         return;
       }
-      if (/^(hi|hello|hey|good morning|good evening)[!. ]*$/i.test(q)) {
+      if (/^(hi|hello|hey|yo|hii+|good morning|good afternoon|good evening)[!. ]*$/i.test(q)) {
+        const hour = new Date().getHours();
+        const greet = hour < 12 ? "Good morning!" : hour < 17 ? "Hey there!" : "Good evening!";
         say(
-          "Hi! I’m here with you on " +
-            visibleScope +
-            ". What would you like to check?",
+          `${greet} Happy to help — what would you like me to pull up or check for you?`,
         );
         return;
       }
-      if (/^(thanks|thank you)[!. ]*$/i.test(q)) {
-        say("You're welcome. I'll keep your place here.");
+      if (/^(how are you|how's it going|what's up|wassup)[?!. ]*$/i.test(q)) {
+        say(
+          "Doing great, thanks for asking! Everything's live on my end — what should we look into?",
+        );
+        return;
+      }
+      if (/^(who are you|what are you|what can you do)[?!. ]*$/i.test(q)) {
+        say(
+          "I'm your APIMAN teammate. Ask me about today's traffic, failed calls, WATI delivery status, or any service — I can jump right to the screen, pull up calls, or export a quick report.",
+        );
+        return;
+      }
+      if (/^(thanks|thank you|thx|awesome|nice|great|cool)[!. ]*$/i.test(q)) {
+        say("Anytime! Just give me a shout whenever you need anything else.");
+        return;
+      }
+      if (/^(bye|goodbye|see you|good night)[!. ]*$/i.test(q)) {
+        say("Take care! I'll be right here when you get back.");
         return;
       }
       let plan: Record<string, string> = {};
@@ -520,7 +562,7 @@ export function Assistant({
       check();
       const prefix =
         cloud && !localSearch && !files.length && !plan.answer
-          ? "AI unavailable. Using local filters. "
+          ? "I couldn't reach the cloud model just now, so I checked your dashboard directly. "
           : "";
       const takeThere =
         /take me there|go there|show me those events/i.test(q) &&
@@ -707,16 +749,19 @@ export function Assistant({
           (summary?.ok
             ? summaryAnswer(summary.data, outcome) +
               (partial
-                ? " Results and downloads include only the latest 1,000."
+                ? " That only covers the latest 1,000 calls."
                 : "")
             : describe(found, partial)) +
           (localSearch
             ? permitted
-              ? " Search covers recorded requests" +
-                (files.length ? " and selected PDFs." : " only.")
-              : " Your role can search template names only."
+              ? found.length
+                ? " I searched your recorded requests" +
+                  (files.length ? " and the PDFs you shared." : ".")
+                : " I checked the recorded requests here — try widening the date range or switching the service filter" +
+                  (files.length ? ", or double-check the text in your PDFs." : ", or attach a PDF if it's inside a document.")
+              : " With your role, I can only search template names here."
             : "") +
-          (found.length ? " Choose a report format below." : ""),
+          (found.length ? " Want to download it? Pick a format below." : ""),
       );
     } catch {
       if (id === run.current)
@@ -743,10 +788,19 @@ export function Assistant({
         <MousePointer2
           className="guide-pointer"
           style={{ ...spot, transitionDuration: pace * 0.59 + "s" }}
-          fill="#18c9ab"
+          fill="var(--teal)"
         />
       )}
-      {open && answer && <Captions key={replyId} answer={answer} visible={captions} voice={voice} />}
+      {answer && (
+        <Captions
+          key={replyId}
+          answer={answer}
+          visible={captions}
+          voice={voice}
+          onToggleVoice={() => speak((v) => !v)}
+          onDismiss={() => setAnswer("")}
+        />
+      )}
       {!open && tips.bubble && (
         <div className="guide-bubble" role="status">
           <button
@@ -941,7 +995,6 @@ export function Assistant({
                   run.current++;
                   guide.navigating.current = false;
                   setStep("");
-                  setAnswer("");
                   pendingQuestion.current = "";
                   setConfirmClear(false);
                   toggle(false);
