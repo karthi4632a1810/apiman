@@ -1,3 +1,4 @@
+import { asksForTopModel, rankModels } from "./modelRanking";
 import { Captions } from "./Captions";
 import { CallButton } from "./CallButton";
 import { useEffect, useRef, useState } from "react";
@@ -222,7 +223,8 @@ export function Assistant({
     const q = input.trim(),
       lower = q.toLowerCase(),
       terms = searchTerms(q);
-    const localSearch = !!(
+    const modelQuestion = asksForTopModel(q);
+    const localSearch = !modelQuestion && !!(
       terms.number ||
       terms.text ||
       terms.pdf ||
@@ -347,7 +349,7 @@ export function Assistant({
             ],
             240,
           );
-      if (!click)
+      if (!click && !el.dataset.endpoint)
         el.animate?.(
           [
             { outline: "3px solid var(--teal)" },
@@ -474,7 +476,7 @@ export function Assistant({
         return;
       }
       if (
-        !localSearch &&
+        !modelQuestion && !localSearch &&
         /what('s| is) (this|that)|this (screen|graph|chart|view|page)|why|spike|explain|where am i|what.*filter|current (screen|filters)|what am i|what does this/i.test(
           q,
         )
@@ -525,7 +527,7 @@ export function Assistant({
         return;
       }
       let plan: Record<string, string> = {};
-      if (cloud && !localSearch && !files.length) {
+      if (cloud && !modelQuestion && !localSearch && !files.length) {
         const resp = await fetch(
           "/api/v1/organizations/" + org.organizationId + "/assistant",
           {
@@ -577,9 +579,9 @@ export function Assistant({
         ? "wati"
         : (providerSlugs.find((p) => lower.includes(p)) ??
           providerSlugs.find((p) => p === plan.provider) ??
-          (followUp ? last?.providerSlug : undefined));
+          (followUp || modelQuestion ? last?.providerSlug : undefined));
       const analytics =
-        followUp ||
+        modelQuestion || followUp ||
         providerSlug ||
         localSearch ||
         /report|calls?|status|usage|failed|traffic|today|yesterday|analytics|last month/i.test(
@@ -707,6 +709,41 @@ export function Assistant({
           ? undefined
           : await fetchAnalyticsSummary(org.organizationId, filters);
       check();
+      if (modelQuestion && !webhook) {
+        if (!summary?.ok) throw Error("Summary unavailable");
+        const result = rankModels(summary.data, outcome);
+        if (result.keys.length) {
+          const tab = root + ' [data-breakdown-tab="APIs"]';
+          const selector = (key: string) => root + ' tr[data-endpoint="' + CSS.escape(key) + '"]';
+          // The summary and table mount asynchronously, including during tab transitions.
+          async function waitForTarget(query: string) {
+            for (let attempt = 0; attempt < 40; attempt++) {
+              check();
+              if (document.querySelector(query)) return true;
+              await wait(50);
+            }
+            return false;
+          }
+          if (await waitForTarget(tab)) {
+            await point(tab, true);
+            const first = selector(result.keys[0]);
+            if (await waitForTarget(first)) {
+              await point(first);
+              const rows = result.keys.map(key => document.querySelector(selector(key)));
+              rows.forEach(row => row?.classList.add("model-winner"));
+              const timer = window.setTimeout(clear, 5000);
+              function clear() {
+                clearTimeout(timer);
+                rows.forEach(row => row?.classList.remove("model-winner"));
+                document.removeEventListener("click", clear, true);
+              }
+              document.addEventListener("click", clear, true);
+            }
+          }
+        }
+        say(result.answer);
+        return;
+      }
       if (watiChannel === "webhook" && summary?.ok) {
         await point(root + " .traffic-plot");
         say(

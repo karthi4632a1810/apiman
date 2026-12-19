@@ -1,3 +1,4 @@
+import { endpointKey } from "./modelRanking";
 import { CallButton } from "./CallButton";
 import { useCallback, useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
@@ -144,8 +145,10 @@ export function Breakdown({
           {tabs.map((t) => (
             <button
               key={t}
+              data-breakdown-tab={t}
               aria-pressed={tab === t}
               onClick={() => {
+                if (t === "APIs") setSearch("");
                 if (tab !== t) changeView("tab", () => setTab(t));
               }}
             >
@@ -193,7 +196,7 @@ export function Breakdown({
           <tbody>
             {tab === "APIs" &&
               items.map((r) => (
-                <tr key={JSON.stringify([r.providerSlug, r.method, r.routePath])}>
+                <tr key={endpointKey(r)} data-endpoint={endpointKey(r)}>
                   <td>
                     {r.operationId ? (
                       <button

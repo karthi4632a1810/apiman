@@ -618,3 +618,18 @@
 }
 
 .traffic-range-inline .traffic-switch { flex-wrap: wrap; }
+
+/* Keep the result visible through live count updates on the same API row. */
+.traffic-table tr.model-winner {
+  outline: 2px solid var(--teal-text);
+  outline-offset: -2px;
+  background-color: color-mix(in srgb, var(--teal-text) 12%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .traffic-table tr.model-winner {
+    animation: model-winner-pulse 500ms ease-in-out 3;
+  }
+  @keyframes model-winner-pulse {
+    50% { outline-color: transparent; background-color: transparent; }
+  }
+}
