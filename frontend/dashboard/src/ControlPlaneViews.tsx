@@ -649,9 +649,9 @@ export function ApplicationsView({
               )}
 
               {active && selectedApp.isBuiltin && activeOrg.role === "owner" && canManageKeys &&
-                <AssistantKey key={selectedApp.id} app={selectedApp} csrf={session.csrfToken} fail={handleFailure} />}
+                <AssistantKey key={`assistant-key-${selectedApp.id}`} app={selectedApp} csrf={session.csrfToken} fail={handleFailure} />}
               <AppServicesSection
-                key={selectedApp.id}
+                key={`app-services-${selectedApp.id}`}
                 organizationId={activeOrg.organizationId}
                 csrfToken={session.csrfToken}
                 application={selectedApp}
