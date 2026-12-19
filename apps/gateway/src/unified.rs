@@ -74,6 +74,7 @@ pub async fn chat_completions(
     // Attribute only authenticated requests with a validated provider. The
     // stream pump records its own outcome once the response has finished.
     let mut log = UnifiedRequestLog {
+        exchange: crate::analytics::capture(&body_bytes, None),
         pool: state.db.pool(),
         ids,
         key: &key_ctx,
@@ -368,6 +369,12 @@ pub async fn chat_completions(
             None => BudgetOutcome::SettledEstimated,
         };
         reconcile_budgets(state.db.pool(), &reservations, outcome).await;
+        if log.exchange.is_some() {
+            log.exchange = crate::analytics::with_reply(
+                log.exchange.take(),
+                &serde_json::to_vec(&normalized).unwrap_or_default(),
+            );
+        }
         log.record(StatusCode::OK, None);
 
         tracing::info!(
@@ -448,6 +455,7 @@ struct StreamPumpContext {
 }
 
 struct UnifiedRequestLog<'a> {
+    exchange: Option<serde_json::Value>,
     pool: &'a PgPool,
     ids: RequestIds,
     key: &'a crate::proxy::ApiKeyContextRow,
@@ -493,6 +501,7 @@ impl UnifiedRequestLog<'_> {
                 failure_reason: error.map(str::to_owned),
                 latency_ms: i32::try_from(self.call_started.elapsed().as_millis())
                     .unwrap_or(i32::MAX),
+                exchange: self.exchange,
                 wati_tracking: None,
             },
         );
@@ -689,6 +698,7 @@ async fn pump_unified_sse(
             failure_reason: (!stream_completed)
                 .then(|| "Unified chat stream did not finish cleanly".to_owned()),
             latency_ms: i32::try_from(ctx.call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
+            exchange: None,
             wati_tracking: None,
         },
     );

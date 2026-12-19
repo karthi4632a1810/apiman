@@ -257,15 +257,17 @@ export function Breakdown({
 }
 
 export function RecentCalls({
+  initialOutcome="all",
   org,
   expire,
   filters,
 }: {
   org: string;
   expire: () => void;
+  initialOutcome?: "all"|"success"|"failed";
   filters: AnalyticsFilters;
 }) {
-  const [outcome, setOutcome] = useState<"all" | "success" | "failed">("all");
+  const [outcome, setOutcome] = useState<"all" | "success" | "failed">(initialOutcome);
   const [cursors, setCursors] = useState<string[]>([]);
   const beforeId = cursors.at(-1);
   const load = useCallback(
@@ -322,7 +324,8 @@ export function RecentCalls({
                           {r.method} {r.routePath}
                         </code>
                       </td>
-                      <td data-label="Template">{r.templateName ?? "—"}</td>
+                      <td data-label="Template">{r.templateName ?? "—"}
+                      {r.exchange && <details><summary>Request &amp; reply</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxWidth:"min(440px,65vw)",maxHeight:320,overflow:"auto"}}>{JSON.stringify(r.exchange,null,2)}</pre></details>}</td>
                       <td data-label="HTTP">{r.httpStatus}</td>
                       <td
                         data-label="Outcome"

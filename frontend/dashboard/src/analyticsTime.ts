@@ -1,6 +1,6 @@
 import type { CallBucket, CallCounts, Interval, ServiceSeriesPoint, TimeRange } from "./watiAnalytics";
 
-export type Period = "day" | "month" | "year" | "week" | "today" | "yesterday" | "24h";
+export type Period = "lastMonth" | "day" | "month" | "year" | "week" | "today" | "yesterday" | "24h";
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export const timezone = zone === "Asia/Calcutta" ? "Asia/Kolkata" : zone;
 const hour = 3600000;
@@ -22,6 +22,7 @@ export function preset(period: Period, now = new Date()): TimeRange {
     d = now.getDate();
   const end = new Date(now.getTime() + 1);
   switch (period) {
+    case "lastMonth": return range(new Date(y,m-1,1), new Date(y,m,1),"day");
     case "today":
       return range(new Date(y, m, d), end, "hour");
     case "yesterday":
@@ -169,4 +170,16 @@ export function sumCalls(series: CallCounts[]): CallCounts {
 
 export function successRate({ totalCalls, successCalls }: CallCounts) {
   return totalCalls ? ((100 * successCalls) / totalCalls).toFixed(1) + "%" : "—";
+}
+
+export function bucketWindow(parent:TimeRange, bucket:string):TimeRange {
+  const start=new Date(bucket), end=new Date(start);
+  switch(parent.interval){
+    case "hour": end.setHours(end.getHours()+1); break;
+    case "day": end.setDate(end.getDate()+1); break;
+    case "month": end.setMonth(end.getMonth()+1); break;
+    case "year": end.setFullYear(end.getFullYear()+1); break;
+  }
+  return range(new Date(Math.max(+start, Date.parse(parent.from))),new Date(Math.min(+end,Date.parse(parent.to))),
+    parent.interval==="year"?"month":parent.interval==="month"?"day":"hour");
 }

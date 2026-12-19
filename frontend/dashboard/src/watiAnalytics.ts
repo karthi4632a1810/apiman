@@ -94,6 +94,8 @@ export type AnalyticsSummary = {
 };
 
 export type RequestLogItem = {
+  exchange?: Record<string, unknown>;
+  documentMatch?: string;
   providerConnectionId?: string;
   environmentId?: string;
   id: string;
@@ -487,6 +489,7 @@ function parseRequestLog(raw: unknown): RequestLogItem | undefined {
   }
   return {
     id,
+    exchange: asObj(o.exchange),
     providerConnectionId: asStr(o.provider_connection_id),
     environmentId: asStr(o.environment_id),
     requestId,
@@ -675,7 +678,7 @@ function cachedAnalyticsGet<T>(
   if (pending) return pending as Promise<ControlResult<T>>;
   const request = apiRequest(path, { parser }).then((result) => {
     analyticsPending.delete(path);
-    if (result.ok) analyticsCache.set(path, result);
+    if (result.ok && !path.includes("/analytics/requests?")) analyticsCache.set(path, result);
     return result;
   });
   analyticsPending.set(path, request as Promise<ControlResult<unknown>>);
@@ -728,6 +731,7 @@ export function analyticsRequestsKey(
 
 export function fetchApplicationTraffic(organizationId: string, range: TimeRange) {
   const params = analyticsParams({ range });
+  params.set("interval", range.interval);
   params.set("timezone", range.timezone);
   return apiRequest<ApplicationTraffic[]>(
     `/organizations/${encodeURIComponent(organizationId)}/analytics/applications?${params}`,

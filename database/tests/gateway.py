@@ -1990,7 +1990,7 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(app_obj["gateway_path_prefix"], "/wati/ipreport/api/")
                 ipreport_id = app_obj["application_id"]
 
-                with self.gateway_service(fx["db_url"], secret_sentinels=sentinels) as gw_port:
+                with self.gateway_service(fx["db_url"], secret_sentinels=sentinels, APIMAN_CAPTURE_JSON="1") as gw_port:
                     self.wait_gateway_ready(gw_port)
 
                     # 1. Wrong Bearer password -> 401 INVALID_API_KEY; key from alpha-app on ipreport -> 403 FORBIDDEN.
@@ -2128,6 +2128,15 @@ class GatewayTest(unittest.TestCase):
                 )
                 self.assertEqual(c_req, 200)
                 self.assertEqual(len(reqs["items"]), 2)
+                code, successes = mgmt_api(
+                    f"/api/v1/organizations/{fx['org_a']}/analytics/requests?application_id={ipreport_id}&outcome=success"
+                )
+                self.assertEqual(code, 200)
+                sent = next(row for row in successes["items"] if row["template_name"] == "ip_alert_v1")
+                self.assertEqual(sent["exchange"]["request"]["query"]["whatsappNumber"], "911234567890")
+                self.assertEqual(sent["exchange"]["request"]["body"]["broadcast_name"], "b1")
+                self.assertTrue(sent["exchange"]["response"]["result"])
+                self.assertNotIn(ipreport_pw_1, str(successes))
 
                 org = f"/api/v1/organizations/{fx['org_a']}"
                 templates = (

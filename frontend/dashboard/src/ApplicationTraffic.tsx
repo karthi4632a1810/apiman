@@ -157,7 +157,7 @@ export function ApplicationTraffic({
   active = true,
   onServiceThemeChange,
 }: Props) {
-  const [period, setPeriod] = useState<TrafficPeriod>("day");
+  const [period, setPeriod] = useState<TrafficPeriod>("today");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Detail>();
   useEffect(() => {
@@ -322,7 +322,7 @@ export function ApplicationTraffic({
                           when="traffic"
                           motion="shared-graph"
                         >
-                          <Sparkline
+                          <Sparkline interval={data.range.interval}
                             series={fillSeries(app.series, data.range)}
                             serviceSeries={app.serviceSeries}
                           />

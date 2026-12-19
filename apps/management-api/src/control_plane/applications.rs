@@ -118,6 +118,7 @@ struct EnvironmentSummary {
 
 #[derive(Serialize)]
 struct ApplicationSummary {
+    is_builtin: bool,
     id: Uuid,
     organization_id: Uuid,
     name: String,
@@ -222,6 +223,7 @@ struct RotateKeyResponse {
 
 #[derive(FromRow)]
 struct ApplicationRow {
+    is_builtin: bool,
     id: Uuid,
     organization_id: Uuid,
     name: String,
@@ -392,7 +394,7 @@ pub(crate) async fn list_applications(
                 a.organization_id,
                 a.name,
                 a.slug,
-                a.description,
+                a.description, a.is_builtin,
                 a.status,
                 (
                     SELECT count(*)
@@ -471,6 +473,7 @@ pub(crate) async fn list_applications(
         .map(|app| {
             let environments = env_by_app.remove(&app.id).unwrap_or_default();
             ApplicationSummary {
+                is_builtin: app.is_builtin,
                 id: app.id,
                 organization_id: app.organization_id,
                 name: app.name,
@@ -559,7 +562,7 @@ pub(crate) async fn create_application(
         sqlx::query_as::<_, ApplicationRow>(
             "INSERT INTO applications (organization_id, name, slug, description, status)
              VALUES ($1, $2, $3, $4, 'active')
-             RETURNING id, organization_id, name, slug, description, status, 0::bigint AS active_key_count, false AS has_password, 0::bigint AS service_count, created_at, updated_at",
+             RETURNING id, organization_id, name, slug, description, status,is_builtin, 0::bigint AS active_key_count, false AS has_password, 0::bigint AS service_count, created_at, updated_at",
         )
         .bind(organization_id)
         .bind(&name)
@@ -669,6 +672,7 @@ pub(crate) async fn create_application(
     }
 
     let summary = ApplicationSummary {
+        is_builtin: app.is_builtin,
         id: app.id,
         organization_id: app.organization_id,
         name: app.name,
@@ -717,7 +721,7 @@ pub(crate) async fn get_application(
                 a.organization_id,
                 a.name,
                 a.slug,
-                a.description,
+                a.description, a.is_builtin,
                 a.status,
                 (
                     SELECT count(*)
@@ -777,6 +781,7 @@ pub(crate) async fn get_application(
     };
 
     let summary = ApplicationSummary {
+        is_builtin: app.is_builtin,
         id: app.id,
         organization_id: app.organization_id,
         name: app.name,
@@ -884,7 +889,7 @@ pub(crate) async fn update_application(
             "UPDATE applications
              SET name = $1, description = $2, status = $3, updated_at = now()
              WHERE organization_id = $4 AND id = $5
-             RETURNING id, organization_id, name, slug, description, status,
+             RETURNING id, organization_id, name, slug, description, status,is_builtin,
                (
                    SELECT count(*)
                    FROM api_keys AS k
@@ -960,6 +965,7 @@ pub(crate) async fn update_application(
     }
 
     let summary = ApplicationSummary {
+        is_builtin: app.is_builtin,
         id: app.id,
         organization_id: app.organization_id,
         name: app.name,
@@ -1013,7 +1019,7 @@ pub(crate) async fn delete_application(
         sqlx::query_as(
             "UPDATE applications
              SET deleted_at = now(), updated_at = now()
-             WHERE organization_id = $1 AND id = $2 AND deleted_at IS NULL
+             WHERE organization_id = $1 AND id = $2 AND NOT is_builtin AND deleted_at IS NULL
              RETURNING id",
         )
         .bind(organization_id)

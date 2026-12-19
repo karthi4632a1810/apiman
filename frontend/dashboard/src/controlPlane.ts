@@ -41,6 +41,7 @@ export type ApplicationSummary = {
   description: string | null;
   status: "active" | "suspended" | "archived";
   activeKeyCount: number;
+  isBuiltin?: boolean;
   hasPassword: boolean;
   serviceCount: number;
   environments: EnvironmentSummary[];
@@ -470,6 +471,7 @@ function parseApplication(raw: unknown): ApplicationSummary | undefined {
     description,
     status,
     activeKeyCount,
+    isBuiltin: o.is_builtin === true,
     hasPassword,
     serviceCount,
     environments,

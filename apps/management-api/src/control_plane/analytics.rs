@@ -35,6 +35,10 @@ use uuid::Uuid;
 pub fn router(state: AuthState) -> Router {
     Router::new()
         .route(
+            "/organizations/{organization_id}/assistant",
+            post(assistant),
+        )
+        .route(
             "/organizations/{organization_id}/provider-apps",
             get(list_provider_apps).post(create_provider_app),
         )
@@ -100,6 +104,7 @@ struct AnalyticsSummaryQuery {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplicationActivityQuery {
+    interval: Option<String>,
     from: String,
     to: String,
     timezone: Option<String>,
@@ -294,6 +299,8 @@ struct AnalyticsSummaryResponse {
 
 #[derive(Serialize, FromRow)]
 struct RequestLogItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exchange: Option<serde_json::Value>,
     provider_connection_id: Option<Uuid>,
     environment_id: Option<Uuid>,
     id: Uuid,
@@ -1168,7 +1175,7 @@ async fn get_application_activity(
         sqlx::query_as::<_, ApplicationActivity>(
             r#"WITH base_logs AS (
                    SELECT application_id,
-                          date_trunc('day', created_at AT TIME ZONE $4) AS bucket,
+                          date_trunc($5, created_at AT TIME ZONE $4) AS bucket,
                           CASE
                             WHEN provider_slug = 'wati' AND route_path IN (
                                 '/api/ext/v3/webhooks',
@@ -1208,7 +1215,7 @@ async fn get_application_activity(
                    SELECT application_id, bucket, series_key, success FROM base_logs
                    UNION ALL
                    SELECT application_id,
-                          date_trunc('day', received_at AT TIME ZONE $4) AS bucket,
+                          date_trunc($5, received_at AT TIME ZONE $4) AS bucket,
                           'wati_webhook' AS series_key,
                           (normalized_status IS DISTINCT FROM 'failed') AS success
                    FROM wati_webhook_events
@@ -1250,6 +1257,11 @@ async fn get_application_activity(
         .bind(window.from)
         .bind(window.to)
         .bind(zone)
+        .bind(match query.interval.as_deref() {
+            Some("hour") => "hour",
+            None | Some("day") => "day",
+            _ => return Err(ApiError::BadRequest.response(ids)),
+        })
         .fetch_all(pool),
     )
     .await
@@ -1494,45 +1506,32 @@ async fn get_analytics_summary(
         DB_QUERY_TIMEOUT,
         sqlx::query_as::<_, WatiDeliverySummary>(
             r#"SELECT
-                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'queued')
-                             FROM gateway_request_logs
-                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
-                               AND provider_slug = 'wati'
-                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS queued,
-                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'sent')
-                             FROM gateway_request_logs
-                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
-                               AND provider_slug = 'wati'
-                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS sent,
-                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'delivered')
-                             FROM gateway_request_logs
-                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
-                               AND provider_slug = 'wati'
-                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS delivered,
-                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'read')
-                             FROM gateway_request_logs
-                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
-                               AND provider_slug = 'wati'
-                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS read,
-                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'replied')
-                             FROM gateway_request_logs
-                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
-                               AND provider_slug = 'wati'
-                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS replied,
-                   coalesce((SELECT count(*) FILTER (WHERE delivery_status = 'failed')
-                             FROM gateway_request_logs
-                             WHERE organization_id = $1 AND created_at >= $2 AND created_at < $3
-                               AND provider_slug = 'wati'
-                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS failed,
-                   coalesce((SELECT count(*)
-                             FROM wati_webhook_events
-                             WHERE organization_id = $1 AND received_at >= $2 AND received_at < $3
-                               AND ($4::uuid IS NULL OR application_id = $4)), 0)::bigint AS webhook_events"#,
+                   count(*) FILTER (WHERE delivery_status = 'queued') AS queued,
+                   count(*) FILTER (WHERE delivery_status = 'sent') AS sent,
+                   count(*) FILTER (WHERE delivery_status = 'delivered') AS delivered,
+                   count(*) FILTER (WHERE delivery_status = 'read') AS read,
+                   count(*) FILTER (WHERE delivery_status = 'replied') AS replied,
+                   count(*) FILTER (WHERE delivery_status = 'failed') AS failed,
+                   (SELECT count(*) FROM wati_webhook_events
+                     WHERE $7 AND organization_id=$1 AND received_at >= $2 AND received_at < $3
+                       AND ($4::uuid IS NULL OR application_id=$4)) AS webhook_events
+                FROM gateway_request_logs
+                WHERE organization_id=$1 AND created_at >= $2 AND created_at < $3
+                  AND provider_slug='wati' AND ($4::uuid IS NULL OR application_id=$4)
+                  AND ($5::text IS NULL OR (method=$5 AND route_path=$6))
+                  AND $8"#,
         )
         .bind(organization_id)
         .bind(window.from)
         .bind(window.to)
         .bind(query.application_id)
+        .bind(operation.map(|op| op.method))
+        .bind(operation.map(|op| op.path))
+        .bind(include_webhook_events)
+        .bind(
+            (provider.is_none() || provider.as_deref() == Some("wati"))
+                && effective_wati_channel != Some("webhook"),
+        )
         .fetch_one(pool),
     );
 
@@ -1624,7 +1623,7 @@ async fn list_analytics_requests(
         Ok(s) => s,
         Err(r) => return r,
     };
-    if let Err(r) = require_org_permission(
+    let role = match require_org_permission(
         &state,
         ids,
         &session,
@@ -1633,8 +1632,13 @@ async fn list_analytics_requests(
     )
     .await
     {
-        return r;
-    }
+        Ok(role) => role,
+        Err(r) => return r,
+    };
+    let privileged = matches!(
+        role,
+        crate::auth::rbac::OrganizationRole::Owner | crate::auth::rbac::OrganizationRole::Admin
+    );
 
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let provider_slug = match query.provider_slug.as_deref() {
@@ -1683,7 +1687,7 @@ async fn list_analytics_requests(
                 id, request_id, correlation_id, application_id, application_slug, provider_connection_id, environment_id,
                 provider_slug, mode, method, route_path, template_name,
                 http_status, upstream_status, success, error_code, failure_reason,
-                latency_ms,
+                CASE WHEN $13 THEN exchange END AS exchange, latency_ms,
                 delivery_status, wati_local_message_id, wati_message_id, whatsapp_message_id,
                 delivery_failed_code, delivery_failed_detail, last_webhook_event, webhook_received_at,
                 created_at
@@ -1751,7 +1755,7 @@ async fn list_analytics_requests(
         .bind(query.before_id)
         .bind(window.map(|w| w.from))
         .bind(window.map(|w| w.to))
-        .bind(wati_channel)
+        .bind(wati_channel).bind(privileged)
         .fetch_all(state.db.pool()),
     )
     .await
@@ -1971,4 +1975,90 @@ mod tests {
         assert!(validate_app_password("bad pass word").is_none());
         assert!(validate_app_password("apm_reserved_prefix").is_none());
     }
+}
+
+#[derive(Deserialize)]
+struct Question {
+    question: String,
+    screen: String,
+}
+
+async fn assistant(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path(org): Path<Uuid>,
+    headers: HeaderMap,
+    ApiJson(q): ApiJson<Question>,
+) -> Result<Response, Response> {
+    let session = authenticate_session(&state, ids, &headers).await?;
+    if !has_valid_csrf(&headers, &session) {
+        return Err(ApiError::CsrfRejected.response(ids));
+    }
+    require_org_permission(
+        &state,
+        ids,
+        &session,
+        org,
+        OrganizationPermission::OrganizationManage,
+    )
+    .await?;
+    if q.question.len() > 2000 || q.screen.len() > 80 {
+        return Err(ApiError::BadRequest.response(ids));
+    }
+    let unavailable = || ApiError::ServiceUnavailable.response(ids);
+    let key = std::env::var(format!("APIMAN_ASSISTANT_KEY_{}", org.simple()))
+        .or_else(|_| std::env::var("APIMAN_ASSISTANT_KEY"))
+        .map_err(|_| unavailable())?;
+    let hash = apiman_shared::crypto::hash_api_key(&key, &state.config.api_key_pepper);
+    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM api_keys k JOIN applications a ON a.id=k.application_id WHERE a.organization_id=$1 AND a.is_builtin AND k.key_hash=$2 AND k.status='active')")
+ .bind(org).bind(hash).fetch_one(state.db.pool()).await.map_err(|_|unavailable())?;
+    if !valid {
+        return Err(unavailable());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(18))
+        .build()
+        .map_err(|_| unavailable())?;
+    let url = std::env::var("APIMAN_ASSISTANT_GATEWAY")
+        .unwrap_or_else(|_| "http://127.0.0.1:2008".into());
+    for provider in ["groq", "gemini"] {
+        let Ok(model) = std::env::var(format!("APIMAN_{}_MODEL", provider.to_uppercase())) else {
+            continue;
+        };
+        let body = json!({"provider":provider,"model":model,"max_tokens":450,"messages":[
+         {"role":"system","content":"You are APIMAN's concise conversational guide. Overview shows application traffic. Applications manages keys and services. Services manages providers. Analytics shows gateway calls by time, app, provider and outcome. WATI delivery receipts are separate from gateway acceptance. Docs describes APIs. You cannot see records or perform writes. Never invent counts or actions. Return only JSON with answer (short helpful explanation), screen (analytics, applications, services, overview, docs, audit or null), provider (groq, gemini, wati, sarvam or null), period (today, yesterday, week, day for 30 days, lastMonth or null), outcome (failed, success or all). Use analytics for usage questions."},
+         {"role":"user","content":format!("Current screen {}. {}",q.screen,q.question)}
+        ]});
+        let Ok(resp) = client
+            .post(format!("{url}/api/ai/v1/chat/completions"))
+            .bearer_auth(&key)
+            .json(&body)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(data) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        if let Some(text) = data
+            .pointer("/choices/0/message/content")
+            .and_then(|x| x.as_str())
+        {
+            if let Ok(plan) = serde_json::from_str::<serde_json::Value>(
+                text.trim().trim_start_matches("```json").trim_matches('`'),
+            ) {
+                if plan["answer"].is_string() {
+                    let mut response = Json(plan).into_response();
+                    attach_refreshed_cookie(&mut response, &session);
+                    return Ok(response);
+                }
+            }
+        }
+    }
+    Err(unavailable())
 }

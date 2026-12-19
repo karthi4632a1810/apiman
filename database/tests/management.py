@@ -2254,10 +2254,13 @@ class ManagementTest(unittest.TestCase):
                 dev_tok,
             )
             self.assertEqual(c, 200)
-            self.assertEqual(len(apps_list["items"]), 1)
-            self.assertEqual(apps_list["items"][0]["total_calls"], 2)
-            self.assertEqual(apps_list["items"][0]["success_calls"], 1)
-            self.assertEqual(apps_list["items"][0]["failed_calls"], 1)
+            apps_by_slug = {row["slug"]: row for row in apps_list["items"]}
+            self.assertEqual(set(apps_by_slug), {"ipreport", "apiman"})
+            self.assertEqual(apps_by_slug["apiman"]["total_calls"], 0)
+            self.assertEqual(apps_by_slug["ipreport"]["total_calls"], 2)
+            self.assertEqual(apps_by_slug["ipreport"]["success_calls"], 1)
+            self.assertEqual(apps_by_slug["ipreport"]["failed_calls"], 1)
+            self.sql("UPDATE gateway_request_logs SET exchange='{}' WHERE NOT success", "pa_db")
 
             c, summary = api(
                 f"/api/v1/organizations/{org_a}/analytics/summary?provider_slug=wati&days=30",
@@ -2280,6 +2283,9 @@ class ManagementTest(unittest.TestCase):
             self.assertEqual(c, 200)
             self.assertEqual(len(reqs["items"]), 1)
             self.assertEqual(reqs["items"][0]["failure_reason"], "Template paused")
+            self.assertNotIn("exchange", reqs["items"][0])
+            _, owner_calls = api(f"/api/v1/organizations/{org_a}/analytics/requests?outcome=failed", "GET", owner_tok)
+            self.assertEqual(owner_calls["items"][0]["exchange"], {})
 
             self.check_call_activity(api, an_tok, org_a, org_b, app_id)
 
@@ -2538,6 +2544,56 @@ class ManagementTest(unittest.TestCase):
             self.assertEqual(c, 200)
             self.assertTrue(any(x["action"] == "ui.application_opened" for x in by_app_svc["items"]))
 
+            base = f"/api/v1/organizations/{org_a}"
+            _, applications = api(base + "/applications", token=owner_tok)
+            builtin = next(a for a in applications["items"] if a["is_builtin"])
+            self.assertEqual(builtin["slug"], "apiman")
+            app_path = base + "/applications/" + builtin["id"]
+            self.assertEqual(api(app_path, "DELETE", owner_tok, owner_csrf)[0], 404)
+            c, issued = api(app_path + "/keys", "POST", owner_tok, owner_csrf, {
+                "environment_id": builtin["environments"][0]["id"],
+                "name": "Assistant test", "scopes": ["chat:groq", "chat:gemini"],
+            })
+            self.assertEqual(c, 201)
+            calls = []
+
+            class Gateway(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    calls.append((data["provider"], self.headers.get("Authorization") == "Bearer " + issued["secret"]))
+                    self.send_response(503 if data["provider"] == "groq" else 200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"choices": [{"message": {
+                        "content": json.dumps({"answer": "Ready", "screen": "analytics"})
+                    }}]}).encode())
+
+                def log_message(self, *args):
+                    pass
+
+            with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    with self.service(
+                        DATABASE_URL=url, APIMAN_MASTER_KEY=master_key,
+                        APIMAN_ASSISTANT_GATEWAY=f"http://127.0.0.1:{server.server_port}",
+                        APIMAN_ASSISTANT_KEY=issued["secret"], APIMAN_GROQ_MODEL="a",
+                        APIMAN_GEMINI_MODEL="b", secret_sentinels=(issued["secret"],),
+                    ) as ai_port:
+                        self.wait_ready(ai_port)
+                        def ask(csrf):
+                            return request(ai_port, base + "/assistant", "POST",
+                                json.dumps({"question": "Show traffic", "screen": "overview"}),
+                                {"Content-Type": "application/json", "Cookie": "apiman_session=" + owner_tok,
+                                 "Origin": "http://localhost:1008", "X-CSRF-Token": csrf})
+                        self.assertEqual(ask("invalid")[0], 403)
+                        status, _, raw = ask(owner_csrf)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(json.loads(raw)["answer"], "Ready")
+                        self.assertEqual(calls, [("groq", True), ("gemini", True)])
+                finally:
+                    server.shutdown()
+
     def check_call_activity(self, api, token, org_a, org_b, app_id):
         # The same UTC date spans two local years. Both boundary sentinels are
         # failures on the selected API so a range leak is visible in all views.
@@ -2588,7 +2644,12 @@ class ManagementTest(unittest.TestCase):
             }
 
         apps = read("applications")["items"]
-        self.assertEqual([a["slug"] for a in apps], ["ipreport", "digest", "idle"])
+        self.assertEqual({a["slug"] for a in apps}, {"ipreport", "digest", "idle", "apiman"})
+        hourly = read("applications", interval="hour")["items"]
+        self.assertEqual(hourly[0]["series"], [
+            point("2020-12-31", 1, 0, 23), point("2021-01-01", 1, 1), point("2021-01-01", 1, 0, 1)
+        ])
+        read("applications", interval="week", status=400)
         self.assertEqual(apps[0]["application_id"], app_id)
         self.assertEqual(apps[1]["name"], "Daily Digest")
         self.assertEqual(apps[0]["series"], [point("2020-12-31", 1, 0), point("2021-01-01", 2, 1)])
@@ -2664,7 +2725,7 @@ class ManagementTest(unittest.TestCase):
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3,4,5,6,7,8,9,10,11,12",
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -2700,7 +2761,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 12")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 15")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass

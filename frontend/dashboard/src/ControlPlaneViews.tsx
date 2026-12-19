@@ -23,6 +23,7 @@ import {
 } from "./auditTracker";
 import type { AuthSession, OrganizationMembership, OrganizationRole } from "./auth";
 import {
+  issueApiKey,
   addMember,
   createApplication,
   createOrganization,
@@ -90,6 +91,40 @@ function toAppServiceTarget(
     rateLimit: svc.rateLimit,
     createdAt: svc.createdAt,
   };
+}
+
+function AssistantKey({app, csrf, fail}: {app: ApplicationSummary; csrf: string; fail: (error: ControlFailure) => void}) {
+  const [secret, setSecret] = useState("");
+  const [copyLabel, setCopyLabel] = useState("Copy key");
+  const [pending, setPending] = useState(false);
+  const env = app.environments.find((entry) => entry.name === "production" && entry.status === "active");
+  if (!env) return null;
+  async function issue(environmentId: string) {
+    setPending(true);
+    const result = await issueApiKey(app.organizationId, app.id, {
+      environmentId, name: "APIMAN assistant", scopes: ["chat:groq", "chat:gemini"]
+    }, csrf);
+    setPending(false);
+    if (result.ok) {setCopyLabel("Copy key");setSecret(result.data.secret);}
+    else fail(result);
+  }
+  return <details className="cp-muted" onToggle={(e) => { if (!e.currentTarget.open) setSecret(""); }}>
+    <summary>Assistant connection</summary>
+    {secret ? <>
+      <p>Save this key as APIMAN_ASSISTANT_KEY on the management server. It is shown once.</p>
+      <input type="password" aria-label="Assistant key" readOnly autoComplete="off" value={secret}
+        onFocus={(e) => e.currentTarget.select()} />
+      <button type="button" className="cp-secondary" onClick={async () => {
+        try {await navigator.clipboard.writeText(secret); setCopyLabel("Copied");}
+        catch {setCopyLabel("Select the key and copy manually");}
+      }}>{copyLabel}</button>
+      <button type="button" className="cp-secondary" onClick={() => setSecret("")}>Hide permanently</button>
+    </> : <>
+      <p>This issues a production key for Groq and Gemini chat only. Store it on the management server.</p>
+      <button type="button" className="cp-secondary" disabled={pending || app.status !== "active"}
+        onClick={() => void issue(env.id)}>Issue assistant key</button>
+    </>}
+  </details>;
 }
 
 export function ApplicationsView({
@@ -549,7 +584,7 @@ export function ApplicationsView({
                         {selectedApp.hasPassword ? "Change password" : "Set password"}
                       </button>
                     )}
-                    {admin && (
+                    {admin && !selectedApp.isBuiltin && (
                       <button
                         type="button"
                         className="cp-secondary"
@@ -611,6 +646,8 @@ export function ApplicationsView({
                 </form>
               )}
 
+              {active && selectedApp.isBuiltin && activeOrg.role === "owner" && canManageKeys &&
+                <AssistantKey key={selectedApp.id} app={selectedApp} csrf={session.csrfToken} fail={handleFailure} />}
               <AppServicesSection
                 key={selectedApp.id}
                 organizationId={activeOrg.organizationId}

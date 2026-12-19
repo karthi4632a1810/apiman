@@ -69,9 +69,11 @@ function LineGradient({ id }: { id: string }) {
 }
 
 export function Sparkline({
+  interval = "day",
   series,
   serviceSeries,
 }: {
+  interval?: Interval;
   series: CallBucket[];
   serviceSeries?: ServiceSeriesPoint[];
 }) {
@@ -171,7 +173,7 @@ export function Sparkline({
       {active && (
         <span className="traffic-spark-tip">
           <span>
-            {label(active.bucket, "day", true)} · {active.totalCalls.toLocaleString()}
+            {label(active.bucket, interval, true)} · {active.totalCalls.toLocaleString()}
           </span>
           {multi &&
             multiPaths
@@ -201,6 +203,7 @@ function scale(max: number) {
 }
 
 type Props = {
+  drill: (bucket:string)=>void;
   series: CallBucket[];
   serviceSeries?: ServiceSeriesPoint[];
   seriesKeys?: ServiceSeriesKey[];
@@ -208,12 +211,14 @@ type Props = {
 };
 
 function CallPlot({
+  drill,
   series,
   interval,
   lines,
 }: {
   series: CallBucket[];
   interval: Interval;
+  drill: Props["drill"];
   lines: PlottedLine[];
 }) {
   const id = useId();
@@ -267,7 +272,11 @@ function CallPlot({
   return (
     <div
       className="traffic-plot"
+      data-peak-x={points[series.reduce((best, row, i) =>
+        row.totalCalls > series[best].totalCalls ? i : best, 0)]?.x}
       ref={ref}
+      onClick={()=>drill(value.bucket)}
+      title="Click or press Enter to filter this interval"
       role="slider"
       tabIndex={0}
       aria-label={intervals[interval] + " API calls"}
@@ -279,7 +288,8 @@ function CallPlot({
       onBlur={() => setHover(undefined)}
       onKeyDown={(e) => {
         const current = hover ?? series.length - 1;
-        if (e.key === "ArrowLeft" || e.key === "ArrowDown") setHover(Math.max(0, current - 1));
+        if(e.key==="Enter" || e.key===" ") drill(value.bucket);
+        else if (e.key === "ArrowLeft" || e.key === "ArrowDown") setHover(Math.max(0, current - 1));
         else if (e.key === "ArrowRight" || e.key === "ArrowUp")
           setHover(Math.min(series.length - 1, current + 1));
         else if (e.key === "Home") setHover(0);
@@ -452,6 +462,7 @@ function CallPlot({
 }
 
 export function CallChart({
+  drill,
   series,
   serviceSeries,
   seriesKeys,
@@ -529,7 +540,7 @@ export function CallChart({
           </table>
         </div>
       ) : hasData ? (
-        <CallPlot series={series} interval={interval} lines={lines} />
+        <CallPlot drill={drill} series={series} interval={interval} lines={lines} />
       ) : (
         <p className="traffic-message">
           No gateway calls in this period. Try another range or clear a filter.

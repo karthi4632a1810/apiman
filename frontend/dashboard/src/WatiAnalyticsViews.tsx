@@ -14,6 +14,7 @@ import {
 } from "./AnalyticsBreakdown";
 import { getSeriesKeysForProvider, providerNames as providers, type ServiceSeriesKey } from "./providers";
 import {
+  bucketWindow,
   customRange,
   describeRange,
   fillSeries,
@@ -37,6 +38,7 @@ import "./analytics.css";
 
 type WindowSelection = { period: Period | "custom"; range: TimeRange };
 const periods = [
+  ["today","Today"],["yesterday","Yesterday"],["week","7 days"],["lastMonth","Last month"],
   ["day", "Daily"],
   ["month", "Monthly"],
   ["year", "Yearly"],
@@ -86,8 +88,8 @@ function RangePicker({
       <div className="traffic-switch" role="group" aria-label="Chart interval">
         {periods.map(([key, name]) => (
           <button
-            key={key}
-            aria-pressed={period === key || (period === "week" && key === "day")}
+            key={key} data-period={key}
+            aria-pressed={period === key}
             onClick={() => choose(key)}
           >
             {name}
@@ -275,9 +277,12 @@ export function CallAnalytics({
   const [watiSent, setWatiSent] = useState(true);
   const [watiWebhook, setWatiWebhook] = useState(true);
   const [selection, select] = useState<WindowSelection>(
-    () => initial ?? { period: "day", range: preset("day") },
+    () => initial ?? { period: "today", range: preset("today") },
   );
   const { range, period } = selection;
+  function drill(bucket:string) {
+    select({period:"custom", range:bucketWindow(range,bucket)});
+  }
   const top = useRef<HTMLDivElement>(null);
   const effectiveProvider = operation ? "wati" : provider || undefined;
   const isWati = effectiveProvider === "wati";
@@ -334,6 +339,27 @@ export function CallAnalytics({
       setWatiWebhook(true);
     }
   }
+  const [initialOutcome,setInitialOutcome]=useState<"all"|"success"|"failed">("all");
+  useEffect(()=>{
+    if(!apps || !active) return;
+    function apply(event:Event){
+      const d=(event as CustomEvent).detail;
+      setApp(d.applicationId??"");
+      selectProvider(d.providerSlug??"");
+      setWatiWebhook(d.watiChannel!=="sent");
+      setInitialOutcome(d.outcome);
+      select({period:d.period,range:d.range});
+    }
+    function inspect(event:Event){
+      (event as CustomEvent).detail.read(filters);
+    }
+    window.addEventListener("apiman-inspect",inspect);
+    window.addEventListener("apiman-filter",apply);
+    return ()=>{
+      window.removeEventListener("apiman-filter",apply);
+      window.removeEventListener("apiman-inspect",inspect);
+    };
+  },[active,apps,filters]);
   const refresh = useCallback(() => {
     invalidateAnalyticsSummary(org, filters);
     if (period === "custom") reload();
@@ -483,7 +509,7 @@ export function CallAnalytics({
                   motion="shared-graph"
                 >
                   <div className="traffic-graph">
-                    <CallChart
+                    <CallChart drill={drill}
                       series={fillSeries(data.series, range)}
                       serviceSeries={data.serviceSeries}
                       seriesKeys={seriesKeys}
@@ -493,7 +519,7 @@ export function CallAnalytics({
                   </div>
                 </SharedElement>
               ) : (
-                <CallChart
+                <CallChart drill={drill}
                   series={fillSeries(data.series, range)}
                   serviceSeries={data.serviceSeries}
                   seriesKeys={seriesKeys}
@@ -527,7 +553,7 @@ export function CallAnalytics({
           {section === "calls" && (
             <>
               {data.totals.totalCalls > 0 ? (
-                <RecentCalls org={org} expire={expire} filters={filters} />
+                <RecentCalls initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />
               ) : (
                 <p className="traffic-message">No calls in this period.</p>
               )}
@@ -553,7 +579,7 @@ export function CallAnalytics({
                   motion="shared-graph"
                 >
                   <div className="traffic-graph">
-                    <CallChart
+                    <CallChart drill={drill}
                       series={fillSeries(data.series, range)}
                       serviceSeries={data.serviceSeries}
                       seriesKeys={seriesKeys}
@@ -563,7 +589,7 @@ export function CallAnalytics({
                   </div>
                 </SharedElement>
               ) : (
-                <CallChart
+                <CallChart drill={drill}
                   series={fillSeries(data.series, range)}
                   serviceSeries={data.serviceSeries}
                   seriesKeys={seriesKeys}
@@ -593,7 +619,7 @@ export function CallAnalytics({
               </div>
             )}
           </div>
-          {data.totals.totalCalls > 0 && <RecentCalls org={org} expire={expire} filters={filters} />}
+          {data.totals.totalCalls > 0 && <RecentCalls initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />}
           {isWati && <WatiWebhookFeed org={org} expire={expire} filters={filters} />}
           <p className="traffic-note">
             Recorded gateway calls across all connections.{" "}

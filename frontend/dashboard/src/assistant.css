@@ -1,0 +1,136 @@
+.apiman-guide {
+  position: fixed;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  right: 18px;
+  z-index: 1100;
+  color: #edf7f8;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+.apiman-guide button {
+  color: inherit;
+  background: #283947;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  padding: 8px;
+  cursor: pointer;
+  font: inherit;
+}
+.apiman-guide button:hover,
+.apiman-guide button[aria-pressed="true"] {
+  background: #125953;
+}
+.apiman-guide button.guide-launch,
+.guide-panel form button {
+  background: #64e5ca;
+  color: #092725;
+}
+.apiman-guide button.guide-launch {
+  height: 52px;
+  width: 52px;
+  border-radius: 50%;
+  box-shadow: 0 5px 24px #071d363d;
+}
+.guide-panel {
+  width: min(410px, calc(100vw - 36px));
+  max-height: 75dvh;
+  overflow: auto;
+  background: #142431;
+  border: 1px solid #435564;
+  padding: 14px;
+  border-radius: 20px;
+  box-shadow: 0 14px 54px #0004;
+}
+.guide-panel header,
+.guide-panel form,
+.guide-panel > div:not(.guide-results) {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.guide-panel strong {
+  margin-right: auto;
+  letter-spacing: 0.05em;
+}
+.guide-panel header svg,
+.guide-panel form svg {
+  width: 18px;
+  height: 18px;
+}
+.guide-panel p,
+.guide-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+.guide-results {
+  max-height: 24dvh;
+  overflow: auto;
+  margin-bottom: 10px;
+}
+.guide-results details {
+  border-top: 1px solid #42515d;
+  padding: 8px 0;
+  font-size: 12px;
+}
+.guide-results summary {
+  cursor: pointer;
+}
+.guide-panel form {
+  margin-top: 10px;
+}
+.guide-panel input {
+  background: #081721;
+  color: white;
+  border: 1px solid #536571;
+  padding: 10px;
+  border-radius: 10px;
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+}
+.guide-pointer {
+  position: fixed;
+  pointer-events: none;
+  transition:
+    top 0.3s ease,
+    left 0.3s ease;
+  color: #102f39;
+  filter: drop-shadow(0 1px 3px #fff);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .guide-launch:hover svg {
+    animation: guide-wave 0.6s ease;
+  }
+  @keyframes guide-wave {
+    35% {
+      transform: rotate(-14deg);
+    }
+    70% {
+      transform: rotate(12deg);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guide-pointer {
+    transition: none;
+  }
+}
+.guide-files {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #8ee2d6;
+  cursor: pointer;
+}
+.guide-files input[type="file"] {
+  display: block;
+  width: 100%;
+  margin: 4px 0;
+  font-size: 12px;
+  padding: 4px;
+}

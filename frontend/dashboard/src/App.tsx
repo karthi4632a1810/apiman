@@ -1,3 +1,4 @@
+import { Assistant } from "./Assistant";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -343,6 +344,7 @@ export default function App() {
           </div>
         </div>
       </main>
+      {session && activeOrg && canViewAnalytics && <Assistant key={activeOrg.organizationId} org={activeOrg} csrf={session.csrfToken} screen={currentTab} />}
     </>
   );
 }

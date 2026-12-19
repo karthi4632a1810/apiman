@@ -10,6 +10,8 @@ See the [Phase 0 audit and roadmap](docs/phase-0-audit.md) and [local verificati
 
 Open **WATI Apps** to create an application, browse APIs, set per-app operation limits, submit and select templates, and inspect individual calls. See [WATI setup, integration and upgrade steps](docs/api/wati.md). Updating an existing checkout requires rebuilding management and gateway together.
 
+See [assistant setup, optional call capture and report exports](docs/assistant.md).
+
 Under **Overview → Application traffic**, select an application to compare gateway calls across providers. **Analytics** covers the whole organization. **WATI Apps → Analytics** lets you [compare API operations and inspect specific periods](docs/api/wati.md#call-analytics).
 
 ## Technology stack

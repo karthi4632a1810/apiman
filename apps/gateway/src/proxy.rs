@@ -830,6 +830,22 @@ async fn handle_transparent_proxy(
     };
     drop(secret);
 
+    let mut exchange = crate::analytics::capture(
+        &body_bytes,
+        (provider == "wati").then_some((&uri, &suffix_path)),
+    );
+    if provider == "wati" {
+        if let Some(record) = exchange.as_mut() {
+            if let Some(file) = crate::analytics::upload_metadata(
+                headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                &body_bytes,
+            ) {
+                record["request"]["attachment"] = file;
+            }
+        }
+    }
     if !body_bytes.is_empty() {
         req_builder = req_builder.body(body_bytes);
     }
@@ -911,6 +927,7 @@ async fn handle_transparent_proxy(
     let max_stream_duration = state.config.max_stream_duration;
     let pool_for_budget = state.db.pool().clone();
     let analytics_ctx = StreamAnalyticsContext {
+        exchange,
         organization_id: key_ctx.organization_id,
         application_id: key_ctx.application_id,
         application_slug: key_ctx.application_slug,
@@ -950,6 +967,7 @@ async fn handle_transparent_proxy(
 }
 
 struct StreamAnalyticsContext {
+    exchange: Option<serde_json::Value>,
     organization_id: Uuid,
     application_id: Uuid,
     application_slug: String,
@@ -1035,6 +1053,7 @@ fn emit_status_error_log(
             error_code: Some(error_code.to_owned()),
             failure_reason: Some(failure_reason.to_owned()),
             latency_ms: i32::try_from(call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
+            exchange: None,
             wati_tracking: None,
         },
     );
@@ -1082,7 +1101,9 @@ async fn pump_upstream_body(
                 if chunk.is_empty() {
                     continue;
                 }
-                if inspect_body && preview.len() < MAX_WATI_INSPECT_BYTES {
+                if (inspect_body || (!is_sse && analytics_ctx.exchange.is_some()))
+                    && preview.len() < MAX_WATI_INSPECT_BYTES
+                {
                     let take = (MAX_WATI_INSPECT_BYTES - preview.len()).min(chunk.len());
                     preview.extend_from_slice(&chunk[..take]);
                 }
@@ -1160,6 +1181,7 @@ async fn pump_upstream_body(
             failure_reason,
             latency_ms: i32::try_from(analytics_ctx.call_started.elapsed().as_millis())
                 .unwrap_or(i32::MAX),
+            exchange: crate::analytics::with_reply(analytics_ctx.exchange, &preview),
             wati_tracking,
         },
     );

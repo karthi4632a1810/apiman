@@ -44,6 +44,7 @@ pub struct GatewayRequestLogEntry {
     pub error_code: Option<String>,
     pub failure_reason: Option<String>,
     pub latency_ms: i32,
+    pub exchange: Option<Value>,
     pub wati_tracking: Option<WatiSendTracking>,
 }
 
@@ -284,7 +285,7 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
                     provider_slug, application_slug, mode, method, route_path,
                     template_name, http_status, upstream_status, success,
                     error_code, failure_reason, latency_ms,
-                    delivery_status, wati_local_message_id, wati_message_id, whatsapp_message_id
+                    delivery_status, wati_local_message_id, wati_message_id, whatsapp_message_id, exchange
                  )
                  VALUES (
                     $1, $2, $3, $4,
@@ -292,7 +293,7 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
                     $8, $9, $10, $11, $12,
                     $13, $14, $15, $16,
                     $17, $18, $19,
-                    $20, $21, $22, $23
+                    $20, $21, $22, $23, $24
                  )",
             )
             .bind(entry.organization_id)
@@ -317,7 +318,7 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
             .bind(initial_delivery_status)
             .bind(&first_local_id)
             .bind(&first_wati_id)
-            .bind(&first_wa_id)
+            .bind(&first_wa_id).bind(&entry.exchange)
             .execute(&pool),
         )
         .await;
@@ -569,4 +570,175 @@ mod tests {
         );
         assert!(extract_wati_send_tracking("/api/ext/v3/webhooks", 200, resp).is_none());
     }
+}
+
+fn scrub(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let k: String = key
+                    .to_ascii_lowercase()
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect();
+                if [
+                    "auth",
+                    "token",
+                    "secret",
+                    "password",
+                    "key",
+                    "cookie",
+                    "signature",
+                    "credential",
+                    "base64",
+                ]
+                .iter()
+                .any(|word| k.contains(word))
+                {
+                    *child = Value::String("[hidden]".into());
+                } else {
+                    scrub(child);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(scrub),
+        Value::String(s) => {
+            let lower = s.to_ascii_lowercase();
+            if lower.contains("bearer")
+                || lower.contains("authorization")
+                || s.len() > 8192
+                || lower.starts_with("data:")
+            {
+                *s = "[hidden]".into();
+            } else if lower.contains("://") {
+                if let Some(i) = s.find(['?', '#']) {
+                    s.truncate(i);
+                }
+                if s.contains('@') {
+                    *s = "[hidden]".into();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn capture(body: &[u8], wati: Option<(&Uri, &str)>) -> Option<Value> {
+    if std::env::var("APIMAN_CAPTURE_JSON").as_deref() != Ok("1") {
+        return None;
+    }
+    let mut request = serde_json::json!({"body":decode(body)});
+    if let Some((uri, path)) = wati {
+        let query = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .filter(|(k, _)| {
+                matches!(
+                    k.to_ascii_lowercase().as_str(),
+                    "whatsappnumber"
+                        | "messagetext"
+                        | "message"
+                        | "filename"
+                        | "fileurl"
+                        | "phone"
+                        | "template_name"
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        request["query"] = serde_json::json!(query);
+        if let Some(number) = path
+            .split('/')
+            .next_back()
+            .filter(|n| n.len() >= 7 && n.chars().all(|c| c.is_ascii_digit() || c == '+'))
+        {
+            request["target"] = Value::String(number.into());
+        }
+    }
+    scrub(&mut request);
+    Some(serde_json::json!({"request":request}))
+}
+
+fn decode(bytes: &[u8]) -> Value {
+    if bytes.len() > 32768 {
+        return Value::Null;
+    }
+    serde_json::from_slice(bytes).unwrap_or_default()
+}
+
+pub fn with_reply(mut exchange: Option<Value>, bytes: &[u8]) -> Option<Value> {
+    if let Some(v) = exchange.as_mut() {
+        v["response"] = decode(bytes);
+        scrub(&mut v["response"]);
+    }
+    exchange
+}
+
+#[test]
+fn hides_nested_credentials() {
+    let mut v = serde_json::json!({"a":[{"api_key":"abc","note":"Bearer abc","file":"https://example.org/test.pdf?sig=abc"}]});
+    scrub(&mut v);
+    assert!(!v.to_string().contains("abc"));
+    assert_eq!(v["a"][0]["file"], "https://example.org/test.pdf");
+}
+
+// A WATI session file upload has one file part. Never retain its bytes.
+pub fn upload_metadata(content_type: Option<&str>, body: &[u8]) -> Option<Value> {
+    use sha2::{Digest, Sha256};
+    let mut fields = content_type?.split(';');
+    if !fields
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
+        return None;
+    }
+    let boundary = fields
+        .find_map(|field| field.trim().strip_prefix("boundary="))?
+        .trim_matches('"');
+    if boundary.is_empty() || boundary.len() > 70 || boundary.contains(['\r', '\n']) {
+        return None;
+    }
+    let delimiter = format!("\r\n--{boundary}");
+    let mut rest = body.strip_prefix(format!("--{boundary}\r\n").as_bytes())?;
+    for _ in 0..32 {
+        let split = rest.windows(4).take(4096).position(|w| w == b"\r\n\r\n")?;
+        let header = std::str::from_utf8(&rest[..split]).ok()?;
+        let contents = &rest[split + 4..];
+        let end = contents
+            .windows(delimiter.len())
+            .position(|w| w == delimiter.as_bytes())?;
+        let after = &contents[end + delimiter.len()..];
+        if !after.starts_with(b"--") && !after.starts_with(b"\r\n") {
+            return None;
+        }
+        if let Some(raw) = header
+            .lines()
+            .find(|s| s.to_ascii_lowercase().starts_with("content-disposition:"))
+            .and_then(|s| {
+                s.split(';')
+                    .find_map(|v| v.trim().strip_prefix("filename="))
+            })
+        {
+            let filename = raw.trim_matches('"').rsplit(['/', '\\']).next()?;
+            if filename.is_empty() || filename.len() > 512 {
+                return None;
+            }
+            let mut metadata = serde_json::json!({"filename":filename,"bytes":end,"sha256":format!("{:x}",Sha256::digest(&contents[..end]))});
+            scrub(&mut metadata);
+            return Some(metadata);
+        }
+        rest = after.strip_prefix(b"\r\n")?;
+    }
+    None
+}
+
+#[test]
+fn upload_digest_excludes_multipart_headers() {
+    let body=b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"report.pdf\"\r\n\r\nabc\r\n--test--\r\n";
+    let value = upload_metadata(Some("multipart/form-data; boundary=test"), body).unwrap();
+    assert_eq!(value["filename"], "report.pdf");
+    assert_eq!(value["bytes"], 3);
+    assert_eq!(
+        value["sha256"],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert!(upload_metadata(None, body).is_none());
 }

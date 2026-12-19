@@ -617,3 +617,4 @@
   font-size: 11px;
 }
 
+.traffic-range-inline .traffic-switch { flex-wrap: wrap; }

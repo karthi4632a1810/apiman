@@ -30,17 +30,17 @@ APIMAN forwards the provider response. Inspect recipient errors even on HTTP 200
 
 ## Call analytics
 
-**Overview → Application traffic** shows the last 7 or 30 calendar days across providers, including today. Select a row to open the application report. Select a provider to narrow the chart and calls. Use **Analytics** in the main navigation to compare applications across the organization.
+**Overview → Application traffic** opens on Today. You can also choose Yesterday, 7 days or 30 days. Select a row to open the application report. Select a provider to narrow the chart and calls. Use **Analytics** in the main navigation to compare applications across the organization.
 
 In **WATI Apps → Analytics**, choose the selected application or **All applications**. The **APIs** table separates operations such as **Send template message** and **List templates** by HTTP method and route. Select an operation to see its trend, success rate, latency, failures and recent calls. **Templates** groups requests that carried a named template. Listing templates can count as an API call without naming a template.
 
-**Daily**, **Monthly** and **Yearly** show 30 days, 12 months and 5 years respectively, including the current partial period. **Custom** accepts dates and times in the browser’s time zone, including both selected minutes. It chooses hourly, daily, monthly or yearly groups based on the range. Hover, tap or use the arrow keys on the chart to read individual counts. The table button shows exact counts for every period, including zeroes. The outcome filter applies to the recent call log.
+**Daily**, **Monthly** and **Yearly** show 30 days, 12 months and 5 years respectively, including the current partial period. **Custom** accepts dates and times in the browser’s time zone, including both selected minutes. It chooses hourly, daily, monthly or yearly groups based on the range. Hover or use the arrow keys on the chart to read individual counts. Click or press Enter to narrow the time range. The table button shows exact counts for every period, including zeroes. The outcome filter applies to the recent call log.
 
 ## Limits and logging
 
 Each rule counts requests per application and WATI operation across keys and connections. A batch counts once. Limits use fixed minute windows and combine with existing policies. The v1 send, v3 send, scheduling and session APIs are distinct operations. Set a limit on each relevant operation and a broader app policy when a shared ceiling is needed. A rejected request returns 429 before WATI is contacted. If DragonflyDB cannot enforce an active limit, the gateway rejects the call with 503.
 
-Application totals in the WATI sidebar count all recorded calls across connections. **APIs & limits** covers the last 24 hours. **Analytics** uses the selected time range. The call log is scoped to authenticated gateway traffic. Dashboard template administration is recorded in Audit. Login failures and invalid app credentials cannot be attributed to a verified app. Gateway logs omit query strings, bodies and recipient path values for recognized WATI operations. Uncataloged WATI paths show as `/other` and only broader policies apply to them.
+Application totals in the WATI sidebar count all recorded calls across connections. **APIs & limits** covers the last 24 hours. **Analytics** uses the selected time range. The call log is scoped to authenticated gateway traffic. Dashboard template administration is recorded in Audit. Login failures and invalid app credentials cannot be attributed to a verified app. By default, gateway logs omit query strings, bodies and recipient path values for recognized WATI operations. See [optional exchange capture](../assistant.md#optional-exchange-capture) for exceptions. Uncataloged WATI paths show as `/other` and only broader policies apply to them.
 
 These logs use bounded, asynchronous PostgreSQL inserts. Database failures, abrupt termination and saturation can cause gaps. Check gateway logs for failed inserts. Provider responses larger than the 32 KiB inspection window may only have HTTP-level classification. These counts are unsuitable for billing.
 
