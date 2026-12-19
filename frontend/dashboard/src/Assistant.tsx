@@ -3,8 +3,16 @@ import { CallButton } from "./CallButton";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Brain,
+  CheckCheck,
+  CircleHelp,
+  Gauge,
   History,
+  Lightbulb,
   Paperclip,
+  Shield,
+  Sparkles,
+  Subtitles,
   Trash2,
   Bot,
   Send,
@@ -779,192 +787,286 @@ export function Assistant({
         </button>
       ) : (
         <div className="guide-panel">
-          <header>
-            <Bot size={21} />
-            <strong>APIMAN</strong>
-            <button
-              aria-label="Clear conversation"
-              title="Clear conversation and navigation history"
-              disabled={busy}
-              onClick={() => setConfirmClear(!confirmClear)}
-            >
-              <Trash2 />
-            </button>
-            {org.role === "owner" && (
-              <button
-                aria-pressed={cloud}
-                title="AI sends non-search questions to Groq or Gemini. Leave off for private questions."
-                disabled={!!files.length || busy}
-                onClick={() => useCloud(!cloud)}
+          <div className="guide-body">
+            <div className="guide-main">
+              <header className="guide-head">
+                <span className="guide-avatar" aria-hidden>
+                  <Bot size={20} />
+                </span>
+                <div className="guide-title">
+                  <strong>APIMAN Assistant</strong>
+                  <span className="guide-scope" title={visibleScope}>
+                    <i aria-hidden />
+                    <span>Online · {visibleScope}</span>
+                  </span>
+                </div>
+              </header>
+              {confirmClear && (
+                <div className="memory-confirm">
+                  <span>Delete all saved chats in this organization?</span>
+                  <div className="memory-confirm-actions">
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        setConfirmClear(false);
+                        guide.history.current = [guide.live.current];
+                        guide.lastAction.current = "";
+                        setRows([]);
+                        setAnswer("");
+                        setFiles([]);
+                        ask("");
+                        setEngaged(false);
+                        void memory.clear();
+                      }}
+                    >
+                      Delete my chats
+                    </button>
+                    <button onClick={() => setConfirmClear(false)}>Cancel</button>
+                  </div>
+                </div>
+              )}
+              {memory.warning && (
+                <small className="guide-notice" role="status">
+                  {memory.warning}
+                </small>
+              )}
+              {cloud && !files.length && (
+                <small className="guide-notice">
+                  Questions and recent filter types may go to Groq or Gemini.
+                  Use local mode for private data.
+                </small>
+              )}
+              <div
+                className="guide-thread"
+                role="log"
+                aria-label="Conversation"
+                ref={thread}
               >
-                {cloud && !files.length ? "Groq / Gemini" : "Local only"}
-              </button>
-            )}
-            <button
-              aria-label="Speak replies"
-              aria-pressed={voice}
-              onClick={() => speak(!voice)}
-            >
-              {voice ? <Volume2 /> : <VolumeX />}
-            </button>
-            <button
-              aria-label="Close assistant"
-              onClick={() => {
-                run.current++;
-                guide.navigating.current = false;
-                setStep("");
-                setAnswer("");
-                pendingQuestion.current = "";
-                setConfirmClear(false);
-                toggle(false);
-                setFiles([]);
-                ask("");
-                useCloud(false);
-                setBusy(false);
-                move(undefined);
-                setRows([]);
-              }}
-            >
-              <X />
-            </button>
-          </header>
-          <div className="guide-scope">
-            <i />
-            {visibleScope}
-          </div>
-          <div className="memory-options">
-            <button
-              disabled={busy}
-              aria-pressed={memory.enabled}
-              onClick={memory.toggle}
-              title="Save encrypted conversations for this account and organization"
-            >
-              Memory {memory.enabled ? "on" : "paused"}
-            </button>
-            <button aria-pressed={!tips.muted} onClick={tips.toggle}>
-              Tips {tips.muted ? "off" : "on"}
-            </button>
-            <button aria-pressed={captions} onClick={() => showCaptions(!captions)}>
-              Captions {captions ? "on" : "off"}
-            </button>
-          </div>
-          {confirmClear && (
-            <div className="memory-confirm">
-              Delete all saved chats in this organization?
+                {!messages.length && !busy && (
+                  <div className="guide-empty">
+                    <Bot size={28} />
+                    <strong>What would you like to check?</strong>
+                    <small>
+                      {memory.enabled
+                        ? "Chats are saved privately to your account."
+                        : "Memory is paused."}{" "}
+                      Try “What did I ask this morning?”
+                    </small>
+                  </div>
+                )}
+                {messages.map((m, i) => {
+                  const date = new Date(m.at);
+                  const now = new Date();
+                  const sameDay = (a: Date, b: Date) =>
+                    a.getFullYear() === b.getFullYear() &&
+                    a.getMonth() === b.getMonth() &&
+                    a.getDate() === b.getDate();
+                  const yesterday = new Date(
+                    now.getFullYear(),
+                    now.getMonth(),
+                    now.getDate() - 1,
+                  );
+                  const dayLabel = sameDay(date, now)
+                    ? "Today"
+                    : sameDay(date, yesterday)
+                      ? "Yesterday"
+                      : date.toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                        });
+                  const prevDate = i > 0 ? new Date(messages[i - 1].at) : null;
+                  const showDay = !prevDate || !sameDay(prevDate, date);
+                  return (
+                    <div key={i} className="guide-msg-group">
+                      {showDay && (
+                        <div className="guide-day">
+                          <span>{dayLabel}</span>
+                        </div>
+                      )}
+                      <div className={m.user ? "from-user" : "from-guide"}>
+                        {!m.user && (
+                          <span className="guide-bot-icon" aria-label="Assistant">
+                            <Bot size={16} />
+                          </span>
+                        )}
+                        <p>
+                          <span>{m.text}</span>
+                          <time dateTime={date.toISOString()}>
+                            {date.toLocaleString(undefined, {
+                              month: "short",
+                              day: "numeric",
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })}
+                            {m.user && <CheckCheck size={12} aria-hidden />}
+                          </time>
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+                {busy && (
+                  <div className="guide-step" role="status">
+                    {step || "Working…"}
+                  </div>
+                )}
+                {rows.length > 0 && (
+                  <>
+                    <div className="guide-results">
+                      {rows.map((r) => (
+                        <CallButton key={r.id} row={r} full />
+                      ))}
+                    </div>
+                    <div className="guide-exports">
+                      {["PDF", "Excel", "CSV", "JSON"].map((f) => (
+                        <button
+                          key={f}
+                          onClick={() => void download(rows, f, answer)}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+            <nav className="guide-rail" aria-label="Assistant controls">
               <button
-                disabled={busy}
+                type="button"
+                className="guide-rail-close"
+                aria-label="Close assistant"
+                title="Close assistant"
                 onClick={() => {
-                  setConfirmClear(false);
-                  guide.history.current = [guide.live.current];
-                  guide.lastAction.current = "";
-                  setRows([]);
+                  run.current++;
+                  guide.navigating.current = false;
+                  setStep("");
                   setAnswer("");
+                  pendingQuestion.current = "";
+                  setConfirmClear(false);
+                  toggle(false);
                   setFiles([]);
                   ask("");
-                  setEngaged(false);
-                  void memory.clear();
+                  useCloud(false);
+                  setBusy(false);
+                  move(undefined);
+                  setRows([]);
                 }}
               >
-                Delete my chats
+                <X size={16} />
               </button>
-              <button onClick={() => setConfirmClear(false)}>Cancel</button>
-            </div>
-          )}
-          {memory.warning && <small role="status">{memory.warning}</small>}
-          {cloud && !files.length && (
-            <small>
-              Questions and recent filter types may go to Groq or Gemini. Use
-              local mode for private data.
-            </small>
-          )}
-          <div
-            className="guide-thread"
-            role="log"
-            aria-label="Conversation"
-            ref={thread}
-          >
-            {!messages.length && !busy && (
-              <div className="guide-empty">
-                <Bot size={28} />
-                <strong>What would you like to check?</strong>
-                <small>
-                  {memory.enabled
-                    ? "Chats are saved privately to your account."
-                    : "Memory is paused."}{" "}
-                  Try “What did I ask this morning?”
-                </small>
-              </div>
-            )}
-            {messages.map((m, i) => (
-              <div key={i} className={m.user ? "from-user" : "from-guide"}>
-                {!m.user && <Bot size={17} aria-label="Assistant" />}
-                <p>
-                  {m.text}
-                  <time dateTime={new Date(m.at).toISOString()}>
-                    {new Date(m.at).toLocaleString(undefined, {
-                      month: "short",
-                      day: "numeric",
-                      hour: "numeric",
-                      minute: "2-digit",
-                    })}
-                  </time>
-                </p>
-              </div>
-            ))}
-            {busy && (
-              <div className="guide-step" role="status">
-                {step || "Working…"}
-              </div>
-            )}
-            {rows.length > 0 && (
-              <>
-                <div className="guide-results">
-                  {rows.map((r) => (
-                    <CallButton key={r.id} row={r} full />
-                  ))}
-                </div>
-                <div className="guide-exports">
-                  {["PDF", "Excel", "CSV", "JSON"].map((f) => (
-                    <button
-                      key={f}
-                      onClick={() => void download(rows, f, answer)}
-                    >
-                      {f}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-          <div className="guide-actions">
-            <button disabled={busy} onClick={() => void submit("Go back")}>
-              <ArrowLeft size={14} />
-              Back
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => void submit("What is this screen?")}
-            >
-              Explain
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => void submit("Show my steps")}
-            >
-              <History size={14} />
-              Steps
-            </button>
-            <select
-              value={pace}
-              aria-label="Pointer speed"
-              onChange={(e) => setPace(Number(e.target.value))}
-            >
-              <option value={1.6}>Slow</option>
-              <option value={1}>Natural</option>
-              <option value={0.35}>Fast</option>
-            </select>
+              <button
+                type="button"
+                aria-label="Clear conversation"
+                title="Clear conversation and navigation history"
+                disabled={busy}
+                onClick={() => setConfirmClear(!confirmClear)}
+              >
+                <Trash2 size={15} />
+              </button>
+              <button
+                type="button"
+                aria-label="Speak replies"
+                aria-pressed={voice}
+                title={voice ? "Voice replies on" : "Voice replies off"}
+                onClick={() => speak(!voice)}
+              >
+                {voice ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              </button>
+              {org.role === "owner" && (
+                <button
+                  type="button"
+                  aria-label={cloud && !files.length ? "Cloud AI: Groq / Gemini" : "Local only mode"}
+                  aria-pressed={cloud && !files.length}
+                  title={
+                    cloud && !files.length
+                      ? "Groq / Gemini enabled (click for Local only)"
+                      : "Local only — AI sends non-search questions to Groq or Gemini when enabled"
+                  }
+                  disabled={!!files.length || busy}
+                  onClick={() => useCloud(!cloud)}
+                >
+                  {cloud && !files.length ? <Sparkles size={15} /> : <Shield size={15} />}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Memory ${memory.enabled ? "on" : "paused"}`}
+                aria-pressed={memory.enabled}
+                title={
+                  memory.enabled
+                    ? "Memory on — saving encrypted conversations (click to pause)"
+                    : "Memory paused (click to enable)"
+                }
+                onClick={memory.toggle}
+              >
+                <Brain size={15} />
+              </button>
+              <button
+                type="button"
+                aria-label={`Tips ${tips.muted ? "off" : "on"}`}
+                aria-pressed={!tips.muted}
+                title={tips.muted ? "Tips off (click to turn on)" : "Tips on (click to mute)"}
+                onClick={tips.toggle}
+              >
+                <Lightbulb size={15} />
+              </button>
+              <button
+                type="button"
+                aria-label={`Captions ${captions ? "on" : "off"}`}
+                aria-pressed={captions}
+                title={captions ? "Captions on (click to hide)" : "Captions off (click to show)"}
+                onClick={() => showCaptions(!captions)}
+              >
+                <Subtitles size={15} />
+              </button>
+              <span className="guide-rail-sep" aria-hidden />
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Go back"
+                title="Go back"
+                onClick={() => void submit("Go back")}
+              >
+                <ArrowLeft size={15} />
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Explain this screen"
+                title="Explain this screen"
+                onClick={() => void submit("What is this screen?")}
+              >
+                <CircleHelp size={15} />
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Show my steps"
+                title="Show my steps"
+                onClick={() => void submit("Show my steps")}
+              >
+                <History size={15} />
+              </button>
+              <button
+                type="button"
+                className="guide-rail-pace"
+                aria-label={`Pointer speed: ${pace === 1.6 ? "Slow" : pace === 0.35 ? "Fast" : "Natural"}`}
+                title={`Pointer speed: ${pace === 1.6 ? "Slow" : pace === 0.35 ? "Fast" : "Natural"} (click to cycle)`}
+                onClick={() =>
+                  setPace((p) => (p === 1 ? 0.35 : p === 0.35 ? 1.6 : 1))
+                }
+              >
+                <Gauge size={14} />
+                <span className="guide-pace-tag">
+                  {pace === 1.6 ? "S" : pace === 0.35 ? "F" : "N"}
+                </span>
+              </button>
+            </nav>
           </div>
           <form
+            className="guide-composer"
             onSubmit={(e) => {
               e.preventDefault();
               void submit();
@@ -972,7 +1074,7 @@ export function Assistant({
           >
             {permitted && (
               <label className="guide-files" title="Search local PDFs">
-                <Paperclip size={17} />
+                <Paperclip size={18} />
                 <input
                   aria-label="Search local PDFs"
                   type="file"
@@ -996,8 +1098,8 @@ export function Assistant({
               onChange={(e) => ask(e.target.value)}
               maxLength={1000}
             />
-            <button disabled={busy} aria-label="Send question">
-              <Send />
+            <button disabled={busy} aria-label="Send question" className="guide-send">
+              <Send size={17} />
             </button>
           </form>
         </div>
