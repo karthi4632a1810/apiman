@@ -57,3 +57,9 @@ To search inside documents, select up to 20 local text PDFs in the assistant (12
 4. Recreate management. Open the robot as owner and switch **Local only** to **Groq / Gemini**. The service attempts Groq first, then Gemini. Model calls consume gateway quota and appear in traffic.
 
 AI mode sends the question, screen name and up to five recent menu and filter summaries (period, provider, channel, outcome and event status) to the provider for menu and filter interpretation. The browser computes results from authorized analytics. Recognized local searches and searches with selected PDFs bypass cloud planning. Keep local mode on for sensitive questions because automated detection is incomplete. No model training occurs.
+
+## Captions and call details
+
+Captions start enabled. New replies appear above the open assistant one phrase at a time. **Speak replies** controls audio separately. With audio off, captions advance at a timed reading pace. Turn **Captions** off to keep the chat transcript alone.
+
+Select the provider badge and application in Recent calls or assistant results, or expand a WATI call and select its badge. The detail window includes timing, provider status, delivery events, diagnostics and trace IDs. When capture is enabled, expand the request and response JSON for recorded fields. WATI previews use template text available in the connection’s cached catalog at send time. They can differ from the delivered message. Unresolved placeholders stay visible. For supported short Gemini and chat-completion streams, only the first result’s visible text is reconstructed from up to 32 KiB of stream data. Unified non-streaming successes show the normalized reply. Upstream errors may include the provider’s JSON error body.

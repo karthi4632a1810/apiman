@@ -139,9 +139,9 @@ export function describe(rows: RequestLogItem[], partial: boolean) {
     (partial ? "Among the latest 1,000 calls, " : "") +
     "I found " +
     rows.length +
-    " matching gateway calls. " +
-    failed +
-    " failed." +
+    (rows.length === 1
+      ? " matching gateway call. It " + (failed ? "failed." : "succeeded.")
+      : " matching gateway calls. " + failed + " failed.") +
     (ranking ? " By application, " + ranking + "." : "")
   );
 }

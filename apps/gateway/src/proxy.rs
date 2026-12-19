@@ -836,6 +836,15 @@ async fn handle_transparent_proxy(
     );
     if provider == "wati" {
         if let Some(record) = exchange.as_mut() {
+            if let Some(name) = template_name.as_deref() {
+                if let Some(body) = state
+                    .wati_template_cache
+                    .template_body(selected.connection_id, name)
+                    .await
+                {
+                    record["request"]["templateBody"] = body;
+                }
+            }
             if let Some(file) = crate::analytics::upload_metadata(
                 headers
                     .get(header::CONTENT_TYPE)
@@ -1101,10 +1110,10 @@ async fn pump_upstream_body(
                 if chunk.is_empty() {
                     continue;
                 }
-                if (inspect_body || (!is_sse && analytics_ctx.exchange.is_some()))
-                    && preview.len() < MAX_WATI_INSPECT_BYTES
+                if (inspect_body || analytics_ctx.exchange.is_some())
+                    && preview.len() <= MAX_WATI_INSPECT_BYTES
                 {
-                    let take = (MAX_WATI_INSPECT_BYTES - preview.len()).min(chunk.len());
+                    let take = (MAX_WATI_INSPECT_BYTES + 1 - preview.len()).min(chunk.len());
                     preview.extend_from_slice(&chunk[..take]);
                 }
                 if tx.send(Ok(chunk)).await.is_err() {
@@ -1181,7 +1190,15 @@ async fn pump_upstream_body(
             failure_reason,
             latency_ms: i32::try_from(analytics_ctx.call_started.elapsed().as_millis())
                 .unwrap_or(i32::MAX),
-            exchange: crate::analytics::with_reply(analytics_ctx.exchange, &preview),
+            exchange: if is_sse {
+                crate::analytics::stream_reply(
+                    analytics_ctx.exchange,
+                    &preview,
+                    stream_err.is_none(),
+                )
+            } else {
+                crate::analytics::with_reply(analytics_ctx.exchange, &preview)
+            },
             wati_tracking,
         },
     );

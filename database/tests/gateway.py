@@ -488,6 +488,17 @@ class GatewayTest(unittest.TestCase):
                     self.wfile.write(ok_body)
                     return
 
+                if path_only.endswith("/api/v1/getMessageTemplates"):
+                    payload = json.dumps({"messageTemplates": [
+                        {"elementName": "ip_alert_v1", "body": "Hello {{name}}"}
+                    ]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
                 if path_only.endswith("/api/v1/sendTemplateMessage"):
                     body_text = raw_body.decode("utf-8", errors="replace")
                     if "fail-soft" in body_text:
@@ -2017,7 +2028,7 @@ class GatewayTest(unittest.TestCase):
                         gw_port,
                         "/wati/ipreport/api/v1/sendTemplateMessage?whatsappNumber=911234567890",
                         "POST",
-                        json.dumps({"template_name": "ip_alert_v1", "broadcast_name": "b1"}),
+                        json.dumps({"template_name": "ip_alert_v1", "broadcast_name": "b1", "parameters": [{"name": "name", "value": "Demo"}]}),
                         {
                             "Authorization": f"Bearer {ipreport_pw_1}",
                             "Content-Type": "application/json",
@@ -2135,6 +2146,8 @@ class GatewayTest(unittest.TestCase):
                 sent = next(row for row in successes["items"] if row["template_name"] == "ip_alert_v1")
                 self.assertEqual(sent["exchange"]["request"]["query"]["whatsappNumber"], "911234567890")
                 self.assertEqual(sent["exchange"]["request"]["body"]["broadcast_name"], "b1")
+                self.assertEqual(sent["exchange"]["request"]["templateBody"], "Hello {{name}}")
+                self.assertEqual(sent["exchange"]["request"]["body"]["parameters"][0]["value"], "Demo")
                 self.assertTrue(sent["exchange"]["response"]["result"])
                 self.assertNotIn(ipreport_pw_1, str(successes))
 

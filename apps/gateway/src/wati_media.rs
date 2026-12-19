@@ -94,6 +94,7 @@ struct TemplateMediaSpec {
 
 #[derive(Clone, Debug)]
 struct CachedCatalog {
+    bodies: HashMap<String, Value>,
     fetched_at: Instant,
     ttl: Duration,
     templates: HashMap<String, TemplateMediaSpec>,
@@ -300,9 +301,9 @@ async fn lookup_template_media_spec(
         fetch_wati_template_catalog(state, ids, key_ctx, selected, conn_base_url, allow_loopback)
             .await;
 
-    let (ttl, templates) = match fetched {
+    let (ttl, (templates, bodies)) = match fetched {
         Ok(map) => (TEMPLATE_CACHE_TTL, map),
-        Err(()) => (TEMPLATE_NEGATIVE_TTL, HashMap::new()),
+        Err(()) => (TEMPLATE_NEGATIVE_TTL, Default::default()),
     };
     let result = templates.get(&key).cloned();
     state
@@ -310,6 +311,7 @@ async fn lookup_template_media_spec(
         .put(
             selected.connection_id,
             CachedCatalog {
+                bodies,
                 fetched_at: Instant::now(),
                 ttl,
                 templates,
@@ -320,6 +322,17 @@ async fn lookup_template_media_spec(
 }
 
 impl WatiTemplateCache {
+    pub(crate) async fn template_body(&self, id: Uuid, name: &str) -> Option<Value> {
+        let guard = self.inner.read().await;
+        let catalog = guard.get(&id)?;
+        if catalog.fetched_at.elapsed() >= catalog.ttl {
+            return None;
+        }
+        catalog
+            .bodies
+            .get(&name.trim().to_ascii_lowercase())
+            .cloned()
+    }
     async fn get_fresh(
         &self,
         connection_id: Uuid,
@@ -358,7 +371,7 @@ async fn fetch_wati_template_catalog(
     selected: &AssignedConnectionRow,
     conn_base_url: &Url,
     allow_loopback: bool,
-) -> Result<HashMap<String, TemplateMediaSpec>, ()> {
+) -> Result<(HashMap<String, TemplateMediaSpec>, HashMap<String, Value>), ()> {
     let base = apiman_shared::wati::base_for(conn_base_url.clone(), "api/v1/getMessageTemplates");
     let url = join_upstream_url(
         &base,
@@ -388,7 +401,30 @@ async fn fetch_wati_template_catalog(
         .map_err(|_| ())?
         .map_err(|_| ())?;
     let parsed: Value = serde_json::from_slice(&body).map_err(|_| ())?;
-    Ok(parse_wati_template_catalog(&parsed))
+    let mut bodies = HashMap::new();
+    if std::env::var("APIMAN_CAPTURE_JSON").as_deref() == Ok("1") {
+        if let Some(items) = parsed
+            .get("messageTemplates")
+            .or_else(|| parsed.get("message_templates"))
+            .and_then(Value::as_array)
+        {
+            for tpl in items.iter().take(500) {
+                let field = |keys: &[&str]| {
+                    keys.iter()
+                        .find_map(|key| tpl[*key].as_str().filter(|v| !v.is_empty()))
+                };
+                if let (Some(name), Some(body)) = (
+                    field(&["elementName", "element_name", "name"]),
+                    field(&["body", "bodyText", "bodyOriginal", "body_text"]),
+                ) {
+                    let mut body = Value::String(body.to_owned());
+                    crate::analytics::scrub(&mut body);
+                    bodies.insert(name.trim().to_ascii_lowercase(), body);
+                }
+            }
+        }
+    }
+    Ok((parse_wati_template_catalog(&parsed), bodies))
 }
 
 fn parse_wati_template_catalog(json: &Value) -> HashMap<String, TemplateMediaSpec> {

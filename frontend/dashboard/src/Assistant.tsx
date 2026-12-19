@@ -1,3 +1,5 @@
+import { Captions } from "./Captions";
+import { CallButton } from "./CallButton";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -76,6 +78,8 @@ export function Assistant({
   screen: string;
 }) {
   const [open, toggle] = useState(false),
+    [captions, showCaptions] = useState(true),
+    [replyId, nextReply] = useState(0),
     [voice, speak] = useState(false),
     [cloud, useCloud] = useState(false);
   const [question, ask] = useState(""),
@@ -99,6 +103,7 @@ export function Assistant({
   const [pace, setPace] = useState(1);
   const visibleScope = scope(guide.current);
   function say(text: string) {
+    nextReply(i => i + 1);
     setAnswer(text);
     add(text);
     if (pendingQuestion.current) {
@@ -112,6 +117,7 @@ export function Assistant({
   const [files, setFiles] = useState<LocalPdf[]>([]);
   async function loadPDFs(list: File[]) {
     const id = ++run.current;
+    setAnswer("");
     setBusy(true);
     setFiles([]);
     setRows([]);
@@ -173,12 +179,6 @@ export function Assistant({
     document.addEventListener("pointerdown", interrupt);
     return () => document.removeEventListener("pointerdown", interrupt);
   }, [open, busy]);
-  useEffect(() => {
-    if (voice && open && answer && window.speechSynthesis) {
-      speechSynthesis.speak(new SpeechSynthesisUtterance(answer));
-      return () => speechSynthesis.cancel();
-    }
-  }, [voice, open, answer]);
   async function submit(input = question) {
     if (!input.trim() || busy) return;
     const id = ++run.current;
@@ -324,6 +324,7 @@ export function Assistant({
       await delay(310);
       check();
     }
+    setAnswer("");
     setBusy(true);
     setRows([]);
     ask("");
@@ -737,6 +738,7 @@ export function Assistant({
           fill="#18c9ab"
         />
       )}
+      {open && answer && <Captions key={replyId} answer={answer} visible={captions} voice={voice} />}
       {!open && tips.bubble && (
         <div className="guide-bubble" role="status">
           <button
@@ -842,6 +844,9 @@ export function Assistant({
             <button aria-pressed={!tips.muted} onClick={tips.toggle}>
               Tips {tips.muted ? "off" : "on"}
             </button>
+            <button aria-pressed={captions} onClick={() => showCaptions(!captions)}>
+              Captions {captions ? "on" : "off"}
+            </button>
           </div>
           {confirmClear && (
             <div className="memory-confirm">
@@ -915,15 +920,7 @@ export function Assistant({
               <>
                 <div className="guide-results">
                   {rows.map((r) => (
-                    <details key={r.id}>
-                      <summary>
-                        {r.applicationSlug} · {r.providerSlug} ·{" "}
-                        {new Date(r.createdAt).toLocaleString()} ·{" "}
-                        {r.httpStatus}
-                        {r.documentMatch && <div>{r.documentMatch}</div>}
-                      </summary>
-                      <pre>{JSON.stringify(r, null, 2)}</pre>
-                    </details>
+                    <CallButton key={r.id} row={r} full />
                   ))}
                 </div>
                 <div className="guide-exports">

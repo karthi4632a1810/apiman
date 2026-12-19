@@ -1,0 +1,168 @@
+.provider-mark {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  width: 29px;
+  height: 29px;
+  flex: none;
+  border-radius: 9px;
+  background: #506683;
+  color: white;
+  font: bold 19px system-ui;
+}
+.provider-mark[data-provider="wati"] {
+  background: #00795e;
+}
+.provider-mark[data-provider="gemini"] {
+  background: linear-gradient(135deg, #1768cf, #814de5 60%, #c74479);
+}
+.provider-mark[data-provider="groq"] {
+  background: #c6421c;
+}
+.provider-mark[data-provider="sarvam"] {
+  background: #975915;
+}
+.provider-mark[data-provider="openrouter"] {
+  background: #5441a5;
+}
+button.inspect-call,
+.apiman-guide button.inspect-call {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  color: inherit;
+  text-align: left;
+  padding: 4px 0;
+  font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.apiman-guide button.inspect-call.full {
+  width: 100%;
+  border-bottom: 1px solid #ffffff22;
+  padding: 10px 4px;
+  border-radius: 0;
+}
+.inspect-call span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.inspect-call small {
+  display: block;
+  color: #b4cad4;
+  font-size: 12px;
+}
+button.inspect-call:hover,
+.apiman-guide button.inspect-call:hover {
+  background: var(--panel-hover);
+  text-decoration: underline;
+}
+.inspect-call [data-ok],
+.call-stats strong {
+  font: 600 12px monospace;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: #ed526222;
+  color: var(--bad);
+}
+.inspect-call [data-ok="true"],
+.call-stats [data-ok="true"] {
+  background: #18c59822;
+  color: var(--good);
+}
+.apiman-guide .inspect-call [data-ok="true"] {
+  color: #65e7ca;
+}
+.apiman-guide .inspect-call [data-ok="false"] {
+  color: #ff9ca9;
+}
+.call-dialog {
+  padding: 0;
+  width: min(700px, 95vw);
+  max-height: 89dvh;
+  background: var(--panel-solid);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  font: 14px/1.55 system-ui;
+}
+.call-dialog::backdrop {
+  background: #020811ad;
+  backdrop-filter: blur(4px);
+}
+.call-dialog header,
+.call-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.call-dialog header {
+  position: sticky;
+  top: 0;
+  background: var(--panel-solid);
+  border-bottom: 1px solid var(--border);
+  padding: 16px 20px;
+}
+.call-dialog header button {
+  margin-left: auto;
+  color: inherit;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  padding: 7px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.call-dialog h2 {
+  font-size: 17px;
+  margin: 0;
+}
+.call-dialog article {
+  padding: 18px 20px;
+}
+.call-stats {
+  flex-wrap: wrap;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.call-dialog h3 {
+  color: var(--teal-text);
+  text-transform: capitalize;
+  font-size: 14px;
+  margin: 18px 0 6px;
+}
+.call-dialog pre,
+.call-note {
+  background: var(--input-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 6px 0;
+  max-height: 45dvh;
+  overflow: auto;
+}
+.call-dialog section pre {
+  font: inherit;
+}
+.call-note {
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.call-error {
+  color: var(--bad);
+}
+.call-dialog details {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 12px;
+}
+.call-dialog summary {
+  cursor: pointer;
+  font-weight: 600;
+}

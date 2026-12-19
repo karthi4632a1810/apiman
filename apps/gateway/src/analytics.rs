@@ -572,16 +572,16 @@ mod tests {
     }
 }
 
-fn scrub(value: &mut Value) {
+pub(crate) fn scrub(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            for (key, child) in map {
+            let sensitive = |key: &str| {
                 let k: String = key
                     .to_ascii_lowercase()
                     .chars()
                     .filter(char::is_ascii_alphanumeric)
                     .collect();
-                if [
+                [
                     "auth",
                     "token",
                     "secret",
@@ -591,9 +591,36 @@ fn scrub(value: &mut Value) {
                     "signature",
                     "credential",
                     "base64",
+                    "reasoning",
                 ]
                 .iter()
                 .any(|word| k.contains(word))
+            };
+            let private_param = ["name", "key"]
+                .iter()
+                .any(|key| map.get(*key).and_then(Value::as_str).is_some_and(sensitive));
+            for (key, child) in map {
+                if child.is_u64()
+                    && matches!(
+                        key.as_str(),
+                        "prompt_tokens"
+                            | "completion_tokens"
+                            | "total_tokens"
+                            | "max_tokens"
+                            | "maxOutputTokens"
+                            | "promptTokenCount"
+                            | "candidatesTokenCount"
+                            | "totalTokenCount"
+                    )
+                {
+                    continue;
+                }
+                if sensitive(key)
+                    || (private_param && key.eq_ignore_ascii_case("value"))
+                    || matches!(
+                        key.as_str(),
+                        "inlineData" | "inline_data" | "thoughtSignature"
+                    )
                 {
                     *child = Value::String("[hidden]".into());
                 } else {
@@ -741,4 +768,64 @@ fn upload_digest_excludes_multipart_headers() {
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
     assert!(upload_metadata(None, body).is_none());
+}
+
+// Keep only visible text from bounded, single-choice provider streams. Scrub after
+// joining fragments so a credential split across two deltas remains hidden.
+pub fn stream_reply(mut exchange: Option<Value>, preview: &[u8], complete: bool) -> Option<Value> {
+    let record = exchange.as_mut()?;
+    record["streamed"] = Value::Bool(true);
+    if !complete || preview.len() > 32768 {
+        return exchange;
+    }
+    let mut text = String::new();
+    for line in String::from_utf8_lossy(preview)
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:"))
+    {
+        if line.trim() == "[DONE]" {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            return exchange;
+        };
+        if let Some(delta) = event
+            .pointer("/choices/0/delta/content")
+            .and_then(Value::as_str)
+        {
+            text.push_str(delta);
+        }
+        if let Some(parts) = event
+            .pointer("/candidates/0/content/parts")
+            .and_then(Value::as_array)
+        {
+            for part in parts {
+                if part["thought"] != true {
+                    if let Some(t) = part["text"].as_str() {
+                        text.push_str(t);
+                    }
+                }
+            }
+        }
+    }
+    if !text.is_empty() {
+        record["response"] = serde_json::json!({"text":text});
+        scrub(&mut record["response"]);
+    }
+    exchange
+}
+
+#[test]
+fn captured_stream_and_parameters_are_scrubbed() {
+    let mut value = serde_json::json!({"parameters":[{"name":"api_key","value":"sensitive"}],"usage":{"total_tokens":33}});
+    scrub(&mut value);
+    assert_eq!(value["parameters"][0]["value"], "[hidden]");
+    assert_eq!(value["usage"]["total_tokens"], 33);
+    let stream = br#"data: {"choices":[{"delta":{"content":"Bea"}}]}
+data: {"choices":[{"delta":{"content":"rer sensitive"}}]}
+"#;
+    assert_eq!(
+        stream_reply(Some(value), stream, true).unwrap()["response"]["text"],
+        "[hidden]"
+    );
 }

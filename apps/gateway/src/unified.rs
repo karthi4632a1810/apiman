@@ -281,6 +281,19 @@ pub async fn chat_completions(
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok());
         let err = normalize_upstream_error(upstream_status, retry_after);
+        if log.exchange.is_some() {
+            if let Ok(Ok(bytes)) = timeout(
+                state
+                    .config
+                    .stream_idle_timeout
+                    .min(std::time::Duration::from_millis(500)),
+                read_bounded_response(upstream_response, 32768),
+            )
+            .await
+            {
+                log.exchange = crate::analytics::with_reply(log.exchange.take(), &bytes);
+            }
+        }
         tracing::warn!(
             service = "gateway",
             request_id = %ids.request_id,
@@ -402,6 +415,7 @@ pub async fn chat_completions(
     let stream_idle_timeout = state.config.stream_idle_timeout;
     let max_stream_duration = state.config.max_stream_duration;
     let ctx = StreamPumpContext {
+        exchange: log.exchange.take(),
         ids,
         adapter,
         provider_slug: req.provider,
@@ -436,6 +450,7 @@ pub async fn chat_completions(
 }
 
 struct StreamPumpContext {
+    exchange: Option<serde_json::Value>,
     ids: RequestIds,
     adapter: UnifiedAdapter,
     provider_slug: String,
@@ -513,7 +528,7 @@ async fn pump_unified_sse(
     tx: mpsc::Sender<Result<Bytes, std::io::Error>>,
     _global_permit: OwnedSemaphorePermit,
     _org_permit: OwnedSemaphorePermit,
-    ctx: StreamPumpContext,
+    mut ctx: StreamPumpContext,
 ) {
     let deadline = tokio::time::Instant::now() + ctx.max_stream_duration;
     let mut buffer: Vec<u8> = Vec::with_capacity(4096);
@@ -525,6 +540,7 @@ async fn pump_unified_sse(
     let mut latest_usage: Option<NormalizedUsage> = None;
     let mut sent_done = false;
     let mut stream_completed = false;
+    let mut preview = Vec::new();
 
     loop {
         let now = tokio::time::Instant::now();
@@ -538,6 +554,9 @@ async fn pump_unified_sse(
         let step_timeout = ctx.stream_idle_timeout.min(deadline - now);
         match timeout(step_timeout, upstream_response.chunk()).await {
             Ok(Ok(Some(chunk))) => {
+                if ctx.exchange.is_some() && preview.len() <= 32768 {
+                    preview.extend_from_slice(&chunk[..chunk.len().min(32769 - preview.len())]);
+                }
                 if buffer.len().saturating_add(chunk.len()) > MAX_SSE_LINE_BYTES {
                     let _ = tx.try_send(Ok(format_sse_error_event(
                         "UPSTREAM_UNAVAILABLE",
@@ -698,7 +717,11 @@ async fn pump_unified_sse(
             failure_reason: (!stream_completed)
                 .then(|| "Unified chat stream did not finish cleanly".to_owned()),
             latency_ms: i32::try_from(ctx.call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
-            exchange: None,
+            exchange: crate::analytics::stream_reply(
+                ctx.exchange.take(),
+                &preview,
+                stream_completed,
+            ),
             wati_tracking: None,
         },
     );

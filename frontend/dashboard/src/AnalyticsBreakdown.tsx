@@ -1,3 +1,4 @@
+import { CallButton } from "./CallButton";
 import { useCallback, useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
 import { changeView, TabIndicator } from "./viewTransition";
@@ -321,13 +322,12 @@ export function RecentCalls({
                     <tr key={r.id}>
                       <td>{new Date(r.createdAt).toLocaleString()}</td>
                       <td>
-                        {r.applicationSlug} · {providerName(r.providerSlug)}
+                        <CallButton row={r} />
                         <code>
                           {r.method} {r.routePath}
                         </code>
                       </td>
-                      <td data-label="Template">{r.templateName ?? "—"}
-                      {r.exchange && <details><summary>Request &amp; reply</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxWidth:"min(440px,65vw)",maxHeight:320,overflow:"auto"}}>{JSON.stringify(r.exchange,null,2)}</pre></details>}</td>
+                      <td data-label="Template">{r.templateName ?? "—"}</td>
                       <td data-label="HTTP">{r.httpStatus}</td>
                       <td
                         data-label="Outcome"

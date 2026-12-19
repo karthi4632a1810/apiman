@@ -412,3 +412,81 @@
     }
   }
 }
+
+.apiman-guide:has(.guide-caption:not(.finished)) .guide-panel {
+  max-height: calc(100dvh - 202px);
+}
+.guide-caption {
+  position: absolute;
+  bottom: calc(100% + 14px);
+  right: 0;
+  width: 100%;
+  padding: 13px 18px;
+  background: linear-gradient(125deg, #193b47, #142431);
+  border: 1px solid #48717a;
+  border-radius: 20px 20px 5px 20px;
+  box-shadow: 0 12px 34px #0004;
+  pointer-events: none;
+  font-size: 16px;
+  line-height: 1.45;
+}
+.guide-caption small {
+  display: block;
+  color: #70e3d0;
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  margin-bottom: 5px;
+}
+.guide-caption div {
+  display: grid;
+  overflow: hidden;
+}
+.guide-caption span {
+  grid-area: 1/1;
+  overflow-wrap: anywhere;
+  animation: caption-enter 0.32s ease both;
+}
+.guide-caption .outgoing {
+  animation: caption-leave 0.32s ease both;
+}
+.guide-caption.finished {
+  animation: caption-hide 0.34s ease forwards;
+}
+@keyframes caption-enter {
+  from {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+}
+@keyframes caption-leave {
+  to {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+}
+@keyframes caption-hide {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guide-caption span,
+  .guide-caption .outgoing,
+  .guide-caption.finished {
+    animation-duration: 1ms;
+  }
+}
+@media (max-width: 480px), (max-height: 550px) {
+  .guide-caption {
+    font-size: 14px;
+    padding: 9px 12px;
+  }
+  .apiman-guide:has(.guide-caption:not(.finished)) .guide-panel {
+    max-height: calc(100dvh - 168px);
+    overflow: auto;
+  }
+  .guide-panel .memory-options {
+    flex-wrap: wrap;
+  }
+}

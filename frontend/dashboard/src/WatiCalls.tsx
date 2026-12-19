@@ -1,3 +1,4 @@
+import { CallButton, ProviderMark } from "./CallButton";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { fetchAnalyticsRequests } from "./watiAnalytics";
@@ -125,7 +126,7 @@ export function Calls({
               </span>
               <DeliveryBadge status={r.deliveryStatus} detail={r.deliveryFailedDetail} />
               <span>
-                <strong>{operation?.name ?? r.routePath}</strong>
+                <strong><ProviderMark slug="wati" /> {operation?.name ?? r.routePath}</strong>
                 <small>
                   {r.applicationSlug} {r.templateName && " · " + r.templateName}
                 </small>
@@ -134,6 +135,7 @@ export function Calls({
               <span>{r.latencyMs} ms</span>
             </summary>
             <div className="wa-detail">
+              <CallButton row={r} />
               <div>
                 <strong>{r.applicationId === app.applicationId ? app.name : r.applicationSlug}</strong> ·{" "}
                 {assignments.find((a) => a.providerConnectionId === r.providerConnectionId)?.connectionName ??
