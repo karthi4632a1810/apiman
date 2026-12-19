@@ -300,6 +300,7 @@ struct AnalyticsSummaryResponse {
 
 #[derive(Serialize, FromRow)]
 struct RequestLogItem {
+    can_view_exchange: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     exchange: Option<serde_json::Value>,
     provider_connection_id: Option<Uuid>,
@@ -1699,6 +1700,7 @@ async fn list_analytics_requests(
                 id, request_id, correlation_id, application_id, application_slug, provider_connection_id, environment_id,
                 provider_slug, mode, method, route_path, template_name,
                 http_status, upstream_status, success, error_code, failure_reason,
+                $13::boolean AS can_view_exchange,
                 CASE WHEN $13 THEN exchange END AS exchange, latency_ms,
                 delivery_status, wati_local_message_id, wati_message_id, whatsapp_message_id,
                 delivery_failed_code, delivery_failed_detail, last_webhook_event, webhook_received_at,

@@ -96,6 +96,7 @@ export type AnalyticsSummary = {
 };
 
 export type RequestLogItem = {
+  canViewExchange?: boolean;
   exchange?: Record<string, unknown>;
   documentMatch?: string;
   providerConnectionId?: string;
@@ -493,7 +494,8 @@ function parseRequestLog(raw: unknown): RequestLogItem | undefined {
   }
   return {
     id,
-    exchange: asObj(o.exchange),
+    canViewExchange: typeof o.can_view_exchange === "boolean" ? o.can_view_exchange : undefined,
+    exchange: o.can_view_exchange === false ? undefined : asObj(o.exchange),
     providerConnectionId: asStr(o.provider_connection_id),
     environmentId: asStr(o.environment_id),
     requestId,

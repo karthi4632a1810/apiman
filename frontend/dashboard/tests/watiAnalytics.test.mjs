@@ -172,6 +172,8 @@ test("fetchAnalyticsSummary and fetchAnalyticsRequests parse breakdowns and fail
         {
           id: "log-1",
           request_id: "req-1",
+          can_view_exchange: false,
+          exchange: { request: { body: "restricted" } },
           correlation_id: "cor-1",
           application_id: "app-1",
           application_slug: "ipreport",
@@ -204,6 +206,8 @@ test("fetchAnalyticsSummary and fetchAnalyticsRequests parse breakdowns and fail
     assert.equal(reqs.ok, true);
     assert.equal(reqs.data.length, 1);
     assert.equal(reqs.data[0].failureReason, "Template paused");
+    assert.equal(reqs.data[0].canViewExchange, false);
+    assert.equal(reqs.data[0].exchange, undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }

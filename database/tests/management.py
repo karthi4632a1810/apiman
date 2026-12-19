@@ -2283,8 +2283,10 @@ class ManagementTest(unittest.TestCase):
             self.assertEqual(c, 200)
             self.assertEqual(len(reqs["items"]), 1)
             self.assertEqual(reqs["items"][0]["failure_reason"], "Template paused")
+            self.assertIs(reqs["items"][0]["can_view_exchange"], False)
             self.assertNotIn("exchange", reqs["items"][0])
             _, owner_calls = api(f"/api/v1/organizations/{org_a}/analytics/requests?outcome=failed", "GET", owner_tok)
+            self.assertIs(owner_calls["items"][0]["can_view_exchange"], True)
             self.assertEqual(owner_calls["items"][0]["exchange"], {})
 
             self.check_call_activity(api, an_tok, org_a, org_b, app_id)

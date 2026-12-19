@@ -157,9 +157,23 @@ function CallDialog({
           ))}
         {!exchange || !Object.keys(exchange).length ? (
           <p className="call-note">
-            Request and reply data was not recorded or is unavailable to your
-            role. Owners and admins can see future captures when the gateway
-            runs with APIMAN_CAPTURE_JSON=1.
+            {r.canViewExchange === false ? (
+              <>
+                Your role can see call metadata only. An organization owner or
+                admin can check whether the request and reply were saved.
+              </>
+            ) : r.canViewExchange === true ? (
+              <>
+                APIMAN has no saved request or reply for this call. Check that
+                the gateway runs with <code>APIMAN_CAPTURE_JSON=1</code> for
+                future calls. Enabling capture won’t recover this one.
+              </>
+            ) : (
+              <>
+                Request and reply unavailable. The server didn’t indicate
+                whether this is a recording or access issue.
+              </>
+            )}
           </p>
         ) : (
           <>
