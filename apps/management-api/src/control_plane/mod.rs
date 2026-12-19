@@ -1,5 +1,6 @@
 pub mod analytics;
 pub mod applications;
+mod assistant_memory;
 pub mod audit;
 pub mod keys;
 pub mod organizations;
@@ -14,7 +15,7 @@ use axum::{
 };
 
 pub fn router(state: AuthState) -> Router {
-    Router::new()
+    Router::new().route("/organizations/{organization_id}/assistant/memory",post(assistant_memory::memory))
         .route(
             "/organizations",
             get(organizations::list_organizations).post(organizations::create_organization),

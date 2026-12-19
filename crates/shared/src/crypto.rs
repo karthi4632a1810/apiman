@@ -171,7 +171,28 @@ impl EnvelopeVault {
             "AAD key version does not match active vault version"
         );
 
-        let aad_bytes = aad.to_bytes();
+        self.seal(plaintext, aad.to_bytes())
+    }
+
+    pub fn encrypt_turn(
+        &self,
+        plaintext: &[u8],
+        org: Uuid,
+        user: Uuid,
+        turn: Uuid,
+    ) -> Result<Vec<u8>> {
+        self.seal(plaintext, self.turn_context(org, user, turn))
+    }
+
+    fn turn_context(&self, org: Uuid, user: Uuid, turn: Uuid) -> Vec<u8> {
+        format!(
+            "apiman:assistant-turn:v1|{org}|{user}|{turn}|{}",
+            self.key_version
+        )
+        .into_bytes()
+    }
+
+    fn seal(&self, plaintext: &[u8], aad_bytes: Vec<u8>) -> Result<Vec<u8>> {
         let mut dek = Zeroizing::new([0u8; KEY_LEN]);
         let mut kek_nonce_bytes = [0u8; NONCE_LEN];
         let mut dek_nonce_bytes = [0u8; NONCE_LEN];
@@ -216,14 +237,27 @@ impl EnvelopeVault {
     }
 
     pub fn decrypt(&self, envelope: &[u8], aad: &CredentialAad) -> Result<Zeroizing<Vec<u8>>> {
-        if envelope.len() < MIN_ENVELOPE_LEN || envelope[0] != ENVELOPE_FORMAT_V1 {
-            bail!("credential envelope format is invalid");
-        }
         if aad.key_version != self.key_version {
             bail!("unsupported credential key version");
         }
 
-        let aad_bytes = aad.to_bytes();
+        self.open(envelope, aad.to_bytes())
+    }
+
+    pub fn decrypt_turn(
+        &self,
+        envelope: &[u8],
+        org: Uuid,
+        user: Uuid,
+        turn: Uuid,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        self.open(envelope, self.turn_context(org, user, turn))
+    }
+
+    fn open(&self, envelope: &[u8], aad_bytes: Vec<u8>) -> Result<Zeroizing<Vec<u8>>> {
+        if envelope.len() < MIN_ENVELOPE_LEN || envelope[0] != ENVELOPE_FORMAT_V1 {
+            bail!("credential envelope format is invalid");
+        }
         let kek_nonce = &envelope[1..1 + NONCE_LEN];
         let wrapped_dek = &envelope[1 + NONCE_LEN..1 + NONCE_LEN + WRAPPED_DEK_LEN];
         let dek_nonce_start = 1 + NONCE_LEN + WRAPPED_DEK_LEN;

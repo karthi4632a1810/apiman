@@ -344,7 +344,7 @@ export default function App() {
           </div>
         </div>
       </main>
-      {session && activeOrg && canViewAnalytics && <Assistant key={activeOrg.organizationId} org={activeOrg} csrf={session.csrfToken} screen={currentTab} />}
+      {session && activeOrg && canViewAnalytics && <Assistant key={session.user.id+activeOrg.organizationId} user={session.user.id} org={activeOrg} csrf={session.csrfToken} screen={currentTab} />}
     </>
   );
 }

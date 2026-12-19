@@ -134,3 +134,281 @@
   font-size: 12px;
   padding: 4px;
 }
+.apiman-guide .guide-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  gap: 10px;
+  background: linear-gradient(165deg, #192f3d, #101c28 55%);
+  height: min(550px, 78dvh);
+  padding: 14px;
+  box-shadow: 0 22px 70px #0005;
+  border: 1px solid #456175;
+}
+.guide-panel header {
+  flex-shrink: 0;
+  gap: 4px;
+}
+.guide-panel header > svg {
+  color: #68ebce;
+  width: 24px;
+  height: 24px;
+}
+.guide-panel header button {
+  background: transparent;
+  font-size: 12px;
+  padding: 6px;
+}
+.guide-panel header button[title*="Groq"] {
+  background: #26454b;
+  color: #a7efdf;
+}
+.apiman-guide .guide-panel > .guide-scope {
+  font-size: 12px;
+  color: #acd8d9;
+  gap: 8px;
+}
+.guide-scope i {
+  background: #6ce4c8;
+  border-radius: 50%;
+  height: 6px;
+  width: 6px;
+  flex: none;
+}
+.apiman-guide .guide-panel > .guide-thread {
+  display: block;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 3px;
+  scrollbar-width: thin;
+}
+.guide-thread > div {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 12px;
+  align-items: flex-start;
+}
+.guide-thread p {
+  padding: 10px 13px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  text-align: left;
+}
+.guide-thread .from-guide svg {
+  flex: none;
+  color: #68ebce;
+  margin-top: 10px;
+}
+.from-guide p {
+  background: #203441;
+  border-radius: 4px 16px 16px;
+}
+.from-user {
+  justify-content: flex-end;
+}
+.from-user p {
+  background: #b5f1e5;
+  border-radius: 16px 4px 16px 16px;
+  color: #0f3440;
+  max-width: 86%;
+}
+.guide-thread .guide-results {
+  display: block;
+  overflow: auto;
+}
+.guide-step {
+  color: #84e1d0;
+  padding-left: 25px;
+  font-size: 13px;
+}
+.guide-panel form {
+  margin: 0;
+  background: #091923;
+  border: 1px solid #486475;
+  padding: 5px;
+  border-radius: 14px;
+}
+.guide-panel form:focus-within {
+  border-color: #6ee9cf;
+}
+.guide-panel input[aria-label="Ask APIMAN"] {
+  border: none;
+  background: none;
+  outline: none;
+  font-size: 14px;
+  padding: 6px;
+}
+.guide-panel .guide-files {
+  margin: 0;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+.guide-panel .guide-files input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  cursor: pointer;
+  height: 100%;
+  width: 100%;
+  margin: 0;
+}
+.guide-files:focus-within {
+  outline: 2px solid #64e5ca;
+}
+.guide-panel .guide-actions {
+  flex-wrap: wrap;
+}
+.guide-panel .guide-actions button,
+.guide-panel .guide-actions select {
+  padding: 6px 8px;
+  font-size: 12px;
+  gap: 4px;
+}
+.guide-panel .guide-actions select {
+  margin-left: auto;
+  background: #1b3242;
+  border: 1px solid #385467;
+  border-radius: 9px;
+  color: #c7dce4;
+  width: auto;
+  height: auto;
+  min-height: 0;
+}
+.guide-pointer {
+  z-index: 2;
+  transition-timing-function: cubic-bezier(0.34, 0.06, 0.26, 1);
+}
+@media (max-width: 700px) {
+  .apiman-guide.is-guiding .guide-panel {
+    height: 160px;
+  }
+  .is-guiding .guide-panel .guide-actions,
+  .is-guiding .guide-panel .guide-scope,
+  .is-guiding .guide-panel .guide-thread {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guide-pointer {
+    transition: none !important;
+  }
+}
+@media (min-width: 1100px) {
+  main.wrap:has(+ .apiman-guide .guide-panel) {
+    width: min(1140px, calc(100% - 466px));
+    margin-left: max(20px, calc((100% - 1586px) / 2));
+    margin-right: auto;
+  }
+  .guide-panel {
+    height: min(740px, calc(100dvh - 36px));
+  }
+}
+@media (max-width: 1099px) {
+  .apiman-guide.is-guiding .guide-panel {
+    height: auto;
+  }
+  .is-guiding .guide-panel .guide-actions,
+  .is-guiding .guide-panel .guide-scope,
+  .is-guiding .guide-panel .guide-thread,
+  .is-guiding form {
+    display: none !important;
+  }
+}
+.guide-panel form button:hover {
+  color: white;
+}
+.guide-panel button:disabled {
+  opacity: 0.55;
+}
+.apiman-guide .guide-bubble {
+  position: absolute;
+  right: 0;
+  bottom: 68px;
+  width: min(315px, calc(100vw - 36px));
+  padding: 16px 16px 12px;
+  background: #152d3b;
+  color: #edf9f7;
+  border: 1px solid #42616d;
+  border-radius: 19px 19px 4px 19px;
+  box-shadow: 0 8px 38px #051f3630;
+}
+.guide-bubble::after {
+  content: "";
+  position: absolute;
+  right: 20px;
+  bottom: -7px;
+  width: 12px;
+  height: 12px;
+  background: #152d3b;
+  transform: rotate(45deg);
+  border: solid #42616d;
+  border-width: 0 1px 1px 0;
+}
+.guide-bubble p {
+  font-size: 14px;
+  margin: 0 18px 12px 0;
+  line-height: 1.5;
+}
+.guide-bubble .tip-close {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  background: none;
+}
+.guide-bubble > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.guide-bubble > div button:first-child {
+  font-size: 13px;
+  background: #64e5ca;
+  color: #092725;
+  padding: 7px 12px;
+}
+.guide-bubble > div button:last-child {
+  font-size: 12px;
+  background: none;
+  color: #c2d9df;
+}
+.guide-panel .memory-options button {
+  font-size: 12px;
+  padding: 4px 9px;
+}
+.guide-panel .memory-confirm {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.guide-panel .guide-thread .guide-empty {
+  margin: 20px auto;
+  align-items: center;
+  text-align: center;
+  flex-direction: column;
+  max-width: 270px;
+  color: #b6d6df;
+}
+.guide-empty svg {
+  color: #74ddc7;
+}
+.guide-thread time {
+  display: block;
+  margin-top: 6px;
+  font-size: 10px;
+  opacity: 0.72;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .guide-bubble {
+    animation: offer-help 0.26s ease-out;
+  }
+  @keyframes offer-help {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+}

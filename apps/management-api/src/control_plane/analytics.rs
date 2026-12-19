@@ -281,6 +281,7 @@ struct WatiDeliverySummary {
     replied: i64,
     failed: i64,
     webhook_events: i64,
+    event_statuses: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -339,6 +340,7 @@ struct AnalyticsRequestsResponse {
 
 #[derive(Serialize, FromRow)]
 struct WatiWebhookEventItem {
+    sender_slug: Option<String>,
     id: Uuid,
     application_id: Option<Uuid>,
     application_slug: Option<String>,
@@ -1214,13 +1216,13 @@ async fn get_application_activity(
                svc_events AS (
                    SELECT application_id, bucket, series_key, success FROM base_logs
                    UNION ALL
-                   SELECT application_id,
+                   SELECT receiver.id AS application_id,
                           date_trunc($5, received_at AT TIME ZONE $4) AS bucket,
-                          'wati_webhook' AS series_key,
+                          'wati_events' AS series_key,
                           (normalized_status IS DISTINCT FROM 'failed') AS success
-                   FROM wati_webhook_events
-                   WHERE organization_id = $1
-                     AND application_id IS NOT NULL
+                   FROM wati_webhook_events w
+                   JOIN applications receiver ON receiver.organization_id=w.organization_id AND receiver.is_builtin
+                   WHERE w.organization_id = $1
                      AND received_at >= $2 AND received_at < $3
                ),
                svc_bucket AS (
@@ -1471,13 +1473,14 @@ async fn get_analytics_summary(
                      )
                    UNION ALL
                    SELECT date_trunc($8, received_at AT TIME ZONE $9) AS local_bucket,
-                          'wati_webhook' AS series_key,
+                          'wati_events' AS series_key,
                           (normalized_status IS DISTINCT FROM 'failed') AS success
-                   FROM wati_webhook_events
+                   FROM wati_webhook_events w
+                   JOIN applications receiver ON receiver.organization_id=w.organization_id AND receiver.is_builtin
                    WHERE $11::boolean
-                     AND organization_id = $1
+                     AND w.organization_id = $1
                      AND received_at >= $2 AND received_at < $3
-                     AND ($5::uuid IS NULL OR application_id = $5)
+                     AND ($5::uuid IS NULL OR receiver.id = $5)
                )
                SELECT to_char(local_bucket, 'YYYY-MM-DD"T"HH24:MI:SS') AS bucket,
                       series_key,
@@ -1502,19 +1505,28 @@ async fn get_analytics_summary(
         .fetch_all(pool),
     );
 
+    // The shared endpoint receives callbacks for the organization. The event's
+    // application_id still identifies the sender for delivery reconciliation.
     let wati_delivery_fut = timeout(
         DB_QUERY_TIMEOUT,
         sqlx::query_as::<_, WatiDeliverySummary>(
-            r#"SELECT
+            r#"WITH incoming AS (
+                   SELECT coalesce(w.normalized_status,'unknown') AS status, count(*) AS n
+                   FROM wati_webhook_events w
+                   JOIN applications receiver ON receiver.organization_id=w.organization_id AND receiver.is_builtin
+                   WHERE $7 AND w.organization_id=$1 AND w.received_at >= $2 AND w.received_at < $3
+                     AND ($4::uuid IS NULL OR receiver.id=$4)
+                   GROUP BY 1
+                )
+                SELECT
                    count(*) FILTER (WHERE delivery_status = 'queued') AS queued,
                    count(*) FILTER (WHERE delivery_status = 'sent') AS sent,
                    count(*) FILTER (WHERE delivery_status = 'delivered') AS delivered,
                    count(*) FILTER (WHERE delivery_status = 'read') AS read,
                    count(*) FILTER (WHERE delivery_status = 'replied') AS replied,
                    count(*) FILTER (WHERE delivery_status = 'failed') AS failed,
-                   (SELECT count(*) FROM wati_webhook_events
-                     WHERE $7 AND organization_id=$1 AND received_at >= $2 AND received_at < $3
-                       AND ($4::uuid IS NULL OR application_id=$4)) AS webhook_events
+                   (SELECT coalesce(sum(n),0)::bigint FROM incoming) AS webhook_events,
+                   (SELECT coalesce(jsonb_object_agg(status,n),'{}'::jsonb) FROM incoming) AS event_statuses
                 FROM gateway_request_logs
                 WHERE organization_id=$1 AND created_at >= $2 AND created_at < $3
                   AND provider_slug='wati' AND ($4::uuid IS NULL OR application_id=$4)
@@ -1793,7 +1805,7 @@ async fn list_wati_webhook_events(
     }
 
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let include_unmatched = query.include_unmatched.unwrap_or(false);
+    let include_unmatched = query.include_unmatched.unwrap_or(true);
     let event_type = query
         .event_type
         .as_deref()
@@ -1816,8 +1828,9 @@ async fn list_wati_webhook_events(
         sqlx::query_as::<_, WatiWebhookEventItem>(
             "SELECT
                 w.id,
-                w.application_id,
-                a.slug AS application_slug,
+                receiver.id AS application_id,
+                receiver.slug AS application_slug,
+                a.slug AS sender_slug,
                 w.request_id,
                 w.event_type,
                 w.status_string,
@@ -1830,13 +1843,11 @@ async fn list_wati_webhook_events(
                 w.failed_detail,
                 w.received_at
              FROM wati_webhook_events AS w
-             LEFT JOIN applications AS a ON a.id = w.application_id
+             JOIN applications receiver ON receiver.organization_id=w.organization_id AND receiver.is_builtin
+             LEFT JOIN applications AS a ON a.id = w.application_id AND a.organization_id=w.organization_id
              WHERE w.organization_id = $1
-               AND (
-                    $2::uuid IS NULL
-                 OR w.application_id = $2
-                 OR ($3::boolean AND w.application_id IS NULL)
-               )
+               AND ($2::uuid IS NULL OR receiver.id=$2)
+               AND ($3::boolean OR w.application_id IS NOT NULL)
                AND ($4::text IS NULL OR w.event_type = $4)
                AND ($5::text IS NULL OR w.normalized_status = $5)
                AND ($7::timestamptz IS NULL OR w.received_at >= $7)
@@ -1979,6 +1990,8 @@ mod tests {
 
 #[derive(Deserialize)]
 struct Question {
+    #[serde(default)]
+    context: String,
     question: String,
     screen: String,
 }
@@ -2002,7 +2015,7 @@ async fn assistant(
         OrganizationPermission::OrganizationManage,
     )
     .await?;
-    if q.question.len() > 2000 || q.screen.len() > 80 {
+    if q.question.len() > 2000 || q.screen.len() > 80 || q.context.len() > 1200 {
         return Err(ApiError::BadRequest.response(ids));
     }
     let unavailable = || ApiError::ServiceUnavailable.response(ids);
@@ -2027,8 +2040,8 @@ async fn assistant(
             continue;
         };
         let body = json!({"provider":provider,"model":model,"max_tokens":450,"messages":[
-         {"role":"system","content":"You are APIMAN's concise conversational guide. Overview shows application traffic. Applications manages keys and services. Services manages providers. Analytics shows gateway calls by time, app, provider and outcome. WATI delivery receipts are separate from gateway acceptance. Docs describes APIs. You cannot see records or perform writes. Never invent counts or actions. Return only JSON with answer (short helpful explanation), screen (analytics, applications, services, overview, docs, audit or null), provider (groq, gemini, wati, sarvam or null), period (today, yesterday, week, day for 30 days, lastMonth or null), outcome (failed, success or all). Use analytics for usage questions."},
-         {"role":"user","content":format!("Current screen {}. {}",q.screen,q.question)}
+         {"role":"system","content":"You are APIMAN’s friendly dashboard assistant. Speak directly to the person in their language. Use natural sentences, follow-up context and plain words. Explain what a control means before suggesting one useful action. Don’t change the current screen for a greeting or explanation. Overview shows application traffic. Applications manages keys and services. Services manages providers. Analytics shows gateway calls by time, app, provider and outcome. The shared WATI webhook goes to apiman. Its incoming events are separate from outgoing webhook management calls. The original sending app keeps delivery status. Docs describes APIs. You cannot see records or perform writes. Never invent counts or actions. Return only JSON with answer (short helpful explanation), screen (analytics, applications, services, overview, docs, audit or null), provider (groq, gemini, wati, sarvam or null), period (today, yesterday, week, day for 30 days, lastMonth or null), outcome (failed, success or all). Use analytics for usage questions."},
+         {"role":"user","content":format!("Recent dashboard selections, oldest first: {}. Current screen {}. Question: {}",q.context,q.screen,q.question)}
         ]});
         let Ok(resp) = client
             .post(format!("{url}/api/ai/v1/chat/completions"))

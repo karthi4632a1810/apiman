@@ -208,6 +208,19 @@ function Totals({ totals, appId }: { totals: AnalyticsSummary["totals"]; appId?:
   );
 }
 
+function ReportTotals({data,webhooks,appId}: {data:AnalyticsSummary;webhooks:boolean;appId?:string}) {
+  if(!webhooks) return <Totals totals={data.totals} appId={appId}/>;
+  const {webhookEvents,eventStatuses}=data.watiDelivery;
+  return <>
+    <dl className="traffic-totals">
+      {[["Incoming events",webhookEvents],["Delivered",eventStatuses.delivered],["Read",eventStatuses.read],
+        ["Failed",eventStatuses.failed],["Webhook API calls",data.totals.totalCalls]].map(([label,n])=>
+        <div key={label}><dt>{label}</dt><dd>{(n??0).toLocaleString()}</dd></div>)}
+    </dl>
+    <p className="traffic-note">APIMAN receives shared delivery events. The sender’s application tracks message delivery. Webhook API calls count requests to manage webhooks.</p>
+  </>;
+}
+
 function WatiDeliveryStrip({ delivery }: { delivery: WatiDeliverySummary }) {
   return (
     <div className="traffic-wati-strip" role="group" aria-label="WATI live delivery status">
@@ -300,10 +313,10 @@ export function CallAnalytics({
     if (!effectiveProvider) return undefined;
     if (effectiveProvider === "wati") {
       if (operation) return ["wati_sent"];
-      if (watiSent && watiWebhook) return ["wati_sent", "wati_webhook"];
+      if (watiSent && watiWebhook) return ["wati_sent", "wati_webhook", "wati_events"];
       if (watiSent) return ["wati_sent"];
-      if (watiWebhook) return ["wati_webhook"];
-      return ["wati_sent", "wati_webhook"];
+      if (watiWebhook) return ["wati_webhook", "wati_events"];
+      return ["wati_sent", "wati_webhook", "wati_events"];
     }
     return getSeriesKeysForProvider(effectiveProvider);
   }, [effectiveProvider, operation, watiSent, watiWebhook]);
@@ -339,27 +352,35 @@ export function CallAnalytics({
       setWatiWebhook(true);
     }
   }
+  const [statusFilter,setStatusFilter]=useState("");
   const [initialOutcome,setInitialOutcome]=useState<"all"|"success"|"failed">("all");
   useEffect(()=>{
-    if(!apps || !active) return;
+    if(!active) return;
     function apply(event:Event){
+      if(!top.current || top.current.closest("[hidden]"))return;
       const d=(event as CustomEvent).detail;
       setApp(d.applicationId??"");
       selectProvider(d.providerSlug??"");
-      setWatiWebhook(d.watiChannel!=="sent");
+      setOperation(d.operationInfo);
+      setWatiSent(d.watiChannel!=="webhook" && d.watiChannel!=="all");
+      setWatiWebhook(d.watiChannel!=="sent" && d.watiChannel!=="all");
+      setStatusFilter(d.statusFilter??"");
       setInitialOutcome(d.outcome);
       select({period:d.period,range:d.range});
     }
+    const snapshot={...filters,period,operationInfo:operation,outcome:initialOutcome,
+      statusFilter,section,appName:app?(application?.name??apps?.find(a=>a.id===app)?.name):undefined};
     function inspect(event:Event){
-      (event as CustomEvent).detail.read(filters);
+      if(top.current && !top.current.closest("[hidden]"))(event as CustomEvent).detail.read(snapshot);
     }
+    if(top.current && !top.current.closest("[hidden]"))window.dispatchEvent(new CustomEvent("apiman-view",{detail:snapshot}));
     window.addEventListener("apiman-inspect",inspect);
     window.addEventListener("apiman-filter",apply);
     return ()=>{
       window.removeEventListener("apiman-filter",apply);
       window.removeEventListener("apiman-inspect",inspect);
     };
-  },[active,apps,filters]);
+  },[active,apps,filters,period,operation,initialOutcome,statusFilter,app,shared,section,application?.name]);
   const refresh = useCallback(() => {
     invalidateAnalyticsSummary(org, filters);
     if (period === "custom") reload();
@@ -441,11 +462,11 @@ export function CallAnalytics({
                 className="traffic-wati-check"
                 data-checked={watiSent}
                 style={{ "--check-color": "var(--svc-wati-sent)" } as CSSProperties}
-                title="Track /api/v1/sendTemplateMessage"
+                title="Outgoing WATI messages"
               >
                 <input
                   type="checkbox"
-                  checked={watiSent}
+                  aria-label="Message sends" checked={watiSent}
                   onChange={(e) => setWatiSent(e.target.checked)}
                 />
                 <i className="traffic-wati-dot" aria-hidden />
@@ -459,7 +480,7 @@ export function CallAnalytics({
               >
                 <input
                   type="checkbox"
-                  checked={watiWebhook}
+                  aria-label="Webhook activity" checked={watiWebhook}
                   onChange={(e) => setWatiWebhook(e.target.checked)}
                 />
                 <i className="traffic-wati-dot" aria-hidden />
@@ -476,10 +497,10 @@ export function CallAnalytics({
             <>
               {" · Focus: "}
               {watiChannel === "sent_webhook"
-                ? "/api/v1/sendTemplateMessage + /api/ext/v3/webhooks"
+                ? "Message sends and webhook activity"
                 : watiChannel === "sent"
-                  ? "/api/v1/sendTemplateMessage"
-                  : "/api/ext/v3/webhooks + webhook events"}
+                  ? "Message sends"
+                  : "Incoming events and webhook API calls"}
             </>
           )}
         </span>
@@ -500,8 +521,8 @@ export function CallAnalytics({
         <div className="traffic-switch-pane" key={section}>
           {section === "trend" && (
             <div className="traffic-split-main">
-              <Totals totals={data.totals} appId={sharedAppId} />
-              {isWati && <WatiDeliveryStrip delivery={data.watiDelivery} />}
+              <ReportTotals data={data} webhooks={watiChannel==="webhook"} appId={sharedAppId} />
+              {isWati && watiChannel!=="webhook" && <WatiDeliveryStrip delivery={data.watiDelivery} />}
               {sharedAppId ? (
                 <SharedElement
                   name={`traffic-graph-${sharedAppId}`}
@@ -553,11 +574,11 @@ export function CallAnalytics({
           {section === "calls" && (
             <>
               {data.totals.totalCalls > 0 ? (
-                <RecentCalls initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />
+                <RecentCalls onOutcome={setInitialOutcome} initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />
               ) : (
                 <p className="traffic-message">No calls in this period.</p>
               )}
-              {isWati && <WatiWebhookFeed org={org} expire={expire} filters={filters} />}
+              {isWati && !operation && watiWebhook && <WatiWebhookFeed key={summaryKey} statusFilter={statusFilter} setStatusFilter={setStatusFilter} org={org} expire={expire} filters={filters} />}
               <p className="traffic-note">
                 Recorded gateway calls across all connections.{" "}
                 {(!filters.providerSlug || filters.providerSlug === "wati") &&
@@ -570,8 +591,8 @@ export function CallAnalytics({
         <>
           <div className="traffic-split">
             <div className="traffic-split-main">
-              <Totals totals={data.totals} appId={sharedAppId} />
-              {isWati && <WatiDeliveryStrip delivery={data.watiDelivery} />}
+              <ReportTotals data={data} webhooks={watiChannel==="webhook"} appId={sharedAppId} />
+              {isWati && watiChannel!=="webhook" && <WatiDeliveryStrip delivery={data.watiDelivery} />}
               {sharedAppId ? (
                 <SharedElement
                   name={`traffic-graph-${sharedAppId}`}
@@ -619,8 +640,8 @@ export function CallAnalytics({
               </div>
             )}
           </div>
-          {data.totals.totalCalls > 0 && <RecentCalls initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />}
-          {isWati && <WatiWebhookFeed org={org} expire={expire} filters={filters} />}
+          {data.totals.totalCalls > 0 && <RecentCalls onOutcome={setInitialOutcome} initialOutcome={initialOutcome} key={summaryKey+initialOutcome} org={org} expire={expire} filters={filters} />}
+          {isWati && !operation && watiWebhook && <WatiWebhookFeed key={summaryKey} statusFilter={statusFilter} setStatusFilter={setStatusFilter} org={org} expire={expire} filters={filters} />}
           <p className="traffic-note">
             Recorded gateway calls across all connections.{" "}
             {(!filters.providerSlug || filters.providerSlug === "wati") &&

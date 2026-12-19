@@ -2545,6 +2545,21 @@ class ManagementTest(unittest.TestCase):
             self.assertTrue(any(x["action"] == "ui.application_opened" for x in by_app_svc["items"]))
 
             base = f"/api/v1/organizations/{org_a}"
+            memory = base + "/assistant/memory"
+            def recall(payload):
+                return api(memory,"POST",owner_tok,owner_csrf,payload)
+            self.assertEqual(api(memory,"POST",owner_tok,None,{"action":"clear"})[0],403)
+            for question in ("older", "private phone 9000012345"):
+                self.assertEqual(recall({"action":"save","question":question,"answer":"A reply"})[0],200)
+            self.assertEqual(self.sql("SELECT count(*) FROM assistant_turns WHERE position('private'::bytea in ciphertext)>0","pa_db"),"0")
+            turns=recall({"action":"read"})[1]["items"]
+            self.assertEqual([t["question"] for t in turns],["private phone 9000012345","older"])
+            self.assertEqual(recall({"action":"read","before":turns[0]["id"]})[1]["items"],turns[1:])
+            self.assertEqual(recall({"action":"read","until":1})[1]["items"],[])
+            self.assertEqual(api(memory,"POST",an_tok,an_s["csrf_token"],{"action":"read"})[1]["items"],[])
+            self.assertEqual(api(memory.replace(org_a,org_b),"POST",owner_tok,owner_csrf,{"action":"read"})[1]["items"],[])
+            self.assertEqual(recall({"action":"clear"})[0],200)
+            self.assertEqual(recall({"action":"read"})[1]["items"],[])
             _, applications = api(base + "/applications", token=owner_tok)
             builtin = next(a for a in applications["items"] if a["is_builtin"])
             self.assertEqual(builtin["slug"], "apiman")
@@ -2628,7 +2643,7 @@ class ManagementTest(unittest.TestCase):
 
         def read(resource, *, org=org_a, status=200, **params):
             query = {**period, **params}
-            if resource != "requests":
+            if resource not in ("requests","wati-webhooks"):
                 query.setdefault("timezone", "Asia/Kolkata")
             path = f"/api/v1/organizations/{org}/analytics/{resource}?{urlencode(query)}"
             code, payload = api(path, token=token)
@@ -2643,7 +2658,28 @@ class ManagementTest(unittest.TestCase):
                 "failed_calls": failed,
             }
 
+        self.sql(f"""
+            INSERT INTO wati_webhook_events (organization_id,application_id,event_type,normalized_status,received_at)
+            VALUES ('{org_a}','{app_id}','sentMessageREAD','read','2020-12-31 18:30:00Z'),
+                   ('{org_a}',NULL,'unknown',NULL,'2020-12-31 18:31:00Z'),
+                   ('{org_b}',NULL,'unknown',NULL,'2020-12-31 18:32:00Z');
+        """, "pa_db")
         apps = read("applications")["items"]
+        receiver = next(a for a in apps if a["slug"] == "apiman")
+        self.assertEqual(receiver["service_series"][0]["total_calls"], 2)
+        self.assertFalse(any(p["series_key"] == "wati_events" for p in apps[0]["service_series"]))
+        for app, expected in [(app_id, 0), (receiver["application_id"], 2), (None, 2)]:
+            scope = {"application_id": app} if app else {}
+            summary = read("summary", provider_slug="wati", wati_channel="webhook", **scope)
+            self.assertEqual(summary["wati_delivery"]["webhook_events"], expected)
+            self.assertEqual(summary["wati_delivery"]["event_statuses"].get("read",0), int(expected>0))
+            self.assertEqual(sum(p["total_calls"] for p in summary["service_series"]),expected)
+            events = read("wati-webhooks", include_unmatched="true", **scope)["items"]
+            self.assertEqual(len(events),expected)
+            if events:
+                self.assertEqual(events[1]["sender_slug"],"ipreport")
+                self.assertEqual(events[1]["application_slug"],"apiman")
+
         self.assertEqual({a["slug"] for a in apps}, {"ipreport", "digest", "idle", "apiman"})
         hourly = read("applications", interval="hour")["items"]
         self.assertEqual(hourly[0]["series"], [
@@ -2725,7 +2761,7 @@ class ManagementTest(unittest.TestCase):
                     "SELECT string_agg(version::text, ',' ORDER BY version) "
                     "FROM _sqlx_migrations WHERE success"
                 ),
-                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+                "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16",
             )
             self.sql("INSERT INTO organizations(name, slug) VALUES ('Test', 'test')")
 
@@ -2761,7 +2797,7 @@ class ManagementTest(unittest.TestCase):
         with self.service() as restarted:
             self.wait_ready(restarted)
             self.assertEqual(self.sql("SELECT slug FROM organizations"), "test")
-            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 15")
+            self.sql("UPDATE _sqlx_migrations SET checksum = 'changed' WHERE version = 16")
             self.assertEqual(request(restarted, "/health/ready")[0], 503)
         with self.service("checksum mismatch"):
             pass

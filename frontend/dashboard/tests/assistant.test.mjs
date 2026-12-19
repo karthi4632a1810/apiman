@@ -70,3 +70,109 @@ test("rankings combine providers before ordering and use full totals", () => {
     /2200.*alpha \(1300\), beta \(900\)/,
   );
 });
+
+import {
+  remember,
+  previousIndex,
+  scope,
+  explainReport,
+} from "../src/assistantContext.ts";
+test("keep a bounded per-view history and recover the last webhook status", () => {
+  const history = [];
+  const report = {
+    period: "today",
+    range: preset("today"),
+    appName: "apiman",
+    applicationId: "a",
+    providerSlug: "wati",
+    outcome: "all",
+    watiChannel: "webhook",
+  };
+  remember(history, { screen: "overview", overviewPeriod: "today" });
+  remember(history, { screen: "analytics", report });
+  remember(history, {
+    screen: "analytics",
+    report: { ...report, range: preset("today") },
+  });
+  remember(history, {
+    screen: "analytics",
+    report: { ...report, statusFilter: "read" },
+  });
+  remember(history, { screen: "docs" });
+  assert.equal(history.length, 4);
+  assert.equal(previousIndex(history, "Go back 2 steps"), 1);
+  assert.match(
+    scope(history[previousIndex(history, "back to webhook filter")]),
+    /read events/,
+  );
+  for (let i = 0; i < 100; i++)
+    remember(history, { screen: "docs", selection: String(i) });
+  assert.equal(history.length, 80);
+  assert.equal(previousIndex(history, "back to webhook filter"), -1);
+});
+test("webhook explanations distinguish shared callbacks from API requests", () => {
+  const report = {
+    period: "today",
+    appName: "apiman",
+    watiChannel: "webhook",
+    statusFilter: "read",
+  };
+  const data = {
+    totals: { totalCalls: 0 },
+    watiDelivery: {
+      webhookEvents: 118,
+      eventStatuses: { read: 78, delivered: 40 },
+    },
+  };
+  const text = explainReport(report, data);
+  assert.match(text, /118 delivery updates/);
+  assert.match(text, /78 read/);
+  assert.match(text, /webhook management API/);
+  assert.match(text, /all statuses/);
+});
+
+import {
+  recallQuery,
+  relevant,
+  recollect,
+  safeTurn,
+} from "../src/assistantMemory.ts";
+test("recall uses local morning and calendar months across new year", () => {
+  const now = new Date(2026, 0, 1, 13, 5);
+  const morning = recallQuery("what did I ask today morning?", now);
+  assert.equal(morning.since, +new Date(2026, 0, 1));
+  assert.equal(morning.until, +new Date(2026, 0, 1, 12));
+  assert.equal(
+    relevant({ at: morning.until, question: "today" }, morning),
+    false,
+  );
+  assert.equal(
+    recallQuery("What did we discuss last last month?", now).since,
+    +new Date(2025, 10, 1),
+  );
+  const last = recallQuery("What did I ask last month?", now);
+  assert.equal(last.since, +new Date(2025, 11, 1));
+  assert.equal(last.until, +new Date(2026, 0, 1));
+  assert.equal(recallQuery("Find WATI videos last month", now), undefined);
+});
+test("recall distinguishes a saved phone mention from an owner identification", () => {
+  const query = recallQuery("Do you remember that phone number?");
+  const item = {
+    at: Date.now(),
+    question: "WATI +91 90000 12345",
+    answer: "two calls",
+  };
+  assert.ok(relevant(item, query));
+  assert.ok(relevant(item, recallQuery("Do you remember 9000012345?")));
+  assert.equal(
+    relevant(item, recallQuery("Do you remember 9999999999?")),
+    false,
+  );
+  assert.equal(
+    relevant({ question: "WATI usage today", at: Date.now() }, query),
+    false,
+  );
+  assert.match(recollect([item], query, false), /can’t confirm who owns/);
+  assert.equal(safeTurn("Bearer example", "test"), false);
+  assert.equal(safeTurn("test", "api_key=example"), false);
+});

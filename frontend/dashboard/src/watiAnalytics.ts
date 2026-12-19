@@ -39,9 +39,11 @@ export type WatiDeliverySummary = {
   replied: number;
   failed: number;
   webhookEvents: number;
+  eventStatuses: Record<string, number>;
 };
 
 export type WatiWebhookEventItem = {
+  senderSlug: string | null;
   id: string;
   applicationId: string | null;
   applicationSlug: string | null;
@@ -347,6 +349,7 @@ function parseWatiDelivery(raw: unknown): WatiDeliverySummary {
     replied: num("replied"),
     failed: num("failed"),
     webhookEvents: num("webhook_events"),
+    eventStatuses: Object.fromEntries(Object.entries(asObj(o?.event_statuses) ?? {}).map(([k,v])=>[k,asNum(v)??0])),
   };
 }
 
@@ -360,6 +363,7 @@ function parseWatiWebhookEvent(raw: unknown): WatiWebhookEventItem | undefined {
   return {
     id,
     applicationId: asNullableStr(o.application_id) ?? null,
+    senderSlug: asNullableStr(o.sender_slug)??null,
     applicationSlug: asNullableStr(o.application_slug) ?? null,
     requestId: asNullableStr(o.request_id) ?? null,
     eventType,

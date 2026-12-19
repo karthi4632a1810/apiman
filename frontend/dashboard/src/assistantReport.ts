@@ -247,3 +247,60 @@ export async function download(
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+
+export async function downloadSummary(
+  caption: string,
+  report: AnalyticsSummary,
+  status?: string,
+) {
+  const { jsPDF } = await import("jspdf");
+  const doc = new jsPDF();
+  const d = report.watiDelivery;
+  const lines = [
+    "APIMAN    /    Activity summary",
+    caption,
+    "Gateway calls: " +
+      report.totals.totalCalls +
+      "    Succeeded: " +
+      report.totals.successCalls +
+      "    Failed: " +
+      report.totals.failedCalls,
+    "Incoming WATI events: " + d.webhookEvents,
+    ...Object.entries(d.eventStatuses)
+      .filter(([s]) => !status || s === status)
+      .map(([s, n]) => s + "    " + n),
+    ...(status
+      ? [
+          "The event list is filtered by " +
+            status +
+            ". The overall total covers all statuses.",
+        ]
+      : []),
+    ...report.byApplication.map(
+      (r) =>
+        r.applicationSlug +
+        "    " +
+        r.providerSlug +
+        "    " +
+        r.totalCalls +
+        " calls",
+    ),
+    ...report.byEndpoint.map(
+      (r) => r.method + " " + r.routePath + "    " + r.totalCalls + " calls",
+    ),
+  ];
+  let y = 20;
+  for (const [i, line] of lines.entries()) {
+    doc.setFontSize(i ? 11 : 18);
+    for (const part of doc.splitTextToSize(line, 175)) {
+      if (y > 278) {
+        doc.addPage();
+        y = 20;
+      }
+      doc.text(part, 17, y);
+      y += i ? 7 : 12;
+    }
+    y += 2;
+  }
+  doc.save("apiman-summary.pdf");
+}

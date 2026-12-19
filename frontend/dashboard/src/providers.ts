@@ -14,6 +14,7 @@ export const providerNames: Record<string, string> = {
 export type ServiceSeriesKey =
   | "wati_sent"
   | "wati_webhook"
+  | "wati_events"
   | "gemini"
   | "groq"
   | "openrouter"
@@ -22,6 +23,7 @@ export type ServiceSeriesKey =
 export const SERVICE_SERIES_ORDER: readonly ServiceSeriesKey[] = [
   "wati_sent",
   "wati_webhook",
+  "wati_events",
   "gemini",
   "groq",
   "openrouter",
@@ -48,14 +50,18 @@ export const SERVICE_LINE_META: Record<ServiceSeriesKey, ServiceLineSpec> = {
     darkColor: "#38bdf8",
     lightColor: "#0284c7",
   },
+  wati_events: {
+    key:"wati_events",providerSlug:"wati",label:"Incoming events",shortLabel:"Events",
+    cssVar:"var(--svc-wati-webhook)",darkColor:"#facc15",lightColor:"#a16207",
+  },
   wati_webhook: {
     key: "wati_webhook",
     providerSlug: "wati",
-    label: "WATI · Webhook",
-    shortLabel: "WATI Webhook",
-    cssVar: "var(--svc-wati-webhook)",
-    darkColor: "#facc15",
-    lightColor: "#a16207",
+    label: "Webhook API calls",
+    shortLabel: "Webhook API",
+    cssVar: "#a78bfa",
+    darkColor: "#a78bfa",
+    lightColor: "#6941bd",
   },
   gemini: {
     key: "gemini",
@@ -103,7 +109,7 @@ export function getServiceLineSpec(key: string): ServiceLineSpec | undefined {
 
 export function getSeriesKeysForProvider(slug?: string): ServiceSeriesKey[] {
   if (!slug) return [...SERVICE_SERIES_ORDER];
-  if (slug === "wati") return ["wati_sent", "wati_webhook"];
+  if (slug === "wati") return ["wati_sent", "wati_webhook", "wati_events"];
   return SERVICE_SERIES_ORDER.filter((key) => SERVICE_LINE_META[key].providerSlug === slug);
 }
 

@@ -64,6 +64,12 @@ function AppDetailPage({
   back,
 }: Props & { detail: Detail; back: () => void }) {
   const [section, setSection] = useState<DetailSection>("trend");
+  useEffect(()=>{
+    if(!active)return;
+    const restore=(e:Event)=>{const s=(e as CustomEvent).detail.section;if(s)setSection(s)};
+    window.addEventListener("apiman-filter",restore);
+    return ()=>window.removeEventListener("apiman-filter",restore);
+  },[active]);
   const railRef = useRef<HTMLElement>(null);
   const gliderRef = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -174,6 +180,18 @@ export function ApplicationTraffic({
     return result.ok ? { ok: true as const, data: { items: result.data, range, period } } : result;
   }, [org, checkedAt, period]);
   const { data, loading, error, reload } = useResource(load, expire, true);
+  useEffect(()=>{
+    if(!active)return;
+    if(!selected)window.dispatchEvent(new CustomEvent("apiman-overview",{detail:period}));
+    function restore(e:Event){
+      const {report,overviewPeriod}=(e as CustomEvent).detail;
+      if(!report){setSelected(undefined);setPeriod(overviewPeriod??"today");return}
+      const app=data?.items.find(a=>a.applicationId===report.applicationId);
+      if(app)setSelected({app,range:report.range,period});
+    }
+    window.addEventListener("apiman-restore-overview",restore);
+    return ()=>window.removeEventListener("apiman-restore-overview",restore);
+  },[active,selected,period,data]);
   const wasActive = useRef(active);
   useEffect(() => {
     if (active && !wasActive.current) reload();

@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Send, Volume2, VolumeX, X, MousePointer2 } from "lucide-react";
+import {
+  ArrowLeft,
+  History,
+  Paperclip,
+  Trash2,
+  Bot,
+  Send,
+  Volume2,
+  VolumeX,
+  X,
+  MousePointer2,
+} from "lucide-react";
 import type { OrganizationMembership } from "./auth";
 import { preset, type Period } from "./analyticsTime";
 import {
-  type AnalyticsFilters,
   fetchAnalyticsSummary,
   fetchAnalyticsRequests,
   type RequestLogItem,
@@ -15,9 +25,23 @@ import {
   type LocalPdf,
   describe,
   download,
+  downloadSummary,
   matches,
   searchTerms,
 } from "./assistantReport";
+import {
+  scope,
+  previousIndex,
+  title,
+  explainReport,
+  remember,
+  type Visit,
+  type ReportState,
+} from "./assistantContext";
+import { useGuideHistory, visiblePane, options } from "./useGuideHistory";
+import { useAssistantMemory } from "./useAssistantMemory";
+import { recallQuery } from "./assistantMemory";
+import { useGuideSuggestions } from "./useGuideSuggestions";
 import "./assistant.css";
 
 const screens: Record<string, string> = {
@@ -41,11 +65,13 @@ const periods: Record<string, Period> = {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function Assistant({
+  user,
   org,
   csrf,
   screen,
 }: {
   org: OrganizationMembership;
+  user: string;
   csrf: string;
   screen: string;
 }) {
@@ -53,15 +79,43 @@ export function Assistant({
     [voice, speak] = useState(false),
     [cloud, useCloud] = useState(false);
   const [question, ask] = useState(""),
-    [answer, say] = useState(screens[screen]),
+    [answer, setAnswer] = useState(""),
     [busy, setBusy] = useState(false);
+  const guide = useGuideHistory(screen);
+  const memory = useAssistantMemory(org.organizationId, user, csrf, open);
+  const { messages, add } = memory;
+  const [engaged, setEngaged] = useState(false);
+  const tips = useGuideSuggestions(
+    open,
+    engaged,
+    guide.current,
+    "apiman-help:" + org.organizationId + ":" + user,
+  );
+  const [confirmClear, setConfirmClear] = useState(false);
+  const pendingQuestion = useRef("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [step, setStep] = useState("");
+  const thread = useRef<HTMLDivElement>(null);
+  const [pace, setPace] = useState(1);
+  const visibleScope = scope(guide.current);
+  function say(text: string) {
+    setAnswer(text);
+    add(text);
+    if (pendingQuestion.current) {
+      memory.save(pendingQuestion.current, text);
+      pendingQuestion.current = "";
+    }
+  }
+  useEffect(() => {
+    if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
+  }, [messages, step, open, busy]);
   const [files, setFiles] = useState<LocalPdf[]>([]);
   async function loadPDFs(list: File[]) {
     const id = ++run.current;
     setBusy(true);
     setFiles([]);
     setRows([]);
-    say("Reading PDFs locally…");
+    setStep("Reading PDFs locally…");
     const indexed: LocalPdf[] = [];
     try {
       const { indexDocument } = await import("./localDocuments");
@@ -84,7 +138,10 @@ export function Assistant({
     } catch {
       if (id === run.current) say("Could not load the PDF reader.");
     } finally {
-      if (id === run.current) setBusy(false);
+      if (id === run.current) {
+        setBusy(false);
+        setStep("");
+      }
     }
   }
   const [rows, setRows] = useState<RequestLogItem[]>([]);
@@ -101,39 +158,34 @@ export function Assistant({
     if (!open) return;
     function interrupt(e: Event) {
       if ((e.target as Element)?.closest(".apiman-guide")) return;
-      run.current++;
-      move(undefined);
-      setBusy(false);
-      const control = (e.target as Element)?.closest(
-        "button,select,[role=slider]",
-      );
-      if (control) {
-        const name =
-          control.getAttribute("aria-valuetext") ||
-          control.getAttribute("aria-label") ||
-          control.getAttribute("title");
-        if (name) say(name + ". " + screens[screen]);
+      if (busy) {
+        run.current++;
+        guide.navigating.current = false;
+        remember(guide.history.current, guide.live.current);
+        move(undefined);
+        setBusy(false);
+        setStep("");
+        pendingQuestion.current = "";
+        setStep("Paused");
+        setAnswer("");
       }
     }
     document.addEventListener("pointerdown", interrupt);
     return () => document.removeEventListener("pointerdown", interrupt);
-  }, [open, screen]);
-  useEffect(() => {
-    if (open && !busy) say(screens[screen]);
-  }, [screen, open]);
+  }, [open, busy]);
   useEffect(() => {
     if (voice && open && answer && window.speechSynthesis) {
       speechSynthesis.speak(new SpeechSynthesisUtterance(answer));
       return () => speechSynthesis.cancel();
     }
   }, [voice, open, answer]);
-  async function submit() {
-    if (!question.trim() || busy) return;
+  async function submit(input = question) {
+    if (!input.trim() || busy) return;
     const id = ++run.current;
     const check = () => {
       if (id !== run.current) throw Error("Stopped");
     };
-    const q = question.trim(),
+    const q = input.trim(),
       lower = q.toLowerCase(),
       terms = searchTerms(q);
     const localSearch = !!(
@@ -142,18 +194,104 @@ export function Assistant({
       terms.pdf ||
       terms.video
     );
-    const root = ".traffic-page";
-    async function point(selector: string, click = false) {
+    const root = ".view-pane:not([hidden]) .traffic-page";
+    const delay = async (ms: number) => {
+      await wait(
+        matchMedia("(prefers-reduced-motion: reduce)").matches ? 10 : ms * pace,
+      );
+      check();
+    };
+    const menu = (tab: string) =>
+      '.workspace-nav[aria-label="Control plane sections"] button[aria-label="' +
+      title(tab) +
+      '"]';
+    async function restore(visit: Visit) {
+      guide.navigating.current = true;
+      if (visit.screen !== screen) await point(menu(visit.screen), true);
+      if (
+        ["applications", "services", "docs", "audit"].includes(visit.screen)
+      ) {
+        const pane = document.querySelector(visiblePane);
+        if (pane?.querySelector(".service-workspace-title") && !visit.workspace)
+          await point(visiblePane + " .cp-intro-back button.cp-back-btn", true);
+        async function pick(selector: string, name?: string) {
+          if (!name) return;
+          const nodes = Array.from(
+            pane?.querySelectorAll<HTMLButtonElement>(selector) ?? [],
+          );
+          const item = nodes.find(
+            (el) =>
+              (el.querySelector("strong") ?? el).textContent?.trim() === name,
+          );
+          if (!item) throw Error("View unavailable");
+          if (!item.matches(".selected,[aria-pressed=true]")) {
+            await delay(320);
+            item.click();
+            await delay(550);
+          }
+        }
+        await pick(options.selection, visit.selection);
+        if (
+          visit.workspace &&
+          !pane?.querySelector(".service-workspace-title")
+        ) {
+          const parts = visit.workspace.split("·").map((v) => v.trim());
+          await pick(
+            "button.cp-app-open-btn",
+            parts[visit.screen === "applications" ? 1 : 0],
+          );
+        }
+        await pick(options.tab, visit.tab);
+        for (const el of pane?.querySelectorAll<HTMLSelectElement>(
+          options.filters,
+        ) ?? []) {
+          const name = visit.filters?.[el.getAttribute("aria-label") ?? ""];
+          const option = Array.from(el.options).find((item) =>
+            name ? item.text === name : !item.value,
+          );
+          if (option && el.value !== option.value) {
+            el.value = option.value;
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            await delay(240);
+          }
+        }
+      }
+      if (visit.screen === "overview") {
+        window.dispatchEvent(
+          new CustomEvent("apiman-restore-overview", { detail: visit }),
+        );
+        await delay(280);
+      }
+      if (visit.report) {
+        await point(root + " .traffic-toolbar");
+        window.dispatchEvent(
+          new CustomEvent("apiman-filter", { detail: visit.report }),
+        );
+        await delay(160);
+        if (visit.report.watiChannel === "webhook")
+          await point(root + ' [aria-label="Webhook activity"]');
+      }
+    }
+    async function point(
+      selector: string,
+      click = false,
+      action?: (el: HTMLElement) => void,
+    ) {
       check();
       const el = document.querySelector<HTMLElement>(selector);
       if (!el) return;
+      setStep(
+        el.getAttribute("aria-label") ||
+          (el.dataset.period && title(el.dataset.period)) ||
+          "Checking the chart",
+      );
       el.scrollIntoView({ block: "center", behavior: "instant" });
       const rect = el.getBoundingClientRect();
       move({
         left: rect.left + (Number(el.dataset.peakX) || rect.width / 2),
         top: rect.top + rect.height / 2,
       });
-      await wait(340);
+      await delay(660);
       check();
       if (el.dataset.peakX)
         el.dispatchEvent(
@@ -162,8 +300,20 @@ export function Assistant({
             clientX: rect.left + Number(el.dataset.peakX),
           }),
         );
+      if (action) action(el);
       if (click) el.click();
-      else
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+        document
+          .querySelector(".guide-pointer")
+          ?.animate(
+            [
+              { transform: "scale(1)" },
+              { transform: "scale(.65)" },
+              { transform: "scale(1)" },
+            ],
+            240,
+          );
+      if (!click)
         el.animate?.(
           [
             { outline: "3px solid #19cbb3" },
@@ -171,46 +321,157 @@ export function Assistant({
           ],
           550,
         );
-      await wait(110);
+      await delay(310);
       check();
     }
     setBusy(true);
     setRows([]);
     ask("");
-    say("Checking…");
+    setEngaged(true);
+    setConfirmClear(false);
+    add(q, true);
+    setStep("Thinking…");
+    const history = guide.history.current;
+    const here = guide.live.current;
+    const last = here.report;
     try {
+      const recall = recallQuery(q);
+      if (recall) {
+        const result = await memory.recall(recall, check);
+        check();
+        say(result);
+        return;
+      }
       if (
-        screen === "analytics" &&
-        !localSearch &&
-        /this (screen|graph|chart|view)|why (is|are|did)|spike|explain (this|these)|current filters/i.test(
+        /help with this connection|explain this screen error|what.*(?:error|went wrong)|why.*(?:slow|loading)/i.test(
           q,
         )
       ) {
-        const current: { filters?: AnalyticsFilters } = {};
-        window.dispatchEvent(
-          new CustomEvent("apiman-inspect", {
-            detail: {
-              read: (filters: AnalyticsFilters) => {
-                current.filters = filters;
-              },
-            },
-          }),
-        );
-        if (current.filters) {
-          const result = await fetchAnalyticsSummary(
-            org.organizationId,
-            current.filters,
+        const pane = document.querySelector(visiblePane);
+        if (!navigator.onLine)
+          say(
+            "The browser says you’re offline. Reconnect first, then refresh this view. Check whether any changes were saved before trying again.",
           );
+        else if (pane?.querySelector('[role="alert"],.cp-error,.auth-alert')) {
+          const alert = pane.querySelector(
+            '[role="alert"],.cp-error,.auth-alert',
+          );
+          const message = alert?.textContent ?? "";
+          say(
+            /permission|forbidden|denied/i.test(message)
+              ? "This looks like a permissions issue. Check which organization you’re in and whether your role can open this view."
+              : /range|invalid|date/i.test(message)
+                ? "A filter or date range looks invalid. Try Today first, then adjust the range."
+                : /timeout|unavailable|network/i.test(message)
+                  ? "The page couldn’t load its data. The service or connection may be delayed. Try Refresh, and keep the request ID if it happens again."
+                  : "I can see an error on " +
+                    title(screen) +
+                    ". I can’t confirm the cause from that alone. Check the message beside the affected control before retrying.",
+          );
+        } else
+          say(
+            pane?.querySelector('[aria-busy="true"]')
+              ? "This page is still loading. A slow server or connection could cause that. I can’t tell which from the delay alone."
+              : "I don’t see an active loading or connection error now.",
+          );
+        return;
+      }
+      if (
+        last &&
+        /pdf.*(?:this|current)|(?:this|current).*pdf/i.test(q) &&
+        !/search|find|inside/i.test(q)
+      ) {
+        setStep("Preparing your report…");
+        const result = await fetchAnalyticsSummary(org.organizationId, last);
+        check();
+        if (!result.ok) throw Error("Summary unavailable");
+        await downloadSummary(
+          visibleScope +
+            " · " +
+            new Date(last.range.from).toLocaleString() +
+            " to " +
+            new Date(last.range.to).toLocaleString(),
+          result.data,
+          last.statusFilter,
+        );
+        check();
+        say(
+          "Your PDF summary is ready. I used the current chart range and filters.",
+        );
+        return;
+      }
+      pendingQuestion.current = q;
+      if (
+        /\b(back|undo|return|restore|reopen)\b/i.test(q) &&
+        !/what did|where did/i.test(q)
+      ) {
+        const index = previousIndex(history, q);
+        if (index < 0 || !history[index]) {
+          say(
+            /webhook/i.test(q)
+              ? "I haven’t seen a webhook-only filter yet. Try “Show WATI webhooks”."
+              : "This is where our history starts.",
+          );
+          return;
+        }
+        const target = history[index];
+        await restore(target);
+        if (/web\s*hook/i.test(q)) remember(history, target);
+        else history.splice(index + 1);
+        say("You're back at " + scope(target) + ".");
+        return;
+      }
+      if (
+        /history|steps|what (did|have) (i|we|you)|what changed|where (did|have)|previous (menu|screen)|which menu|last click/i.test(
+          q,
+        )
+      ) {
+        const recent = history.slice(-7);
+        say(
+          (guide.lastAction.current
+            ? "The last control you used was " +
+              guide.lastAction.current +
+              ".\n"
+            : "") +
+            "Here's how you got here.\n" +
+            recent.map((visit, i) => i + 1 + ". " + scope(visit)).join("\n"),
+        );
+        return;
+      }
+      if (
+        !localSearch &&
+        /what('s| is) (this|that)|this (screen|graph|chart|view|page)|why|spike|explain|where am i|what.*filter|current (screen|filters)|what am i|what does this/i.test(
+          q,
+        )
+      ) {
+        const prev = history
+          .slice(0, -1)
+          .reverse()
+          .find((v) => v.screen !== screen);
+        const intro = prev ? "You came from " + title(prev.screen) + ". " : "";
+        if (last) {
+          const result = await fetchAnalyticsSummary(org.organizationId, last);
           check();
           if (result.ok) {
             await point(root + " .traffic-plot");
-            say(
-              summaryAnswer(result.data, "all") +
-                " These counts show where traffic concentrated. The logs alone cannot establish the cause.",
-            );
+            say(intro + explainReport(last, result.data));
             return;
           }
         }
+        say(intro + "You're on " + scope(here) + ". " + screens[screen]);
+        return;
+      }
+      if (/^(hi|hello|hey|good morning|good evening)[!. ]*$/i.test(q)) {
+        say(
+          "Hi! I’m here with you on " +
+            visibleScope +
+            ". What would you like to check?",
+        );
+        return;
+      }
+      if (/^(thanks|thank you)[!. ]*$/i.test(q)) {
+        say("You're welcome. I'll keep your place here.");
+        return;
       }
       let plan: Record<string, string> = {};
       if (cloud && !localSearch && !files.length) {
@@ -222,7 +483,25 @@ export function Assistant({
               "Content-Type": "application/json",
               "X-CSRF-Token": csrf,
             },
-            body: JSON.stringify({ question: q, screen }),
+            body: JSON.stringify({
+              question: q,
+              screen,
+              context: history
+                .slice(-5)
+                .map((v) =>
+                  [
+                    v.screen,
+                    v.report?.period || v.overviewPeriod,
+                    v.report?.providerSlug,
+                    v.report?.watiChannel,
+                    v.report?.outcome,
+                    v.report?.statusFilter,
+                  ]
+                    .filter(Boolean)
+                    .join(" / "),
+                )
+                .join(" → "),
+            }),
             signal: AbortSignal.timeout(40000),
           },
         ).catch(() => null);
@@ -234,10 +513,22 @@ export function Assistant({
         cloud && !localSearch && !files.length && !plan.answer
           ? "AI unavailable. Using local filters. "
           : "";
-      const providerSlug =
-        providerSlugs.find((p) => lower.includes(p)) ??
-        providerSlugs.find((p) => p === plan.provider);
+      const takeThere =
+        /take me there|go there|show me those events/i.test(q) &&
+        last?.watiChannel === "webhook";
+      const webhook = /web\s*hooks?/i.test(q) || takeThere;
+      const followUp =
+        !!last &&
+        /^(and |now |how about|what about|same |only |yesterday|today|last month|show me those|instead)/i.test(
+          q,
+        );
+      const providerSlug = webhook
+        ? "wati"
+        : (providerSlugs.find((p) => lower.includes(p)) ??
+          providerSlugs.find((p) => p === plan.provider) ??
+          (followUp ? last?.providerSlug : undefined));
       const analytics =
+        followUp ||
         providerSlug ||
         localSearch ||
         /report|calls?|status|usage|failed|traffic|today|yesterday|analytics|last month/i.test(
@@ -252,28 +543,33 @@ export function Assistant({
         say(prefix + (plan.answer || screens[screen]));
         return;
       }
-      const label = target[0].toUpperCase() + target.slice(1);
-      const nav = '.workspace-nav button[aria-label="' + label + '"]';
+
+      const nav = menu(target);
       if (!document.querySelector(nav)) {
         say("This menu isn't available for your account.");
         return;
       }
-      await point(nav, true);
+      guide.navigating.current = true;
+      if (screen !== target) await point(nav, true);
       if (target !== "analytics") {
         say(prefix + (plan.answer || screens[target]));
         return;
       }
-      const period = /last month/i.test(q)
-        ? "lastMonth"
-        : /yesterday/i.test(q)
-          ? "yesterday"
-          : /7 days|week/i.test(q)
-            ? "week"
-            : /30 days/i.test(q)
-              ? "day"
-              : Object.hasOwn(periods, plan.period)
-                ? periods[plan.period]
-                : "today";
+      const period = /today/i.test(q)
+        ? "today"
+        : /last month/i.test(q)
+          ? "lastMonth"
+          : /yesterday/i.test(q)
+            ? "yesterday"
+            : /7 days|week/i.test(q)
+              ? "week"
+              : /30 days/i.test(q)
+                ? "day"
+                : Object.hasOwn(periods, plan.period)
+                  ? periods[plan.period]
+                  : (takeThere || followUp) && last && last.period !== "custom"
+                    ? last.period
+                    : "today";
       const outcome =
         /fail|error/i.test(q) || plan.outcome === "failed"
           ? "failed"
@@ -282,39 +578,94 @@ export function Assistant({
             : "all";
       const watiChannel =
         providerSlug === "wati"
-          ? localSearch || /sent|message/i.test(q)
-            ? "sent"
-            : "sent_webhook"
+          ? webhook
+            ? "webhook"
+            : localSearch || /sent|message/i.test(q)
+              ? "sent"
+              : followUp && last?.watiChannel
+                ? last.watiChannel
+                : "sent_webhook"
           : undefined;
       const app = document.querySelector<HTMLSelectElement>(
         root + ' [aria-label="Filter application"]',
       );
-      const applicationId = Array.from(app?.options ?? [])
-        .filter(
-          (o) =>
-            o.value &&
-            o.text.length > 2 &&
-            lower.includes(o.text.toLowerCase()),
-        )
-        .sort((a, b) => b.text.length - a.text.length)[0]?.value;
-      await point(root + ' [data-period="' + period + '"]');
-      if (applicationId)
-        await point(root + ' [aria-label="Filter application"]');
-      if (providerSlug) await point(root + ' [aria-label="Filter provider"]');
+      const applicationId =
+        Array.from(app?.options ?? [])
+          .filter(
+            (o) =>
+              o.value &&
+              o.text.length > 2 &&
+              (lower.includes(o.text.toLowerCase()) ||
+                (webhook &&
+                  o.text.toLowerCase() === "apiman" &&
+                  !/all app/i.test(q))),
+          )
+          .sort(
+            (a, b) =>
+              Number(lower.includes(b.text.toLowerCase())) -
+                Number(lower.includes(a.text.toLowerCase())) ||
+              b.text.length - a.text.length,
+          )[0]?.value ??
+        (followUp && !/all app/i.test(q) && !webhook
+          ? last?.applicationId
+          : undefined);
+      await point(root + ' [data-period="' + period + '"]', true);
+      async function choose(label: string, value: string) {
+        const selector = root + ' [aria-label="' + label + '"]';
+        const el = document.querySelector<HTMLSelectElement>(selector);
+        if (!el || el.value === value) return;
+        await point(selector, false, (node) => {
+          (node as HTMLSelectElement).value = value;
+          node.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      }
+      await choose("Filter application", applicationId ?? "");
+      await choose("Filter provider", providerSlug ?? "");
+      if (providerSlug === "wati") {
+        for (const [name, enabled] of [
+          ["Message sends", watiChannel !== "webhook" && watiChannel !== "all"],
+          ["Webhook activity", watiChannel !== "sent" && watiChannel !== "all"],
+        ] as const) {
+          const selector = root + ' [aria-label="' + name + '"]';
+          if (
+            document.querySelector<HTMLInputElement>(selector)?.checked !==
+            enabled
+          )
+            await point(selector, true);
+        }
+      }
       const filters = {
         providerSlug,
         applicationId,
         range: preset(period),
-        outcome,
+        outcome: watiChannel === "webhook" ? "all" : outcome,
+        statusFilter:
+          watiChannel === "webhook"
+            ? (lower.match(
+                /\b(queued|sent|delivered|read|replied|failed)\b/,
+              )?.[1] ??
+              (followUp && !lower.includes("all") ? last?.statusFilter : ""))
+            : "",
         watiChannel,
       } as const;
       window.dispatchEvent(
         new CustomEvent("apiman-filter", { detail: { ...filters, period } }),
       );
-      const summary = localSearch
-        ? undefined
-        : await fetchAnalyticsSummary(org.organizationId, filters);
+      const summary =
+        localSearch && watiChannel !== "webhook"
+          ? undefined
+          : await fetchAnalyticsSummary(org.organizationId, filters);
       check();
+      if (watiChannel === "webhook" && summary?.ok) {
+        await point(root + " .traffic-plot");
+        say(
+          explainReport(
+            { ...filters, period, appName: app?.selectedOptions[0]?.text },
+            summary.data,
+          ),
+        );
+        return;
+      }
       const found: RequestLogItem[] = [];
       let beforeId: string | undefined,
         partial = false;
@@ -363,21 +714,64 @@ export function Assistant({
         say("I couldn't complete that lookup. Check your session and filters.");
     } finally {
       if (id === run.current) {
+        pendingQuestion.current = "";
+        if (guide.navigating.current) {
+          guide.navigating.current = false;
+          remember(history, guide.live.current);
+        }
+        setStep("");
         move(undefined);
         setBusy(false);
       }
     }
   }
   return (
-    <aside className="apiman-guide" aria-label="APIMAN assistant">
+    <aside
+      className={"apiman-guide" + (spot ? " is-guiding" : "")}
+      aria-label="APIMAN assistant"
+    >
       {spot && (
-        <MousePointer2 className="guide-pointer" style={spot} fill="#18c9ab" />
+        <MousePointer2
+          className="guide-pointer"
+          style={{ ...spot, transitionDuration: pace * 0.59 + "s" }}
+          fill="#18c9ab"
+        />
+      )}
+      {!open && tips.bubble && (
+        <div className="guide-bubble" role="status">
+          <button
+            className="tip-close"
+            aria-label="Dismiss suggestion"
+            onClick={tips.dismiss}
+          >
+            <X size={14} />
+          </button>
+          <p>{tips.bubble.text}</p>
+          <div>
+            <button
+              onClick={() => {
+                const prompt = tips.bubble?.prompt;
+                tips.dismiss();
+                toggle(true);
+                if (prompt) void submit(prompt);
+                else requestAnimationFrame(() => inputRef.current?.focus());
+              }}
+            >
+              {tips.bubble.action}
+            </button>
+            <button onClick={tips.toggle}>Mute tips</button>
+          </div>
+        </div>
       )}
       {!open ? (
         <button
           className="guide-launch"
           aria-label="Open assistant"
-          onClick={() => toggle(true)}
+          onClick={() => {
+            tips.dismiss();
+            toggle(true);
+            requestAnimationFrame(() => inputRef.current?.focus());
+          }}
         >
           <Bot />
         </button>
@@ -386,11 +780,19 @@ export function Assistant({
           <header>
             <Bot size={21} />
             <strong>APIMAN</strong>
+            <button
+              aria-label="Clear conversation"
+              title="Clear conversation and navigation history"
+              disabled={busy}
+              onClick={() => setConfirmClear(!confirmClear)}
+            >
+              <Trash2 />
+            </button>
             {org.role === "owner" && (
               <button
                 aria-pressed={cloud}
                 title="AI sends non-search questions to Groq or Gemini. Leave off for private questions."
-                disabled={!!files.length}
+                disabled={!!files.length || busy}
                 onClick={() => useCloud(!cloud)}
               >
                 {cloud && !files.length ? "Groq / Gemini" : "Local only"}
@@ -407,6 +809,11 @@ export function Assistant({
               aria-label="Close assistant"
               onClick={() => {
                 run.current++;
+                guide.navigating.current = false;
+                setStep("");
+                setAnswer("");
+                pendingQuestion.current = "";
+                setConfirmClear(false);
                 toggle(false);
                 setFiles([]);
                 ask("");
@@ -419,67 +826,175 @@ export function Assistant({
               <X />
             </button>
           </header>
-          {permitted && (
-            <label className="guide-files">
-              Search local PDFs
-              <input
-                type="file"
-                accept="application/pdf"
-                multiple
+          <div className="guide-scope">
+            <i />
+            {visibleScope}
+          </div>
+          <div className="memory-options">
+            <button
+              disabled={busy}
+              aria-pressed={memory.enabled}
+              onClick={memory.toggle}
+              title="Save encrypted conversations for this account and organization"
+            >
+              Memory {memory.enabled ? "on" : "paused"}
+            </button>
+            <button aria-pressed={!tips.muted} onClick={tips.toggle}>
+              Tips {tips.muted ? "off" : "on"}
+            </button>
+          </div>
+          {confirmClear && (
+            <div className="memory-confirm">
+              Delete all saved chats in this organization?
+              <button
                 disabled={busy}
-                onChange={(e) => {
-                  const list = Array.from(e.target.files ?? []);
-                  e.target.value = "";
-                  if (list.length) void loadPDFs(list);
+                onClick={() => {
+                  setConfirmClear(false);
+                  guide.history.current = [guide.live.current];
+                  guide.lastAction.current = "";
+                  setRows([]);
+                  setAnswer("");
+                  setFiles([]);
+                  ask("");
+                  setEngaged(false);
+                  void memory.clear();
                 }}
-              />
-              {files.length > 0 && (
-                <small>{files.length} indexed · local mode</small>
-              )}
-            </label>
+              >
+                Delete my chats
+              </button>
+              <button onClick={() => setConfirmClear(false)}>Cancel</button>
+            </div>
           )}
+          {memory.warning && <small role="status">{memory.warning}</small>}
           {cloud && !files.length && (
             <small>
-              Questions may go to Groq or Gemini. Keep private data in local
-              mode.
+              Questions and recent filter types may go to Groq or Gemini. Use
+              local mode for private data.
             </small>
           )}
-          <p aria-live="polite">{answer}</p>
-          {rows.length > 0 && (
-            <>
-              <div className="guide-results">
-                {rows.map((r) => (
-                  <details key={r.id}>
-                    <summary>
-                      {r.applicationSlug} · {r.providerSlug} ·{" "}
-                      {new Date(r.createdAt).toLocaleString()} · {r.httpStatus}
-                      {r.documentMatch && <div>{r.documentMatch}</div>}
-                    </summary>
-                    <pre>{JSON.stringify(r, null, 2)}</pre>
-                  </details>
-                ))}
+          <div
+            className="guide-thread"
+            role="log"
+            aria-label="Conversation"
+            ref={thread}
+          >
+            {!messages.length && !busy && (
+              <div className="guide-empty">
+                <Bot size={28} />
+                <strong>What would you like to check?</strong>
+                <small>
+                  {memory.enabled
+                    ? "Chats are saved privately to your account."
+                    : "Memory is paused."}{" "}
+                  Try “What did I ask this morning?”
+                </small>
               </div>
-              <div>
-                {["PDF", "Excel", "CSV", "JSON"].map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => void download(rows, f, answer)}
-                  >
-                    {f}
-                  </button>
-                ))}
+            )}
+            {messages.map((m, i) => (
+              <div key={i} className={m.user ? "from-user" : "from-guide"}>
+                {!m.user && <Bot size={17} aria-label="Assistant" />}
+                <p>
+                  {m.text}
+                  <time dateTime={new Date(m.at).toISOString()}>
+                    {new Date(m.at).toLocaleString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}
+                  </time>
+                </p>
               </div>
-            </>
-          )}
+            ))}
+            {busy && (
+              <div className="guide-step" role="status">
+                {step || "Working…"}
+              </div>
+            )}
+            {rows.length > 0 && (
+              <>
+                <div className="guide-results">
+                  {rows.map((r) => (
+                    <details key={r.id}>
+                      <summary>
+                        {r.applicationSlug} · {r.providerSlug} ·{" "}
+                        {new Date(r.createdAt).toLocaleString()} ·{" "}
+                        {r.httpStatus}
+                        {r.documentMatch && <div>{r.documentMatch}</div>}
+                      </summary>
+                      <pre>{JSON.stringify(r, null, 2)}</pre>
+                    </details>
+                  ))}
+                </div>
+                <div className="guide-exports">
+                  {["PDF", "Excel", "CSV", "JSON"].map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => void download(rows, f, answer)}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+          <div className="guide-actions">
+            <button disabled={busy} onClick={() => void submit("Go back")}>
+              <ArrowLeft size={14} />
+              Back
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => void submit("What is this screen?")}
+            >
+              Explain
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => void submit("Show my steps")}
+            >
+              <History size={14} />
+              Steps
+            </button>
+            <select
+              value={pace}
+              aria-label="Pointer speed"
+              onChange={(e) => setPace(Number(e.target.value))}
+            >
+              <option value={1.6}>Slow</option>
+              <option value={1}>Natural</option>
+              <option value={0.35}>Fast</option>
+            </select>
+          </div>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void submit();
             }}
           >
+            {permitted && (
+              <label className="guide-files" title="Search local PDFs">
+                <Paperclip size={17} />
+                <input
+                  aria-label="Search local PDFs"
+                  type="file"
+                  accept="application/pdf"
+                  multiple
+                  disabled={busy}
+                  onChange={(e) => {
+                    const list = Array.from(e.target.files ?? []);
+                    e.target.value = "";
+                    if (list.length) void loadPDFs(list);
+                  }}
+                />
+                {files.length > 0 && <small>{files.length}</small>}
+              </label>
+            )}
             <input
+              ref={inputRef}
               aria-label="Ask APIMAN"
-              placeholder="Try “WATI videos last month”"
+              placeholder="Ask about this screen…"
               value={question}
               onChange={(e) => ask(e.target.value)}
               maxLength={1000}

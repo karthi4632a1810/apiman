@@ -2,7 +2,7 @@
 
 ## Upgrade
 
-Rebuild management, gateway and dashboard from the same checkout. Start management first to apply migration 0015. The migration creates one protected **apiman** application with a production environment per organization. If an application already owns the slug, the new application gets a unique suffix. Existing keys are never transferred. The built-in application uses the oldest active connection per provider and picks up newly configured providers. Review the assignments before issuing credentials. Connection replacement, provider credentials, quotas and access policies remain under operator control.
+Rebuild management, gateway and dashboard from the same checkout. Start management first to apply migrations through 0016. Migration 0015 creates one protected **apiman** application with a production environment per organization. If an application already owns the slug, the new application gets a unique suffix. Existing keys are never transferred. The built-in application uses the oldest active connection per provider and picks up newly configured providers. Review the assignments before issuing credentials. Connection replacement, provider credentials, quotas and access policies remain under operator control.
 
 ## Using the dashboard
 
@@ -16,6 +16,24 @@ Open the robot and try these questions.
 - “WATI 9000012345 yesterday”
 - “WATI \"Karthi\" last month”
 - “Explain this chart” in Analytics
+
+## Quiet chat and optional help
+
+While chat is open, changing menus or filters only updates the context label. The assistant responds when you ask. After a question, closing chat enables silent suggestions in this tab. Four filter changes within a minute, a visible error, a slow load, a narrow table or a long pause can prompt an offer. A request taking longer than eight seconds does not establish a network fault. The offline message uses the browser’s connectivity signal.
+
+After three minutes without input, you may see a check-in. Returning after three minutes in a background tab can trigger a recap offer. Tips disappear after 24 seconds and are spaced at least 90 seconds apart. Dismiss one with × or choose **Mute tips**. You can turn them back on in chat. Suggestions never download a report without a click. A PDF offer creates a summary for the current chart range, distinct from exporting individual result rows.
+
+## Conversation memory
+
+Migration 0016 creates a PostgreSQL archive of encrypted questions and answers, scoped by authenticated user and organization. Memory starts on. The last 30 saved exchanges load when you open the panel. Older turns can be searched with “What did I ask this morning?”, “What did we discuss last month?”, “Do you remember that phone number?” or “What did I ask about WATI two months ago?”. Dates use your browser's local calendar. A saved phone mention cannot establish the owner's identity.
+
+**Memory paused** stops saving and retrieval on this browser. Previous messages remain visible in this tab. Use **Clear conversation → Delete my chats** to remove saved exchanges for your account in this organization and reset the local history. Conversation records have no automatic expiry. Keep the server master key and version available to read saved chats. Deletion does not remove backups or independent gateway logs.
+
+Conversation text can contain names, numbers, and report summaries. Do not enter credentials. The archive excludes raw result rows, PDF contents, tip messages, and passive interaction history. The browser keeps the last 80 navigation states and 60 visible messages in memory. Closing the panel clears PDF text and result rows. Reloading, signing out or changing organizations clears the in-tab navigation history. The guide observes supported controls and activity timestamps inside APIMAN. It does not record screenshots, typed keystrokes, or mouse coordinates.
+
+Try “What is this?”, “What did I do?”, “Go back 2 steps”, or “Go back to my webhook filter”. Back restores supported views and selections. It never undoes a write. Choose Slow, Natural or Fast to set the animated pointer speed.
+
+The shared WATI callback is displayed under the built-in **apiman** receiver, including for historical events. Select WATI and Webhook only to see incoming event totals and outgoing webhook management calls separately. The event list identifies the sending application when matched. The original sender keeps the delivery result on its outgoing call. Filtering the event list by status leaves the overall chart unchanged.
 
 The assistant opens available menus, highlights controls and applies filters. Click outside the panel to interrupt navigation. Enable the speaker for browser speech synthesis. The browser or operating system may use an online voice. Keep voice off for private results. The assistant cannot send messages, manage keys, modify policies or control the desktop.
 
@@ -38,4 +56,4 @@ To search inside documents, select up to 20 local text PDFs in the assistant (12
 3. Set the management server's `APIMAN_ASSISTANT_KEY`, `APIMAN_GROQ_MODEL` and `APIMAN_GEMINI_MODEL` to that key and available model IDs. Compose passes these settings and uses the internal gateway. Outside Compose, set `APIMAN_ASSISTANT_GATEWAY` to the trusted gateway origin (default http://127.0.0.1:2008). For multiple organizations, explicitly pass `APIMAN_ASSISTANT_KEY_<organization UUID without hyphens in lowercase>` per organization. The server checks the key belongs to the organization's built-in application.
 4. Recreate management. Open the robot as owner and switch **Local only** to **Groq / Gemini**. The service attempts Groq first, then Gemini. Model calls consume gateway quota and appear in traffic.
 
-AI mode sends the question and screen name to the provider for menu and filter interpretation. The browser computes results from authorized analytics. Recognized local searches and searches with selected PDFs bypass cloud planning. Keep local mode on for sensitive questions because automated detection is incomplete. No model training occurs.
+AI mode sends the question, screen name and up to five recent menu and filter summaries (period, provider, channel, outcome and event status) to the provider for menu and filter interpretation. The browser computes results from authorized analytics. Recognized local searches and searches with selected PDFs bypass cloud planning. Keep local mode on for sensitive questions because automated detection is incomplete. No model training occurs.

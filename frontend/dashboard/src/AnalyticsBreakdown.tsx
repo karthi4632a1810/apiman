@@ -257,13 +257,14 @@ export function Breakdown({
 }
 
 export function RecentCalls({
-  initialOutcome="all",
+  initialOutcome="all", onOutcome,
   org,
   expire,
   filters,
 }: {
   org: string;
   expire: () => void;
+  onOutcome?: (outcome:"all"|"success"|"failed")=>void;
   initialOutcome?: "all"|"success"|"failed";
   filters: AnalyticsFilters;
 }) {
@@ -285,6 +286,7 @@ export function RecentCalls({
           aria-label="Filter outcome"
           onChange={(e) => {
             setOutcome(e.target.value as typeof outcome);
+            onOutcome?.(e.target.value as typeof outcome);
             setCursors([]);
           }}
         >
@@ -367,6 +369,7 @@ export function RecentCalls({
 }
 
 export function WatiWebhookFeed({
+  statusFilter,setStatusFilter,
   org,
   expire,
   filters,
@@ -374,14 +377,13 @@ export function WatiWebhookFeed({
   org: string;
   expire: () => void;
   filters: AnalyticsFilters;
+  statusFilter:string;setStatusFilter:(value:string)=>void;
 }) {
-  const [statusFilter, setStatusFilter] = useState("");
-  const [includeUnmatched, setIncludeUnmatched] = useState(!filters.applicationId);
   const [cursors, setCursors] = useState<string[]>([]);
   const beforeId = cursors.at(-1);
   const query = {
     applicationId: filters.applicationId,
-    includeUnmatched: filters.applicationId ? includeUnmatched : true,
+    includeUnmatched: true,
     status: statusFilter || undefined,
     range: filters.range,
     beforeId,
@@ -389,7 +391,7 @@ export function WatiWebhookFeed({
   };
   const load = useCallback(
     () => fetchWatiWebhookEvents(org, query),
-    [org, filters.applicationId, includeUnmatched, statusFilter, filters.range, beforeId],
+    [org, filters.applicationId, statusFilter, filters.range, beforeId],
   );
   const key = watiWebhooksKey(org, query);
   const { data, loading, error, reload } = useResource(load, expire, false, key);
@@ -398,19 +400,6 @@ export function WatiWebhookFeed({
       <div className="traffic-heading">
         <h3>WATI webhook delivery events</h3>
         <div className="traffic-wati-checks">
-          {filters.applicationId && (
-            <label className="traffic-wati-check" data-checked={includeUnmatched}>
-              <input
-                type="checkbox"
-                checked={includeUnmatched}
-                onChange={(e) => {
-                  setIncludeUnmatched(e.target.checked);
-                  setCursors([]);
-                }}
-              />
-              <span>Include unmatched webhooks</span>
-            </label>
-          )}
           <select
             value={statusFilter}
             aria-label="Filter webhook delivery status"
@@ -443,7 +432,7 @@ export function WatiWebhookFeed({
                 <thead>
                   <tr>
                     <th>Received</th>
-                    <th>Application / Event</th>
+                    <th>Receiver / Sender</th>
                     <th>Delivery</th>
                     <th>Template / IDs</th>
                     <th>Detail</th>
@@ -454,7 +443,7 @@ export function WatiWebhookFeed({
                     <tr key={ev.id}>
                       <td>{new Date(ev.receivedAt).toLocaleString()}</td>
                       <td>
-                        {ev.applicationSlug ?? "Global WATI"}
+                        {ev.applicationSlug ?? "Global WATI"}<small>{ev.senderSlug ? "Sent by "+ev.senderSlug : "Unmatched sender"}</small>
                         <code>{ev.eventType}</code>
                       </td>
                       <td data-label="Delivery">

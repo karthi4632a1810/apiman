@@ -269,11 +269,12 @@ function CallPlot({
     setHover(Math.max(0, Math.min(series.length - 1, Math.floor(x / slot))));
   }
   const value = selected ?? series.at(-1)!;
+  const incoming = lines.find(line=>line.spec.key==="wati_events");
+  const peakCounts=series.map((item,i)=>Math.max(item.totalCalls,...lines.map(line=>line.counts[i]??0)));
   return (
     <div
       className="traffic-plot"
-      data-peak-x={points[series.reduce((best, row, i) =>
-        row.totalCalls > series[best].totalCalls ? i : best, 0)]?.x}
+      data-peak-x={points[peakCounts.indexOf(Math.max(...peakCounts))]?.x}
       ref={ref}
       onClick={()=>drill(value.bucket)}
       title="Click or press Enter to filter this interval"
@@ -283,7 +284,7 @@ function CallPlot({
       aria-valuemin={1}
       aria-valuemax={series.length}
       aria-valuenow={hover === undefined ? series.length : hover + 1}
-      aria-valuetext={`${label(value.bucket, interval)}, ${value.totalCalls} calls, ${value.successCalls} succeeded, ${value.failedCalls} failed`}
+      aria-valuetext={`${label(value.bucket, interval)}, ${value.totalCalls} gateway calls, ${value.successCalls} succeeded, ${value.failedCalls} failed${incoming?", "+incoming.counts[hover??series.length-1]+" incoming events":""}`}
       onFocus={() => setHover((h) => h ?? series.length - 1)}
       onBlur={() => setHover(undefined)}
       onKeyDown={(e) => {
@@ -437,7 +438,7 @@ function CallPlot({
         >
           <strong>{label(selected.bucket, interval)}</strong>
           <span>
-            Total calls <b>{selected.totalCalls.toLocaleString()}</b>
+            Gateway calls <b>{selected.totalCalls.toLocaleString()}</b>
           </span>
           <span className="traffic-green">
             Succeeded <b>{selected.successCalls.toLocaleString()}</b>
@@ -474,6 +475,7 @@ export function CallChart({
     () => buildPlottedLines(series, serviceSeries, seriesKeys),
     [series, serviceSeries, seriesKeys],
   );
+  const incoming=lines.find(line=>line.spec.key==="wati_events");
   const hasData = series.some((b) => b.totalCalls) || lines.some((l) => l.total > 0);
   return (
     <>
@@ -499,8 +501,9 @@ export function CallChart({
             )}
           </span>
         )}
+        {series.some(b=>b.totalCalls>0)&&<>
         <span className="traffic-success">Succeeded</span>
-        <span className="traffic-failed">Failed</span>
+        <span className="traffic-failed">Failed</span></>}
         <button
           className="traffic-icon"
           onClick={() => setTable((current) => !current)}
@@ -516,16 +519,18 @@ export function CallChart({
             <thead>
               <tr>
                 <th>Period</th>
-                <th>Calls</th>
+                {incoming && <th>Incoming events</th>}
+                <th>Gateway calls</th>
                 <th>Succeeded</th>
                 <th>Failed</th>
                 <th>Success rate</th>
               </tr>
             </thead>
             <tbody>
-              {series.map((b) => (
+              {series.map((b,i) => (
                 <tr key={b.bucket}>
                   <td>{label(b.bucket, interval)}</td>
+                  {incoming&&<td data-label="Incoming events">{incoming.counts[i]}</td>}
                   <td data-label="Calls">{b.totalCalls.toLocaleString()}</td>
                   <td data-label="Succeeded" className="traffic-green">
                     {b.successCalls.toLocaleString()}
@@ -543,7 +548,7 @@ export function CallChart({
         <CallPlot drill={drill} series={series} interval={interval} lines={lines} />
       ) : (
         <p className="traffic-message">
-          No gateway calls in this period. Try another range or clear a filter.
+          No activity in this period. Try another range or clear a filter.
         </p>
       )}
     </>
