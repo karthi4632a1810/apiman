@@ -1,4 +1,5 @@
 import { ArchiveResults } from "./ArchiveResults";
+import { IpReportBlocks } from "./IpReportBlocks";
 import type { ArchiveQuery } from "./archiveSearch";
 import { checkDocuments, documentLookup, type PatientResult } from "./patientSearch";
 import { asksForTopModel, rankModels } from "./modelRanking";
@@ -230,12 +231,17 @@ export function Assistant({
   const [patientQuery, setPatientQuery] = useState<ArchiveQuery>();
   const [result, setResult] = useState<PatientResult>();
   const [externalReport, setExternalReport] = useState<ExternalPatientReport | null>(null);
+  const [externalBlocks, setExternalBlocks] = useState<{
+    reply: string;
+    blocks: Record<string, unknown>[];
+  } | null>(null);
   const privateSearch = !!patientQuery || !!files.length;
   function exitPatientSearch() {
     ask("");
     setPatientQuery(undefined);
     setResult(undefined);
     setExternalReport(null);
+    setExternalBlocks(null);
     setRows([]);
     setFiles([]);
     inputRef.current?.focus();
@@ -422,6 +428,7 @@ export function Assistant({
     setCopilotTrace(null);
     setCustomReport(null);
     setExternalReport(null);
+    setExternalBlocks(null);
     setResult(undefined);
     ask("");
     setEngaged(true);
@@ -448,27 +455,48 @@ export function Assistant({
           check();
           setResult(report);
           let extSummary = "";
-          if (
-            !lookup.local &&
-            (lookup.query.op === "ip" || lookup.query.op === "uhid") &&
-            lookup.query.term
-          ) {
-            setStep("Checking IP Report portal…");
-            const ext = await fetchConnectedAppReports(
-              org.organizationId,
-              csrf,
-              "ip-report",
-              lookup.query.op === "ip"
-                ? { ipnumber: lookup.query.term }
-                : { uhid: lookup.query.term },
-            ).catch(() => null);
-            check();
-            if (ext?.ok && ext.patient) {
-              setExternalReport(ext);
-              extSummary = ` Found Lab/Discharge Summary reports in IP Report portal for ${ext.patient.ipNo || ext.patient.uhid || lookup.query.term}.`;
+          if (!lookup.local && lookup.query.op !== "clarify") {
+            if (lookup.query.op === "ip" || lookup.query.op === "uhid") {
+              setStep("Checking IP Report PDFs…");
+              const ext = await fetchConnectedAppReports(
+                org.organizationId,
+                csrf,
+                "ip-report",
+                lookup.query.op === "ip"
+                  ? { ipnumber: lookup.query.term }
+                  : { uhid: lookup.query.term },
+              ).catch(() => null);
+              check();
+              if (ext?.ok && ext.patient) {
+                setExternalReport(ext);
+                extSummary += ` Found Lab/Discharge Summary PDFs in ip-report for ${ext.patient.ipNo || ext.patient.uhid || lookup.query.term}.`;
+              }
+            }
+            if (!report.archive?.items.length) {
+              setStep("Checking ip-report Lab & Discharge database…");
+              const ipRes = await queryConnectedApp(
+                org.organizationId,
+                csrf,
+                "ip-report",
+                "assistant",
+                q,
+              ).catch(() => null);
+              check();
+              if (ipRes?.ok && (ipRes.reply || (ipRes.blocks && ipRes.blocks.length > 0))) {
+                setExternalBlocks({
+                  reply: ipRes.reply || "",
+                  blocks: Array.isArray(ipRes.blocks) ? ipRes.blocks : [],
+                });
+                extSummary +=
+                  " Loaded matching Lab & Discharge results directly from the ip-report application below.";
+              }
             }
           }
-          add(report.summary + extSummary);
+          add(
+            extSummary && report.archive?.checked === 0
+              ? `No local WATI archive enabled yet.${extSummary}`
+              : report.summary + extSummary,
+          );
         } catch {
           if (id === run.current)
             add("I couldn’t finish the search. Check your session and access to the document service.");
@@ -1629,6 +1657,14 @@ export function Assistant({
                         )}
                     </div>
                   </section>
+                )}
+                {permitted && externalBlocks && (
+                  <IpReportBlocks
+                    reply={externalBlocks.reply}
+                    blocks={externalBlocks.blocks}
+                    orgId={org.organizationId}
+                    csrf={csrf}
+                  />
                 )}
                 {permitted && result?.archive && result.archive.items.length > 0 && (
                   <ArchiveResults report={result.archive} org={org.organizationId} csrf={csrf} />
