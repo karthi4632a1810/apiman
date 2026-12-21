@@ -37,6 +37,14 @@ Keep the archive profile enabled for future deployments. Do not expose the reade
 
 ## Search in chat
 
+Rebuild the management API and dashboard together for patient search. The existing archive schema is sufficient. As an owner or admin, open the assistant and select **Find a patient report** or the **Patient search** icon. Typing “check patient data” also opens the search. Choose a filter or ask directly. Use synthetic values to test.
+
+- “List patient reports today”
+- “Patient name Sam Example”
+- “Check UHID AB-12345”
+- “Patient phone 9000012345”
+- “What was the PCV for IP999001 last week?” followed by “above 30?” or “what about yesterday?”
+- “Patients with haemoglobin below 11” or “HbA1c above 7”
 - “Show archived WATI files last month”
 - “When was IP999001 sent?”
 - “Patients with packed cell volume above 30% last month”
@@ -45,7 +53,19 @@ Keep the archive profile enabled for future deployments. Do not expose the reade
 - “Patients with \"bilirubin\" below 1”
 - “Which patients have the same PCV value last month?”
 
-Searches recognized by the dashboard run locally against the organization's archive. The assistant sends the search criteria to management, skips cloud planning and does not save the document question or results in chat memory. Keep cloud mode off when entering sensitive information. With cloud mode on, unrecognized questions may go to the configured cloud provider. Local PDF attachments still use the separate local search workflow.
+Choose **Patient search** before typing private information. While it is active, even unrecognized follow-ups bypass cloud planning, saved chat and speech. The transcript in this tab shows a generic search label and summary. Only the current results show the evidence. **Exit** or close the assistant to clear the filters, attached PDFs and result rows. Ordinary questions outside patient search can go to the selected cloud provider if cloud mode is enabled. No model is trained on the records.
+
+The dashboard sends search criteria to the management API for the active organization. Searches span its applications independently of dashboard chart filters. Name searches match consecutive words in a labeled patient name. IP numbers identify encounters. UHIDs match a complete labeled identifier. A phone search checks the recorded recipient and treats an Indian ten-digit number and its +91 form as equivalent. A recipient could be a caregiver. Phone numbers cannot be used to attach lab results to a patient.
+
+A lab query can include a patient name, IP number or UHID. The result and identifier must occur in the same file. Conflicting patient markers exclude the file from this combined search. A lab follow-up keeps the current identifier. Use “patients with PCV above 30” to search across patients again. A follow-up with just a date keeps the previous filter. “All dates” clears the date restriction.
+
+### When a report is missing
+
+The WATI chart counts calls. A successful send can have no attachment, or its attachment may never have been archived. Zero files checked means there were no archive entries to search for that period. Zero matches after checking files means the filters did not match the available evidence. Check the processing status under **Browse WATI archive** and verify the configured organization, trusted hosts, archive profile and import window above.
+
+When an authorized name, IP, UHID or recipient search finds no matching attachment, the assistant checks up to 1,000 recent WATI send attempts for the period. It searches available captured request fields and filenames in the browser. The result shows coverage and possible matches separately from documents. Open a call to check its request and delivery status. The request may refer to another person. The assistant never treats call data as lab results. [Request capture](assistant.md#optional-exchange-capture) is optional and does not reconstruct older requests.
+
+For a report on your device, attach a PDF with selectable text using the paperclip. Ask the same name, ID or lab question without dates. The assistant checks only the attached PDFs in the browser and shows a page and matching line, even if no WATI calls were recorded. Add “archive” to the question to check archived WATI files instead. Scanned PDFs need OCR through the archive. Local search does not support send dates, recipient lookup or repeated-value grouping.
 
 Date filters use the browser calendar, Monday through Sunday for last week. With no dates the whole retained archive is searched in pages, independent of the recent-call limit. Times are gateway request log times. Consult the delivery state separately. Recipient numbers may belong to someone other than the patient. One result is shown per matching file, with the first matching line. Repeated numeric values are grouped by distinct IP numbers, which identify encounters and do not establish distinct people. Exports contain sensitive data. Protect them separately.
 

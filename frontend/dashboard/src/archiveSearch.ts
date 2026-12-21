@@ -16,7 +16,9 @@ export type ArchiveHit = {
   line: string;
   value: string;
 };
-type Query = {
+type PatientFilter = { op: "ip" | "uhid" | "name"; term: string };
+export type ArchiveQuery = {
+  patient?: PatientFilter;
   term: string;
   op: string;
   value?: number;
@@ -28,7 +30,7 @@ export type ArchiveReport = {
   items: ArchiveHit[];
   checked: number;
   incomplete: number;
-  query: Query;
+  query: ArchiveQuery;
 };
 function period(q: string, now: Date) {
   const year = now.getFullYear(),
@@ -44,14 +46,13 @@ function period(q: string, now: Date) {
       since: +new Date(year, month - 1, 1),
       until: at(1),
     };
+  if (/today/.test(q)) return { period: "today", since: at(day), until: +now + 1 };
   if (/yesterday/.test(q))
     return { period: "yesterday", since: at(day - 1), until: at(day) };
   const days = q.match(/last (\d{1,4}) days?/);
   const start = days
     ? at(day - Number(days[1]) + 1)
-    : /today/.test(q)
-      ? at(day)
-      : /this month/.test(q)
+    : /this month/.test(q)
         ? at(1)
         : /this week/.test(q)
           ? at(monday)
@@ -65,96 +66,156 @@ function period(q: string, now: Date) {
     until: +now + 1,
   };
 }
+const datePhrase =
+  /\b(?:today|yesterday|(?:this|last|previous) (?:week|month)|last \d{1,4} days?|all time|all dates)\b/;
+const numericComparison =
+  /(at least|at most|greater than or equal to|less than or equal to|greater than|more than|less than|over|above|below|under|equals?(?: to)?|>=|<=|≥|≤|=|>|<)\s*(-?\d+(?:\.\d+)?)/;
+const labAliases: [RegExp, string][] = [
+  [/\b(?:packed cell volume|pcv|ha?ematocrit)\b/, "packed cell volume"],
+  [/\b(?:urine (?:glucose|sugar)|glucose (?:in )?urine)\b/, "urine glucose"],
+  [/\b(?:ha?emoglobin|hgb|hb)\b(?! a1c)/, "hemoglobin"],
+  [/\bhb ?a1c\b/, "hba1c"],
+];
+
+function patientName(q: string, followUp: boolean) {
+  const labeled = q.match(
+    /\bpatient(?:'s)? (?:named?|(?:data|details|report) (?:for|of))\b(?: is)?\s*[:=]?\s*(.+)/,
+  ) ?? (followUp && q.match(/^named?\b(?: is)?\s*[:=]?\s*(.+)/));
+  const plain = q.match(/\bpatient(?:\s*:\s*| )(.+)/);
+  const name = (labeled || plain)?.[1]
+    .split(/ (?:in|from|inside|sent|on|please|reports?|details|data|status|results?|has|who|with|archive|for)\b/)[0]
+    .replace(/^["“]|["”]$/g, "")
+    .trim();
+  if (
+    !name || name.length > 80 || labAliases.some(([alias]) => alias.test(name)) ||
+    /^(?:and|for|with|who|where|having|has|data|details?|info|information|records?|list|reports?|results?|files?|search|check|phone|mobile|number|id|name|named|ip|uhid|lab|is|in|on|by|count|history|status|sent|pdf|of|can|was)\b/.test(name) ||
+    !/^[\p{L}\p{M} .’'-]+$/u.test(name) || !/\p{L}/u.test(name)
+  ) return;
+  return name;
+}
+
+const ipPattern = /\bip\s*(?:(?:no\.?|number|id)\s*)?(?:is |[:=#-])?\s*(\d{4,})\b(?![-/][a-z0-9])/;
+const uhidPattern = /\buhid\s*(?:(?:no\.?|number|id)(?=[\s:#=])\s*)?(?:is |[:=#-])?\s*([a-z0-9]+(?:[-/][a-z0-9]+)*)\b/;
+
+function lastPatient(previous?: ArchiveQuery): PatientFilter | undefined {
+  if (!previous) return;
+  const { op, term, patient } = previous;
+  if (op === "ip" || op === "name" || op === "uhid") return { op, term };
+  return patient;
+}
+
+function comparison(cmp: string) {
+  if (/at least|greater than or equal|>=|≥/.test(cmp)) return "gte";
+  if (/at most|less than or equal|<=|≤/.test(cmp)) return "lte";
+  if (/above|over|greater|more|>/.test(cmp)) return "gt";
+  if (/below|under|less|</.test(cmp)) return "lt";
+  return "eq";
+}
+
 export function archiveQuery(
   input: string,
-  previous?: Query,
+  previous?: ArchiveQuery,
   now = new Date(),
-): Query | undefined {
-  const q = input.toLowerCase().replace(/\s+/g, " ").trim();
-  const when = period(q, now);
-  const ip = q.match(/\bip\s*(?:(?:no\.?|number)\s*)?[:#-]?\s*(\d{4,})\b/);
-  if (ip) return { ...when, term: "IP" + ip[1], op: "ip" };
-  const quoted = q.match(/["“]([^"”]+)["”]/)?.[1];
-  const same = /\bsame (?:value|result|level)/.test(q);
-  const term = /packed cell volume|\bpcv\b|ha?ematocrit/.test(q)
-    ? "packed cell volume"
-    : /urine (?:glucose|sugar)|glucose (?:in )?urine/.test(q)
-      ? "urine glucose"
-      : quoted;
-  const archive =
-    /\b(?:archive[d]?|attachments?|reports?|pdfs?|documents?|image[s]?|video[s]?|files?|patients?|laboratory|lab)\b/.test(
-      q,
-    );
-  const match = q.match(
-    /(at least|at most|greater than or equal to|less than or equal to|greater than|less than|over|above|below|under|equals?|>=|<=|=|>|<)\s*(-?\d+(?:\.\d+)?)/,
-  );
-  const test =
-    term ??
-    q.match(
-      /\b(?:patients? (?:with|having)|where|whose) ([\p{L} ]+?) (?:value |level )?(?:above|below|greater than|less than|over|under|at least|at most|is negative|is positive|negative|positive|[<>=])/u,
-    )?.[1];
-  if (
-    same &&
-    previous &&
-    !term &&
-    previous.op !== "ip" &&
-    previous.op !== "text" &&
-    previous.op !== "all"
-  )
-    return previous.op === "negative" ||
-      previous.op === "positive" ||
-      previous.op === "eq"
-      ? { ...previous, ...when }
-      : { term: previous.term, op: "group", ...when };
-  if (
-    test &&
-    (archive || !quoted || /packed cell volume|urine glucose/.test(test))
-  ) {
-    if (match) {
-      const [, cmp, v] = match;
-      const op = /at least|greater than or equal|>=/.test(cmp)
-        ? "gte"
-        : /at most|less than or equal|<=/.test(cmp)
-          ? "lte"
-          : /above|over|greater|>/.test(cmp)
-            ? "gt"
-            : /below|under|less|</.test(cmp)
-              ? "lt"
-              : "eq";
-      return { ...when, term: test, op, value: Number(v) };
-    }
-    const exact = q.match(
-      /(?:value(?: of)?|equal to|is|of|pcv|packed cell volume)\s*(-?\d+(?:\.\d+)?)\s*%?/,
-    );
-    if (exact)
-      return { ...when, term: test, op: "eq", value: Number(exact[1]) };
-    if (/\b(negative|positive)\b/.test(q))
-      return {
-        ...when,
-        term: test,
-        op: q.includes("negative") ? "negative" : "positive",
-      };
-    return { ...when, term: test, op: same ? "group" : "text" };
+): ArchiveQuery | undefined {
+  const raw = input.toLowerCase().replace(/\s+/g, " ").trim();
+  const date = raw.match(datePhrase)?.[0];
+  const when = period(raw, now);
+  const q = raw.replace(datePhrase, " ").replace(/[?!.]+$/, "")
+    .trim().replace(/\s+/g, " ").replace(/ (?:for|on)$/, "");
+  const clarify = { ...when, op: "clarify", term: "" };
+  const patient = /\bpatients?\b/.test(q);
+  const archive = patient || /\b(?:archived?|attachments?|reports?|pdfs?|documents?|images?|videos?|files?|laboratory|lab)\b/.test(q);
+  if (previous && date && /^(?:and|now|what about|how about|try|for|instead)?$/.test(q))
+    return { ...previous, ...when };
+
+  const ip = q.match(ipPattern);
+  const uhid = q.match(uhidPattern);
+  // Remove the identifier before parsing values, so its digits can never
+  // become a lab threshold or a phone number.
+  const rest = q.replace(ipPattern, "").replace(uhidPattern, "").trim();
+  const phone = (patient || previous || archive) && rest.match(/(?:^|\s|[:=])(\+?\d[\d ()-]{5,}\d)\b/);
+  const labs = labAliases.filter(([alias]) => alias.test(rest));
+  const lab = labs[0]?.[1];
+  const beforeLab = lab ? rest.slice(0, rest.search(labs[0][0])) : "";
+  const name = patientName((/\bpatient\b/.test(beforeLab) ? beforeLab : rest).trim().replace(/['’]s$/, ""), !!previous);
+  const quoted = rest.match(/["“]([^"”]+)["”]/)?.[1];
+  const match = rest.match(numericComparison);
+  const polarity = rest.match(/\b(negative|positive)\b/)?.[1];
+  const same = /\bsame\b.*\b(?:value|result|level)s?\b/.test(rest);
+
+  // Never silently discard a patient filter or broaden it to a list.
+  if ([ip, uhid, phone, name].filter(Boolean).length > 1 ||
+      labs.length > 1 || (uhid && !/\d/.test(uhid[1])) ||
+      /\b(?:uhid|ip (?:no|number|id))\b|\bip\s*[:#-]?\s*\d/.test(rest) ||
+      (match && (polarity || rest.slice(match.index! + match[0].length).match(numericComparison))))
+    return clarify;
+  if (phone) {
+    const digits = phone[1].replace(/\D/g, "");
+    if (lab || polarity || !/^\d{7,15}$/.test(digits)) return clarify;
+    return { ...when, term: digits, op: "phone" };
   }
-  if (
-    /\b(?:list|show|browse|all)\b/.test(q) &&
-    /\b(?:archive[d]?|attachments?)\b/.test(q)
-  )
-    return { ...when, term: "*", op: "all" };
-  const patient = q.match(
-    /\bpatient (?:name|named)(?: is)?\s*[:=]?\s*([\p{L}.]+)/u,
-  );
-  if (patient) return { ...when, term: patient[1], op: "text" };
+  let identity: PatientFilter | undefined;
+  if (ip) identity = { term: "IP" + ip[1], op: "ip" };
+  if (uhid) identity = { term: uhid[1].toUpperCase(), op: "uhid" };
+  if (name) identity = { term: name, op: "name" };
+  if (identity && !lab)
+    return match || polarity ? clarify : { ...when, ...identity };
+  if (!identity && /\bpatient (?:name|id|number)\b/.test(q)) return clarify;
+
+  // Preserve the current patient and time window on lab follow-ups. Plural
+  // "patients" explicitly starts a new search across reports.
+  const prior = /\bpatients\b/.test(q) ? undefined : lastPatient(previous);
+  const scoped = identity ?? (lab || match || polarity || same ? prior : undefined);
+  // A recipient number cannot identify the subject of a lab report.
+  if (lab && !identity && !/\bpatients\b/.test(q) &&
+      (previous?.op === "phone" || (!prior && /\b(?:his|her|their|this patient|that patient)\b/.test(q))))
+    return clarify;
+  if (lab && !identity && /\b(?:for|of) (?!\d|all\b|patients?\b|the patients\b)/.test(rest.slice(beforeLab.length)))
+    return clarify;
+  const lastTest = previous && (
+    ["negative", "positive", "eq", "lt", "gt", "lte", "gte", "group"].includes(previous.op) ||
+    (previous.op === "text" && labAliases.some(([, term]) => term === previous.term))
+  ) ? previous : undefined;
+  const followUp = lastTest && !lab && !quoted &&
+    (same || (match || polarity) && /^(?:and |what about |how about |now |only |instead )?(?:[<>=≥≤]|over|under|above|below|more|less|at |greater|equal|negative|positive)/.test(q));
+  const dates = previous && !date && (followUp || (!identity && scoped))
+    ? { since: previous.since, until: previous.until, period: previous.period }
+    : when;
+  if (followUp && same && ["negative", "positive", "eq"].includes(lastTest.op))
+    return { ...lastTest, ...dates };
+
+  const test = lab ?? (followUp ? lastTest.term : undefined) ??
+    (archive || previous ? quoted : undefined) ??
+    q.match(
+      /\b(?:patients?(?: list)? (?:with|having)|where|whose) ([\p{L}\d ]+?) (?:value |level )?(?:is )?(?:above|below|greater than|less than|more than|over|under|at least|at most|negative|positive|[<>=≥≤])/u,
+    )?.[1];
+  if (test) {
+    if ((scoped && same) || (lab && !match && /(?:above|below|over|under|than|[<>=≥≤])$/.test(rest))) return clarify;
+    const filter = { ...dates, term: test, ...(scoped && {patient: scoped}) };
+    if (match)
+      return { ...filter, op: comparison(match[1]), value: Number(match[2]) };
+    const exact = rest.match(
+      /\b(?:value(?: of)?|is|of|pcv|packed cell volume|ha?emoglobin|hgb|hb|hb ?a1c)\s+(-?\d+(?:\.\d+)?)\s*%?/,
+    );
+    if (exact && (lab || archive))
+      return { ...filter, op: "eq", value: Number(exact[1]) };
+    if (polarity) return { ...filter, op: polarity };
+    return { ...filter, op: same ? "group" : "text" };
+  }
   const plain = q.match(
-    /(?:find|search (?:for )?)(.+?) (?:in|inside|from) (?:the )?(?:wati )?(?:archive|attachments?|files?|reports?|pdfs?|images?|videos?)/,
+    /(?:find |search (?:for )?)(.+?) (?:in|inside|from) (?:the )?(?:wati )?(?:archive|attachments?|files?|reports?|pdfs?|images?|videos?)/,
   );
-  if (plain) return { ...when, term: plain[1].trim(), op: "text" };
-  if (
-    /\b(?:patient[s]?|archive[d]?|urine|h(?:ae|e)moglobin|medical report|lab report|uhid)\b/.test(
-      q,
-    )
-  )
-    return { ...when, op: "clarify", term: "" };
+  if (plain && !patient) return { ...when, term: plain[1].trim(), op: "text" };
+  if (patient) {
+    if (/^(?:(?:list|show|give|find|browse|check)(?: me)? )?(?:all )?(?:patients|patient (?:list|reports?|records?|files|data|details))(?: (?:for|sent))?$/.test(q) &&
+        (date || /^(?:show|list|browse|all) |patient list|^patients$/.test(q)))
+      return { ...when, term: "*", op: "patients" };
+    return clarify;
+  }
+  if (/^(?:list|show|browse|search|all)(?: me)? (?:all )?(?:the )?(?:wati )?(?:archived?|attachments?)(?: wati)?(?: (?:files?|documents?|reports?|attachments?))?$/.test(q))
+    return { ...when, term: "*", op: "all" };
+  if (/\b(?:archived?|urine|medical report|lab reports?)\b/.test(q))
+    return clarify;
 }
 export function repeatedValues(items: ArchiveHit[]) {
   const ids = new Map<string, Set<string>>();
@@ -175,6 +236,7 @@ async function send(org: string, csrf: string, body: unknown) {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
+      redirect: "error",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(30000),
@@ -186,7 +248,7 @@ async function send(org: string, csrf: string, body: unknown) {
 export async function searchArchive(
   org: string,
   csrf: string,
-  query: Query,
+  query: ArchiveQuery,
   check: () => void,
   progress: (s: string) => void,
 ) {

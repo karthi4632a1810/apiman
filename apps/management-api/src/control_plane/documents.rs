@@ -21,11 +21,19 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PatientFilter {
+    op: String,
+    term: String,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Action {
     Search {
         term: String,
         op: String,
+        patient: Option<PatientFilter>,
         value: Option<f64>,
         since: Option<i64>,
         until: i64,
@@ -52,68 +60,214 @@ struct Document {
 fn compact(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-fn patient_name(text: &str) -> String {
-    let mut lines = text
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .peekable();
-    while let Some(line) = lines.next() {
+
+// A report can span several pages or contain more than one encounter. Keep
+// checking the identity fields after finding evidence, including on the same line.
+#[derive(Default)]
+struct Patient {
+    name: String,
+    ip: String,
+    uhid: String,
+    ambiguous: bool,
+}
+
+fn patient_name<'a>(line: &'a str, upper: &str, next: Option<&'a str>) -> Option<&'a str> {
+    let label = ["PATIENT NAME", "PATIENT"].into_iter().find(|label| {
+        upper.strip_prefix(label).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.trim_start().starts_with([':', '-'])
+                || rest.starts_with("  ")
+                || (*label == "PATIENT NAME" && rest.starts_with(char::is_whitespace))
+        })
+    })?;
+    let rest = line[label.len()..].trim_start_matches([' ', ':', '-', '\t']);
+    let name = if rest.is_empty() { next? } else { rest };
+    let name = name.split("  ").next()?.split(['\t', '|']).next()?.trim();
+    let upper = name.to_ascii_uppercase();
+    let end = upper
+        .match_indices(' ')
+        .find_map(|(at, _)| {
+            let field = upper[at + 1..]
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()?;
+            matches!(
+                field,
+                "AGE" | "SEX" | "GENDER" | "IP" | "UHID" | "DOCTOR" | "CONSULTANT"
+            )
+            .then_some(at)
+        })
+        .unwrap_or(name.len());
+    let name = name[..end].trim();
+    (name.chars().any(char::is_alphabetic)
+        && name.chars().count() <= 80
+        && !name.contains(':')
+        && !name.chars().any(|c| c.is_ascii_digit()))
+    .then_some(name)
+}
+
+fn valid_uhid(id: &str) -> bool {
+    id.bytes().any(|b| b.is_ascii_digit())
+        && id
+            .split(['-', '/'])
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn valid_patient_term(op: &str, term: &str) -> bool {
+    term.len() <= 180
+        && match op {
+            "ip" => term
+                .strip_prefix("ip")
+                .is_some_and(|id| id.len() >= 4 && id.bytes().all(|b| b.is_ascii_digit())),
+            "uhid" => valid_uhid(term),
+            "name" => {
+                term.chars().count() <= 80
+                    && term.chars().any(char::is_alphabetic)
+                    && term.chars().all(|c| {
+                        !c.is_ascii()
+                            || c.is_ascii_alphabetic()
+                            || matches!(c, ' ' | '.' | '\'' | '-')
+                    })
+            }
+            _ => false,
+        }
+}
+
+fn identifiers<'a>(upper: &'a str, label: &'static str) -> impl Iterator<Item = &'a str> {
+    upper.match_indices(label).filter_map(move |(at, _)| {
+        if upper[..at].ends_with(char::is_alphanumeric) {
+            return None;
+        }
+        let rest = upper[at + label.len()..].trim_start_matches([' ', '\t', '-', '_']);
+        // An alphanumeric UHID can itself begin with ID- or NO.
+        let rest = ["NUMBER", "NO", "ID"]
+            .into_iter()
+            .find_map(|prefix| {
+                rest.strip_prefix(prefix)
+                    .filter(|s| label == "IP" || s.starts_with([' ', '\t', '.', ':', '#', '=']))
+            })
+            .unwrap_or(rest);
+        let id = rest
+            .trim_start_matches([' ', '\t', '.', ':', '#', '-', '_', '/', '='])
+            .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '/'))
+            .next()?;
+        let valid = if label == "IP" {
+            id.len() >= 4 && id.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            valid_uhid(id)
+        };
+        valid.then_some(id)
+    })
+}
+
+fn conflicts(field: &mut String, value: &str) -> bool {
+    if field.is_empty() {
+        field.push_str(value);
+    }
+    !field.eq_ignore_ascii_case(value)
+}
+
+fn contains_words(text: &str, term: &str) -> bool {
+    text.match_indices(term).any(|(at, _)| {
+        !text[..at].ends_with(char::is_alphanumeric)
+            && !text[at + term.len()..].starts_with(char::is_alphanumeric)
+    })
+}
+
+fn name_words(value: &str) -> String {
+    let normalized = value
+        .to_lowercase()
+        .replace(['.', ',', '-', '\'', '’'], " ");
+    format!(" {} ", compact(&normalized))
+}
+
+impl Patient {
+    fn matches(&self, filter: &PatientFilter) -> bool {
+        !self.ambiguous
+            && match filter.op.as_str() {
+                "ip" => self.ip.eq_ignore_ascii_case(&filter.term),
+                "uhid" => self.uhid.eq_ignore_ascii_case(&filter.term),
+                "name" => name_words(&self.name).contains(&name_words(&filter.term)),
+                _ => false,
+            }
+    }
+
+    fn inspect<'a>(
+        &mut self,
+        line: &'a str,
+        next: Option<&'a str>,
+        op: &str,
+        term: &str,
+    ) -> Option<&'a str> {
         let upper = line.to_ascii_uppercase();
-        for label in ["PATIENT NAME", "PATIENT"] {
-            if upper == label
-                || upper.starts_with(&format!("{label}:"))
-                || upper.starts_with(&format!("{label} :"))
-            {
-                let rest = line[label.len()..].trim_start_matches([' ', ':']);
-                let name = if rest.is_empty() {
-                    lines.peek().copied().unwrap_or("")
-                } else {
-                    rest
-                };
-                return name
-                    .split("  ")
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(80)
-                    .collect();
+        let mut evidence = None;
+        // A flattened multi-column header can contain two names on one line.
+        self.ambiguous |= upper
+            .match_indices("PATIENT")
+            .filter(|(at, label)| {
+                let rest = upper[at + label.len()..].trim_start();
+                rest.starts_with("NAME") || rest.starts_with([':', '-'])
+            })
+            .nth(1)
+            .is_some();
+        if let Some(name) = patient_name(line, &upper, next) {
+            self.ambiguous |= conflicts(&mut self.name, name);
+            if op == "patients" || (op == "name" && name_words(name).contains(&name_words(term))) {
+                evidence = Some(name);
             }
         }
-    }
-    String::new()
-}
-fn ip_number(text: &str) -> String {
-    let mut tokens = text
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .peekable();
-    while let Some(t) = tokens.next() {
-        let Some(mut digits) = t.strip_prefix("IP") else {
-            continue;
-        };
-        if digits.is_empty() {
-            digits = tokens.peek().copied().unwrap_or("");
+        for digits in identifiers(&upper, "IP") {
+            let ip = format!("IP{digits}");
+            self.ambiguous |= conflicts(&mut self.ip, &ip);
+            if op == "patients" || (op == "ip" && ip.eq_ignore_ascii_case(term)) {
+                evidence = Some(line);
+            }
         }
-        if digits.len() >= 4 && digits.chars().all(|c| c.is_ascii_digit()) {
-            return format!("IP{digits}");
+        for uhid in identifiers(&upper, "UHID") {
+            self.ambiguous |= conflicts(&mut self.uhid, uhid);
+            if op == "patients" || (op == "uhid" && uhid.eq_ignore_ascii_case(term)) {
+                evidence = Some(line);
+            }
+        }
+        evidence
+    }
+
+    fn display(self, op: &str, term: &str) -> (String, String) {
+        if self.ambiguous {
+            let ip = if op == "ip" {
+                term.to_ascii_uppercase()
+            } else {
+                String::new()
+            };
+            (String::new(), ip)
+        } else {
+            (self.name, self.ip)
         }
     }
-    String::new()
 }
+
+fn recipient_matches(phone: &str, term: &str) -> bool {
+    fn local(number: &str) -> &str {
+        if number.len() == 12 && number.starts_with("91") {
+            &number[2..]
+        } else {
+            number
+        }
+    }
+    let phone = phone.trim();
+    let phone = phone.strip_prefix('+').unwrap_or(phone);
+    if !phone
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '(' | ')' | '-'))
+    {
+        return false;
+    }
+    let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    local(&digits) == local(term)
+}
+
 // Only compare the first result beside a test label, never scan the reference column for numbers.
 fn matching_line(line: &str, term: &str, op: &str, target: Option<f64>) -> Option<String> {
     let lower = line.to_lowercase();
-    if op == "text" {
-        return lower.contains(term).then(String::new);
-    }
-    if op == "ip" {
-        return (ip_number(&line.to_ascii_uppercase()).eq_ignore_ascii_case(term))
-            .then(String::new);
-    }
-    if op == "all" {
-        return None;
-    }
     let labels: &[&str] = match term {
         "packed cell volume" => &[
             "packed cell volume (pcv)",
@@ -130,8 +284,29 @@ fn matching_line(line: &str, term: &str, op: &str, target: Option<f64>) -> Optio
             "urine sugar",
             "sugar (urine)",
         ],
+        "hemoglobin" => &[
+            "hemoglobin (hb)",
+            "haemoglobin (hb)",
+            "hemoglobin",
+            "haemoglobin",
+            "hgb",
+            "hb",
+        ],
+        "hba1c" => &[
+            "glycated hemoglobin (hba1c)",
+            "glycated haemoglobin (hba1c)",
+            "hba1c",
+            "hb a1c",
+        ],
         _ => &[term],
     };
+    if op == "text" {
+        return (lower.contains(term)
+            || labels
+                .iter()
+                .any(|label| *label != term && contains_words(&lower, label)))
+        .then(String::new);
+    }
     for label in labels {
         let Some(after) = lower
             .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ' ' | '.' | ')'))
@@ -232,30 +407,32 @@ pub(super) async fn documents(
         Action::Search {
             term,
             op,
+            patient: mut filter,
             value,
             since,
             until,
             before,
         } => {
             let term = compact(&term).to_lowercase();
+            if let Some(f) = &mut filter {
+                f.term = compact(&f.term).to_lowercase();
+            }
+            let by_metadata = matches!(op.as_str(), "all" | "phone");
+            let by_patient = matches!(op.as_str(), "name" | "ip" | "uhid" | "patients");
+            let numeric = matches!(op.as_str(), "gt" | "lt" | "eq" | "gte" | "lte");
+            let by_result = numeric || matches!(op.as_str(), "text" | "negative" | "positive");
             if term.len() > 180
                 || term.is_empty()
-                || (matches!(op.as_str(), "gt" | "lt" | "eq" | "gte" | "lte") && value.is_none())
+                || (op == "phone"
+                    && (!(7..=15).contains(&term.len())
+                        || !term.bytes().all(|b| b.is_ascii_digit())))
+                || (by_patient && op != "patients" && !valid_patient_term(&op, &term))
+                || filter
+                    .as_ref()
+                    .is_some_and(|f| !by_result || !valid_patient_term(&f.op, &f.term))
+                || (numeric && value.is_none())
                 || since.is_some_and(|v| v >= until)
-                || !matches!(
-                    op.as_str(),
-                    "text"
-                        | "ip"
-                        | "gt"
-                        | "gte"
-                        | "lt"
-                        | "lte"
-                        | "eq"
-                        | "negative"
-                        | "positive"
-                        | "group"
-                        | "all"
-                )
+                || !(by_metadata || by_patient || by_result || op == "group")
             {
                 return Err(ApiError::BadRequest.response(ids));
             }
@@ -284,61 +461,54 @@ pub(super) async fn documents(
                         &vault.open_document(bytes, org, d.log_id, d.id, part)?,
                     )?)
                 };
+                let meta = decode(&d.metadata, "meta").map_err(|_| unavailable())?;
+                if op == "phone" && !recipient_matches(meta["phone"].as_str().unwrap_or(""), &term)
+                {
+                    continue;
+                }
                 let pages = match d.pages.as_deref().map(|b| decode(b, "pages")).transpose() {
                     Ok(v) => v.unwrap_or_default(),
                     Err(_) => return Err(unavailable()),
                 };
-                let mut name = String::new();
-                let mut ip = String::new();
+                let mut patient = Patient::default();
                 let mut matched = None;
                 for page in pages.as_array().into_iter().flatten() {
                     let text = page["text"].as_str().unwrap_or("");
-                    if name.is_empty() {
-                        name = patient_name(text);
-                    }
-                    if ip.is_empty() {
-                        ip = ip_number(&text.to_ascii_uppercase());
-                    }
-                    if op == "all" {
-                        continue;
-                    }
-                    for line in text.lines() {
-                        let line = compact(line);
-                        if let Some(result) = matching_line(&line, &term, &op, value) {
-                            matched = Some((
-                                result,
-                                line.chars().take(400).collect::<String>(),
-                                page["label"].clone(),
-                                page["method"].clone(),
-                            ));
-                            break;
+                    let mut lines = text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .peekable();
+                    while let Some(line) = lines.next() {
+                        let evidence = patient.inspect(line, lines.peek().copied(), &op, &term);
+                        if matched.is_some() || by_metadata {
+                            continue;
                         }
-                    }
-                    if matched.is_some() {
-                        break;
+                        let (source, result) = if by_patient {
+                            let Some(source) = evidence else { continue };
+                            (source, String::new())
+                        } else {
+                            let Some(result) = matching_line(&compact(line), &term, &op, value)
+                            else {
+                                continue;
+                            };
+                            (line, result)
+                        };
+                        matched = Some((
+                            result,
+                            compact(source).chars().take(400).collect::<String>(),
+                            page["label"].clone(),
+                            page["method"].clone(),
+                        ));
                     }
                 }
-                if matched.is_none() && op != "all" {
+                if (matched.is_none() && !by_metadata)
+                    || filter.as_ref().is_some_and(|f| !patient.matches(f))
+                {
                     continue;
                 }
-                // Do not pair an identified patient with a different encounter's result.
-                let mut encounters = pages
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|page| page["text"].as_str().unwrap_or("").lines())
-                    .map(|line| ip_number(&line.to_ascii_uppercase()))
-                    .filter(|v| !v.is_empty());
-                if encounters.any(|v| v != ip) {
-                    name.clear();
-                    ip = if op == "ip" {
-                        term.to_ascii_uppercase()
-                    } else {
-                        String::new()
-                    };
-                }
+                let (name, ip) = patient.display(&op, &term);
                 let (result, evidence, page, method) = matched.unwrap_or_default();
-                let meta = decode(&d.metadata, "meta").map_err(|_| unavailable())?;
                 items.push(json!({"id":d.id,"request":d.request_id,"application":d.application_slug,"template":d.template_name,
       "sent":d.sent,"delivery":d.delivery_status,"imported":d.imported,"status":d.status,
       "file":meta["file"],"phone":meta["phone"],"patient":name,"ip":ip,"value":result,"line":evidence,"page":page,"method":method}));
@@ -385,9 +555,117 @@ fn lab_results_are_compared_by_value_not_reference_range() {
         )
         .is_none()
     );
-    assert!(matching_line("IP123450", "ip12345", "ip", None).is_none());
     assert_eq!(
-        patient_name("PATIENT\nExample Person    OTHER"),
-        "Example Person"
+        matching_line(
+            "Haemoglobin (Hb): 10.1 L g/dL",
+            "hemoglobin",
+            "lt",
+            Some(11.)
+        ),
+        Some("10.1".into())
     );
+    assert_eq!(
+        matching_line("Hb 13.8", "hemoglobin", "gte", Some(13.8)),
+        Some("13.8".into())
+    );
+    assert_eq!(
+        matching_line("HbA1C 6.2%", "hba1c", "gt", Some(6.)),
+        Some("6.2".into())
+    );
+    assert!(matching_line("HbA1c 6.2%", "hemoglobin", "lt", Some(7.)).is_none());
+    assert!(matching_line("HbA1c 6.2%", "hemoglobin", "text", None).is_none());
+    assert!(matching_line("PCV 31.5%", "packed cell volume", "text", None).is_some());
+}
+
+#[test]
+fn patient_queries_require_labeled_values_and_word_boundaries() {
+    let mut patient = Patient::default();
+    assert_eq!(
+        patient.inspect(
+            "PATIENT",
+            Some("Example Person    OTHER"),
+            "name",
+            "example person"
+        ),
+        Some("Example Person")
+    );
+    for (line, op, term, expected) in [
+        (
+            "Patient Name Example Person",
+            "name",
+            "example person",
+            true,
+        ),
+        ("Patient Name: Example Person", "name", "exam", false),
+        (
+            "Patient Name: Example Person Doctor: Different Name",
+            "name",
+            "different",
+            false,
+        ),
+        (
+            "Patient Name: Example Person Age: 42",
+            "name",
+            "person",
+            true,
+        ),
+        ("Doctor: Example Person", "name", "example person", false),
+        ("12345", "patients", "*", false),
+        ("TRIP12345", "ip", "ip12345", false),
+        ("IP No. : 12345", "patients", "*", true),
+        ("IP Number 12345", "ip", "ip12345", true),
+        ("IP12345", "ip", "ip1234", false),
+        ("UHID: AB-12345", "uhid", "ab-12345", true),
+        ("UHID: AB-12345", "uhid", "ab-1234", false),
+    ] {
+        assert_eq!(
+            patient.inspect(line, None, op, term).is_some(),
+            expected,
+            "{line}"
+        );
+    }
+    assert_eq!(
+        patient.display("name", "person"),
+        ("Example Person".into(), "IP12345".into())
+    );
+    assert_eq!(
+        identifiers("UHID ID-12345", "UHID").next(),
+        Some("ID-12345")
+    );
+    assert_eq!(identifiers("UHID NO12345", "UHID").next(), Some("NO12345"));
+}
+
+#[test]
+fn conflicting_encounters_do_not_attribute_a_result_to_one_patient() {
+    let filter = PatientFilter {
+        op: "ip".into(),
+        term: "ip12345".into(),
+    };
+    for conflict in [
+        "IP12345 IP54321",
+        "Patient: Second Person",
+        "Patient Name: First Person | Patient Name: Second Person",
+        "UHID: 12346",
+    ] {
+        let mut patient = Patient::default();
+        patient.inspect("Patient: First Person", None, "patients", "*");
+        assert!(!patient.matches(&filter));
+        patient.inspect("IP12345 UHID: 12345", None, "patients", "*");
+        assert!(patient.matches(&filter));
+        patient.inspect(conflict, None, "patients", "*");
+        assert!(!patient.matches(&filter));
+        assert_eq!(
+            patient.display("patients", "*"),
+            (String::new(), String::new())
+        );
+    }
+}
+
+#[test]
+fn recipient_phone_never_matches_only_a_suffix_or_multiple_numbers() {
+    assert!(recipient_matches("+91 (00000) 00001", "0000000001"));
+    assert!(recipient_matches("0000000001", "910000000001"));
+    assert!(!recipient_matches("+91 00000 00001", "0000001"));
+    assert!(!recipient_matches("+44 00000 00001", "0000000001"));
+    assert!(!recipient_matches("0000000,0000001", "00000000000001"));
 }

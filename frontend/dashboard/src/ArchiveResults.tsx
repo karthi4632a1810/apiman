@@ -13,8 +13,16 @@ export function ArchiveResults({
   const [limit, more] = useState(20);
   const [error, setError] = useState("");
   const { items, query } = report;
+  const subjects: Record<string, string> = {
+    all: "WATI attachments",
+    patients: "Patient reports",
+    uhid: "UHID " + query.term,
+    name: "Patient name · " + query.term,
+    phone: "Recipient · " + query.term,
+  };
   const condition = [
-    query.op === "all" ? "WATI attachments" : query.term,
+    query.patient && (query.patient.op === "uhid" ? "UHID " : "") + query.patient.term + " ·",
+    subjects[query.op] ?? query.term,
     (
       {
         gt: ">",

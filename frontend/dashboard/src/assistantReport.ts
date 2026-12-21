@@ -22,7 +22,12 @@ export function searchTerms(question: string) {
   };
 }
 
-export type LocalPdf = { name: string; sha256: string; pages: string[] };
+export type LocalPdf = {
+  name: string;
+  sha256: string;
+  pages: string[];
+  lines?: string[][];
+};
 export function documentMatch(
   row: RequestLogItem,
   text: string | undefined,

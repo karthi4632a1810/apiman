@@ -19,21 +19,29 @@ export async function indexDocument(file: File) {
     const doc = await job.promise;
     if (doc.numPages > 100) throw Error("Too many pages");
     const pages: string[] = [];
+    const lines: string[][] = [];
     let size = 0;
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
-      const text = (await page.getTextContent()).items
-        .map((item) => ("str" in item ? item.str : ""))
+      // Keep each lab result on its own line. Call matching also needs the
+      // original, case-insensitive single string for each page.
+      const rows = (await page.getTextContent()).items
+        .map((item) =>
+          "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "",
+        )
         .join(" ")
-        .replace(/\s+/g, " ")
-        .toLowerCase();
+        .split(/\r\n?|\n/)
+        .map((line) => line.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      const text = rows.join(" ").toLowerCase();
       size += text.length;
       if (size > 1000000) throw Error("Document too long");
       pages.push(text);
+      lines.push(rows);
       page.cleanup();
     }
     if (!pages.join("").trim()) throw Error("No searchable text");
-    return { name: file.name, sha256, pages };
+    return { name: file.name, sha256, pages, lines };
   } finally {
     await job.destroy();
   }

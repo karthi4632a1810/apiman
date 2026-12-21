@@ -1971,7 +1971,9 @@ class GatewayTest(unittest.TestCase):
                 status, _, _ = http_call(port, base + "/provider-apps", "POST",
                     json.dumps(dict(provider_slug="wati",name="archiveapp",password=pw)),auth)
                 self.assertEqual(status, 201)
-                report = "PATIENT\nSynthetic Patient\nIP999001\nPacked Cell Volume 31.5 L % 34 - 45\nUrine Glucose Negative"
+                report = ("PATIENT\nSynthetic Patient\nIP No. : 999001\nUHID: AB-12345\n"
+                          "Packed Cell Volume 31.5 L % 34 - 45\nUrine Glucose Negative\n"
+                          "Hb 13.1 g/dL\nHbA1c 6.2 %")
                 body = ('--test\r\nContent-Disposition: form-data; name="file"; filename="demo.txt"\r\n\r\n'
                         + report + '\r\n--test--\r\n')
                 status, _, _ = http_call(gw,"/wati/archiveapp/api/v1/sendSessionFile/910000000001","POST",body,
@@ -1984,11 +1986,14 @@ class GatewayTest(unittest.TestCase):
                     time.sleep(.3)
                 self.assertEqual(state, "indexed")
                 self.assertEqual(self.sql("SELECT position('Synthetic Patient'::bytea in original) FROM wati_documents", "archive_db"), "0")
-                def search(term, op, value=None):
+                def search(term, op, value=None, patient=None, expected=200):
                     payload = dict(action="search",term=term,op=op,value=value,until=int(time.time()*1000)+10000)
+                    if patient is not None:
+                        payload["patient"] = patient
                     c, _, result = http_call(port,base+"/wati/documents","POST",json.dumps(payload),auth)
-                    self.assertEqual(c,200)
-                    return json.loads(result)["items"]
+                    self.assertEqual(c, expected)
+                    if c == 200:
+                        return json.loads(result)["items"]
                 row, = search("packed cell volume","gt",30)
                 self.assertEqual(row["patient"],"Synthetic Patient")
                 self.assertEqual(row["phone"],"910000000001")
@@ -1996,6 +2001,22 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(search("packed cell volume","gt",32),[])
                 self.assertEqual(search("IP999001","ip")[0]["id"],row["id"])
                 self.assertEqual(search("urine glucose","negative")[0]["id"],row["id"])
+                self.assertEqual(search("hemoglobin", "lt", 14)[0]["value"], "13.1")
+                self.assertEqual(search("hba1c", "gt", 6)[0]["value"], "6.2")
+                self.assertEqual(search("*", "patients")[0]["ip"], "IP999001")
+                self.assertEqual(search("synthetic patient", "name")[0]["id"], row["id"])
+                self.assertEqual(search("synthetic pat", "name"), [])
+                self.assertEqual(search("ab-12345", "uhid")[0]["line"], "UHID: AB-12345")
+                self.assertEqual(search("AB-1234", "uhid"), [])
+                self.assertEqual(search("0000000001", "phone")[0]["id"], row["id"])
+                self.assertEqual(search("0000000002", "phone"), [])
+                for key, term in [("ip", "IP999001"), ("uhid", "AB-12345"), ("name", "Synthetic Patient")]:
+                    patient = dict(op=key, term=term)
+                    self.assertEqual(search("hemoglobin", "lt", 14, patient)[0]["value"], "13.1")
+                self.assertEqual(search("hemoglobin", "text", patient=dict(op="ip", term="IP999002")), [])
+                search("hemoglobin", "text", patient=dict(op="phone", term="910000000001"), expected=400)
+                search("hemoglobin", "text", patient=dict(op="ip", term="IP"), expected=400)
+                search("*", "all", patient=dict(op="ip", term="IP999001"), expected=400)
                 payload = json.dumps(dict(action="download",id=row["id"]))
                 c, _, original = http_call(port,base+"/wati/documents","POST",payload,auth)
                 self.assertEqual(c,200)
