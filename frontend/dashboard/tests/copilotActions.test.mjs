@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   clampCaptions,
+  isSafeClickLabel,
   parseCopilotResponse,
   parseUiActions,
   resolveWatiChannel,
@@ -44,6 +45,44 @@ test("parseUiActions keeps only whitelisted routes, themes, filters, and UUID tr
     },
     { type: "OPEN_CALL_MODAL", trace_id: validTrace },
   ]);
+});
+
+test("parseUiActions blocks destructive clicks and validates GENERATE_REPORT", () => {
+  assert.equal(isSafeClickLabel("Templates"), true);
+  assert.equal(isSafeClickLabel("Delete application"), false);
+  assert.equal(isSafeClickLabel("Revoke key"), false);
+  assert.equal(isSafeClickLabel("Sign out"), false);
+
+  const actions = parseUiActions([
+    { type: "CLICK_ELEMENT", label: "Templates" },
+    { type: "CLICK_ELEMENT", label: "Delete application" },
+    { type: "HIGHLIGHT_ELEMENT", label: "Failures" },
+    { type: "HIGHLIGHT_ELEMENT", label: "Change password" },
+    {
+      type: "GENERATE_REPORT",
+      format: "pdf",
+      title: "Comparison",
+      subtitle: "Today",
+      theme: { primary: "#4f46e5", accent: "url(bad)" },
+      summary: ["Line 1"],
+      columns: [
+        { key: "name", label: "App" },
+        { key: "avg_sf", label: "Avg", formula: "AVG(success_calls, failed_calls)", type: "number" },
+      ],
+      rows: [{ name: "ip-report", success_calls: 10, failed_calls: 2 }],
+      include_totals_row: true,
+    },
+  ]);
+
+  assert.equal(actions.length, 3);
+  assert.deepEqual(actions[0], { type: "CLICK_ELEMENT", label: "Templates" });
+  assert.deepEqual(actions[1], { type: "HIGHLIGHT_ELEMENT", label: "Failures" });
+  assert.equal(actions[2].type, "GENERATE_REPORT");
+  if (actions[2].type === "GENERATE_REPORT") {
+    assert.equal(actions[2].format, "pdf");
+    assert.deepEqual(actions[2].theme, { primary: "#4f46e5" });
+    assert.equal(actions[2].columns[1].formula, "AVG(success_calls, failed_calls)");
+  }
 });
 
 test("parseCopilotResponse handles full contract and clamps captions_summary", () => {

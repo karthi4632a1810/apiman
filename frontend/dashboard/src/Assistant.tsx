@@ -5,12 +5,21 @@ import { asksForTopModel, rankModels } from "./modelRanking";
 import { Captions } from "./Captions";
 import { CallButton, CallDialog } from "./CallButton";
 import {
+  isSafeClickLabel,
   parseCopilotResponse,
   resolveWatiChannel,
   routeToScreen,
   type CopilotToolCall,
   type UiAction,
 } from "./copilotActions";
+import {
+  downloadCustomReport,
+  evaluateReport,
+  formatReportValue,
+  isNumericColumn,
+  type ReportFormat,
+  type ReportSpec,
+} from "./customReport";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -154,6 +163,7 @@ export function Assistant({
     thought: string;
     tools: CopilotToolCall[];
   } | null>(null);
+  const [customReport, setCustomReport] = useState<ReportSpec | null>(null);
   const visibleScope = scope(guide.current);
   function say(text: string, captionOverride?: string) {
     nextReply((i) => i + 1);
@@ -395,6 +405,7 @@ export function Assistant({
     setBusy(true);
     setRows([]);
     setCopilotTrace(null);
+    setCustomReport(null);
     setResult(undefined);
     ask("");
     setEngaged(true);
@@ -612,7 +623,7 @@ export function Assistant({
                 )
                 .join(" → "),
             }),
-            signal: AbortSignal.timeout(45000),
+            signal: AbortSignal.timeout(70000),
           },
         ).catch(() => null);
         check();
@@ -717,7 +728,106 @@ export function Assistant({
                     const hit = res.data.find((row) => row.requestId === action.trace_id);
                     if (hit) setModalCall(hit);
                   }
+                  return;
                 }
+                if (action.type === "CLICK_ELEMENT" || action.type === "HIGHLIGHT_ELEMENT") {
+                  if (!isSafeClickLabel(action.label)) return;
+                  const target = await findSafeElement(action.label, check);
+                  if (!target) return;
+                  const elLabel = [
+                    target.getAttribute("aria-label") ?? "",
+                    target.getAttribute("title") ?? "",
+                    target.textContent ?? "",
+                  ].join(" ");
+                  if (!isSafeClickLabel(elLabel)) return;
+                  target.scrollIntoView({ block: "center", behavior: "instant" });
+                  const rect = target.getBoundingClientRect();
+                  move({
+                    left: rect.left + rect.width / 2,
+                    top: rect.top + rect.height / 2,
+                  });
+                  await delay(420);
+                  target.animate?.(
+                    [
+                      { outline: "3px solid var(--teal)" },
+                      { outline: "3px solid transparent" },
+                    ],
+                    700,
+                  );
+                  if (action.type === "CLICK_ELEMENT" && !(target as HTMLButtonElement).disabled) {
+                    target.click();
+                  }
+                  await delay(260);
+                  return;
+                }
+                if (action.type === "GENERATE_REPORT") {
+                  const spec: ReportSpec = {
+                    format: action.format,
+                    title: action.title,
+                    subtitle: action.subtitle,
+                    theme: action.theme,
+                    summary: action.summary,
+                    columns: action.columns,
+                    rows: action.rows,
+                    include_totals_row: action.include_totals_row,
+                  };
+                  setCustomReport(spec);
+                  try {
+                    await downloadCustomReport(spec);
+                  } catch {
+                    // Preview card remains available for manual retry.
+                  }
+                }
+              }
+              async function findSafeElement(
+                rawLabel: string,
+                checkFn: () => void,
+              ): Promise<HTMLElement | null> {
+                const needle = rawLabel.trim().toLowerCase();
+                if (!needle || !isSafeClickLabel(needle)) return null;
+                const candidateSelector =
+                  'button, a, [role="tab"], [role="button"], summary';
+                for (let attempt = 0; attempt < 10; attempt++) {
+                  checkFn();
+                  const scopes = [
+                    document.querySelector(visiblePane),
+                    document.querySelector("header"),
+                    document.querySelector(
+                      '.workspace-nav[aria-label="Control plane sections"]',
+                    ),
+                    document.querySelector("main"),
+                  ].filter((s): s is Element => !!s);
+                  let exact: HTMLElement | null = null;
+                  let partial: HTMLElement | null = null;
+                  let partialLen = Infinity;
+                  for (const scopeEl of scopes) {
+                    for (const el of scopeEl.querySelectorAll<HTMLElement>(
+                      candidateSelector,
+                    )) {
+                      if (el.closest(".apiman-guide")) continue;
+                      const rect = el.getBoundingClientRect();
+                      if (rect.width === 0 || rect.height === 0) continue;
+                      if ((el as HTMLButtonElement).disabled) continue;
+                      const aria = (el.getAttribute("aria-label") ?? "").trim().toLowerCase();
+                      const titleAttr = (el.getAttribute("title") ?? "").trim().toLowerCase();
+                      const txt = (el.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+                      if (!isSafeClickLabel(aria || txt || titleAttr)) continue;
+                      if (txt === needle || aria === needle || titleAttr === needle) {
+                        exact = el;
+                        break;
+                      }
+                      const combined = `${txt} ${aria} ${titleAttr}`;
+                      if (combined.includes(needle) && txt.length < partialLen) {
+                        partial = el;
+                        partialLen = txt.length;
+                      }
+                    }
+                    if (exact) break;
+                  }
+                  if (exact || partial) return exact ?? partial;
+                  await wait(70);
+                }
+                return null;
               }
             }
             plan = {
@@ -1081,6 +1191,8 @@ export function Assistant({
                         guide.lastAction.current = "";
                         exitPatientSearch();
                         setAnswer("");
+                        setCustomReport(null);
+                        setCopilotTrace(null);
                         setEngaged(false);
                         void memory.clear();
                       }}
@@ -1251,6 +1363,100 @@ export function Assistant({
                     )}
                   </details>
                 )}
+                {!busy && customReport && (() => {
+                  const evaluated = evaluateReport(customReport);
+                  const { theme, rows: evalRows, totals } = evaluated;
+                  return (
+                    <section
+                      className="copilot-report-card"
+                      aria-label={customReport.title}
+                      style={
+                        {
+                          "--report-primary": theme.primary,
+                          "--report-accent": theme.accent,
+                          "--report-header-fg": theme.headerText,
+                        } as React.CSSProperties
+                      }
+                    >
+                      <div className="copilot-report-head">
+                        <div>
+                          <strong>{customReport.title}</strong>
+                          {customReport.subtitle && <small>{customReport.subtitle}</small>}
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Close report preview"
+                          onClick={() => setCustomReport(null)}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      {customReport.summary.length > 0 && (
+                        <ul className="copilot-report-summary">
+                          {customReport.summary.map((line, i) => (
+                            <li key={i}>{line}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="copilot-report-scroll">
+                        <table className="copilot-report-table">
+                          <thead>
+                            <tr>
+                              {customReport.columns.map((col) => (
+                                <th
+                                  key={col.key}
+                                  className={isNumericColumn(col) ? "num" : ""}
+                                  title={col.formula ? `Formula: =${col.formula}` : undefined}
+                                >
+                                  {col.label}
+                                  {col.formula ? " ƒ" : ""}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {evalRows.map((row, rIdx) => (
+                              <tr key={rIdx}>
+                                {customReport.columns.map((col) => (
+                                  <td key={col.key} className={isNumericColumn(col) ? "num" : ""}>
+                                    {formatReportValue(row[col.key], col.type)}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                            {totals && (
+                              <tr className="copilot-report-total">
+                                {customReport.columns.map((col) => (
+                                  <td key={col.key} className={isNumericColumn(col) ? "num" : ""}>
+                                    {formatReportValue(totals[col.key], col.type)}
+                                  </td>
+                                ))}
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="guide-exports copilot-report-actions">
+                        {(
+                          [
+                            ["excel", "Excel"],
+                            ["pdf", "PDF"],
+                            ["csv", "CSV"],
+                            ["json", "JSON"],
+                          ] as [ReportFormat, string][]
+                        ).map(([fmt, label]) => (
+                          <button
+                            key={fmt}
+                            type="button"
+                            onClick={() => void downloadCustomReport(customReport, fmt)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })()}
                 {rows.length > 0 && (
                   <>
                     <div className="guide-results">

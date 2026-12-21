@@ -172,33 +172,64 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --
 
 ---
 
-## 11. Autonomous Operations Co-Pilot Contract (Implemented)
+## 11. Autonomous Operations Co-Pilot Contract (JARVIS Read-Only Mode)
 
-`POST /api/v1/organizations/{organization_id}/assistant` runs a **read-only multi-step PostgreSQL tool loop** (`assistant_copilot.rs`, max 3 tool rounds, strictly scoped to `organization_id`). ClickHouse is not queried in `apps/` yet; all live counts and logs come directly from PostgreSQL.
+`POST /api/v1/organizations/{organization_id}/assistant` runs a **strictly read-only multi-step PostgreSQL + Web + Custom Report loop** (`assistant_copilot.rs`, up to **5 tool rounds** and **5 calls per round**, strictly scoped to `organization_id`). ClickHouse is not queried in `apps/` yet; all live counts and logs come directly from PostgreSQL.
 
-### Read-Only Tools
+### 11 Read-Only Tools
 1. `query_analytics_postgres` — Totals, avg latency, top apps/providers, top error codes, latest `wati_delivery` statuses, and incoming `wati_incoming_webhook_events` count.
-2. `query_wati_webhooks` — Recent redacted `wati_webhook_events` (zero phones/message bodies).
-3. `query_gateway_logs` — Recent redacted `gateway_request_logs` (HTTP/upstream status, `FILE_URL_*` / `error_code`, delivery outcome, trace `request_id`).
-4. `list_apps_and_services` — Organization applications and assigned services/connection statuses.
+2. `compare_entities` — Side-by-side comparison of 2+ applications, services, or `app_provider` pairs (totals, success rate, min/avg/max latency, WATI delivery).
+3. `get_database_overview` — Live platform flow & status snapshot across PostgreSQL tables.
+4. `search_database` — Parameterized read-only search across logs, webhooks, apps, connections, and audit actions.
+5. `query_wati_webhooks` — Recent redacted `wati_webhook_events` (zero phones/message bodies).
+6. `query_gateway_logs` — Recent redacted `gateway_request_logs` (HTTP/upstream status, `FILE_URL_*` / `error_code`, delivery outcome, trace `request_id`).
+7. `list_apps_and_services` — Organization applications and assigned services/connection statuses.
+8. `query_rate_limits_and_connections` — Configured provider connections (status & last test, zero secrets) and per-service rate limits.
+9. `query_audit_logs` — Recent org-scoped audit log entries.
+10. `fetch_external_url` — Fetches and extracts text from user-provided public `http(s)://` links with strict SSRF protection (blocks loopback/private/link-local/metadata IPs, DNS-pins public IPs, disables redirects, caps body at 256 KiB).
+11. `web_search` — Safe public web search (uses `TAVILY_API_KEY` if configured on `management-api`, otherwise falls back to DuckDuckGo HTML snippets).
 
-### Structured Output Contract
+### Structured Output Contract & Safe UI Actions
 ```json
 {
   "thought_summary": "Brief internal reasoning",
-  "tool_calls": [{ "tool": "query_analytics_postgres", "args": { "period": "today", "provider": "wati" } }],
+  "tool_calls": [{ "tool": "compare_entities", "args": { "period": "today", "group_by": "app", "entities": ["ip-report", "op-report"] } }],
   "ui_actions": [
     { "type": "NAVIGATE", "route": "/analytics" },
     { "type": "SET_SERVICE_THEME", "service": "wati" },
     { "type": "SET_FILTERS", "period": "today", "app": "ip-report", "provider": "wati", "sent": true, "webhook": true, "outcome": "all" },
-    { "type": "OPEN_CALL_MODAL", "trace_id": "<uuid-from-query_gateway_logs>" }
+    { "type": "OPEN_CALL_MODAL", "trace_id": "<uuid-from-query_gateway_logs>" },
+    { "type": "CLICK_ELEMENT", "label": "Templates" },
+    { "type": "HIGHLIGHT_ELEMENT", "label": "Failures" },
+    {
+      "type": "GENERATE_REPORT",
+      "format": "excel",
+      "title": "App Comparison Report",
+      "subtitle": "Today",
+      "theme": { "primary": "#4f46e5", "accent": "#0ea5e9", "headerText": "#ffffff", "stripe": "#f1f5f9" },
+      "summary": ["IP Report handled the majority of volume."],
+      "columns": [
+        { "key": "entity", "label": "Application", "type": "string" },
+        { "key": "success_calls", "label": "Succeeded", "type": "number" },
+        { "key": "failed_calls", "label": "Failed", "type": "number" },
+        { "key": "avg_sf", "label": "Avg (S+F)", "formula": "AVG(success_calls, failed_calls)", "type": "number" },
+        { "key": "success_pct", "label": "Success %", "formula": "PCT(success_calls, total_calls)", "type": "percent" }
+      ],
+      "rows": [],
+      "include_totals_row": true
+    }
   ],
-  "reply": "Warm, direct, human-like answer grounded in live PostgreSQL tool data.",
+  "reply": "Warm, direct, human-like answer grounded in live tool data.",
   "captions_summary": "<=180-char plain-text summary for top-right Captions/Voice."
 }
 ```
+
+### Custom Report Formats & Safe Formula Engine
+- Supported exports (rendered interactively inside chat with 1-click download buttons): **Excel (`.xls` HTML with full inline colors/borders/stripes)**, **PDF (`jspdf` styled banner/summary/table)**, **CSV (RFC-4180 + formula-injection neutralization)**, and **JSON**.
+- Dynamic computed columns use a safe recursive-descent evaluator (`frontend/dashboard/src/customReport.ts` — zero `eval()` / `new Function()`): `+`, `-`, `*`, `/`, `( )`, column keys, and `AVG(...)`, `SUM(...)`, `MIN(...)`, `MAX(...)`, `DIFF(a,b)`, `PCT(part,total)`, `ROUND(x,n)`. Division by zero returns `—`.
+- **Safe click allowlist/blocklist:** `CLICK_ELEMENT` and `HIGHLIGHT_ELEMENT` block destructive labels (`delete`, `remove`, `revoke`, `sign out`, `logout`, `save password`, `change password`, `create application`, `update`, `rotate`, `trash`, `issue key`, `issue assistant`, `disable`, `clear conversation`) on both backend and frontend.
 - **Hard privacy gate:** Patient record queries (`patient`, `uhid`, `pcv`, `haemoglobin`, `hba1c`, `bilirubin`, `IP\d{4,}`) are blocked from cloud LLMs on the backend and immediately emit `OPEN_PATIENT_SEARCH`.
-- **Read-only guarantee:** Destructive/write Management API actions are never exposed as Co-Pilot tools.
+- **Read-only guarantee:** Destructive/write database or Management API actions are never exposed as Co-Pilot tools.
 
 ---
 

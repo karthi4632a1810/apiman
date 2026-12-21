@@ -1,4 +1,17 @@
 import type { Period } from "./analyticsTime";
+import type {
+  ReportColumn,
+  ReportColumnType,
+  ReportFormat,
+  ReportSpec,
+  ReportTheme,
+} from "./customReport";
+
+const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+function isSafeHex(value: unknown): value is string {
+  return typeof value === "string" && HEX_RE.test(value.trim());
+}
 
 export type CopilotToolCall = {
   tool: string;
@@ -19,6 +32,9 @@ export type UiAction =
       status?: string;
     }
   | { type: "OPEN_CALL_MODAL"; trace_id: string }
+  | { type: "CLICK_ELEMENT"; label: string }
+  | { type: "HIGHLIGHT_ELEMENT"; label: string }
+  | ({ type: "GENERATE_REPORT" } & ReportSpec)
   | { type: "OPEN_PATIENT_SEARCH" };
 
 export type CopilotResponse = {
@@ -48,7 +64,40 @@ const ALLOWED_SERVICES = new Set(["wati", "gemini", "groq", "openrouter", "sarva
 const ALLOWED_PERIODS = new Set<Period>(["today", "yesterday", "week", "day", "lastMonth"]);
 const ALLOWED_OUTCOMES = new Set<"all" | "success" | "failed">(["all", "success", "failed"]);
 const ALLOWED_STATUSES = new Set(["queued", "sent", "delivered", "read", "replied", "failed"]);
+const ALLOWED_FORMATS = new Set<ReportFormat>(["excel", "pdf", "csv", "json"]);
+const ALLOWED_COL_TYPES = new Set<ReportColumnType>([
+  "string",
+  "number",
+  "percent",
+  "currency",
+  "ms",
+]);
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+export const BLOCKED_CLICK_KEYWORDS = [
+  "delete",
+  "remove",
+  "revoke",
+  "sign out",
+  "logout",
+  "log out",
+  "save password",
+  "change password",
+  "create application",
+  "update",
+  "rotate",
+  "trash",
+  "issue key",
+  "issue assistant",
+  "disable",
+  "clear conversation",
+];
+
+export function isSafeClickLabel(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  if (!lower || lower.length > 100) return false;
+  return !BLOCKED_CLICK_KEYWORDS.some((kw) => lower.includes(kw));
+}
 
 export function routeToScreen(route: string): string | undefined {
   const clean = route.trim().replace(/^\/+/, "").toLowerCase();
@@ -68,10 +117,78 @@ export function resolveWatiChannel(
   return "all";
 }
 
+function clampString(raw: unknown, max: number, fallback = ""): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`;
+}
+
+export function parseReportAction(o: Record<string, unknown>): ReportSpec | undefined {
+  const rawFormat = typeof o.format === "string" ? o.format.trim().toLowerCase() : "excel";
+  const format: ReportFormat = ALLOWED_FORMATS.has(rawFormat as ReportFormat)
+    ? (rawFormat as ReportFormat)
+    : "excel";
+
+  const columns: ReportColumn[] = [];
+  if (Array.isArray(o.columns)) {
+    for (const item of o.columns.slice(0, 15)) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const c = item as Record<string, unknown>;
+      const key = typeof c.key === "string" ? c.key.trim() : "";
+      const label = typeof c.label === "string" ? c.label.trim() : "";
+      if (!key || !label || key.length > 64 || label.length > 80) continue;
+      const col: ReportColumn = { key, label };
+      if (typeof c.type === "string" && ALLOWED_COL_TYPES.has(c.type as ReportColumnType)) {
+        col.type = c.type as ReportColumnType;
+      }
+      if (typeof c.formula === "string") {
+        const f = c.formula.trim();
+        if (f && f.length <= 200) col.formula = f;
+      }
+      columns.push(col);
+    }
+  }
+  if (!columns.length) return undefined;
+
+  const theme: ReportTheme = {};
+  if (o.theme && typeof o.theme === "object" && !Array.isArray(o.theme)) {
+    const t = o.theme as Record<string, unknown>;
+    if (isSafeHex(t.primary)) theme.primary = t.primary.trim();
+    if (isSafeHex(t.accent)) theme.accent = t.accent.trim();
+    if (isSafeHex(t.headerText)) theme.headerText = t.headerText.trim();
+    if (isSafeHex(t.stripe)) theme.stripe = t.stripe.trim();
+  }
+
+  const summary: string[] = Array.isArray(o.summary)
+    ? o.summary
+        .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        .map((s) => clampString(s, 260))
+        .slice(0, 10)
+    : [];
+
+  const rows: Record<string, unknown>[] = Array.isArray(o.rows)
+    ? o.rows
+        .filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && !Array.isArray(r))
+        .slice(0, 200)
+    : [];
+
+  return {
+    format,
+    title: clampString(o.title, 120, "APIMAN Custom Report"),
+    subtitle: clampString(o.subtitle, 180, ""),
+    theme,
+    summary,
+    columns,
+    rows,
+    include_totals_row: typeof o.include_totals_row === "boolean" ? o.include_totals_row : true,
+  };
+}
+
 export function parseUiActions(raw: unknown): UiAction[] {
   if (!Array.isArray(raw)) return [];
   const out: UiAction[] = [];
-  for (const item of raw.slice(0, 8)) {
+  for (const item of raw.slice(0, 10)) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const o = item as Record<string, unknown>;
     switch (o.type) {
@@ -124,6 +241,25 @@ export function parseUiActions(raw: unknown): UiAction[] {
         }
         break;
       }
+      case "CLICK_ELEMENT": {
+        if (typeof o.label === "string" && isSafeClickLabel(o.label)) {
+          out.push({ type: "CLICK_ELEMENT", label: o.label.trim() });
+        }
+        break;
+      }
+      case "HIGHLIGHT_ELEMENT": {
+        if (typeof o.label === "string" && isSafeClickLabel(o.label)) {
+          out.push({ type: "HIGHLIGHT_ELEMENT", label: o.label.trim() });
+        }
+        break;
+      }
+      case "GENERATE_REPORT": {
+        const report = parseReportAction(o);
+        if (report) {
+          out.push({ type: "GENERATE_REPORT", ...report });
+        }
+        break;
+      }
       case "OPEN_PATIENT_SEARCH": {
         out.push({ type: "OPEN_PATIENT_SEARCH" });
         break;
@@ -154,7 +290,10 @@ export function parseCopilotResponse(raw: unknown): CopilotResponse | undefined 
 
   const toolCalls: CopilotToolCall[] = Array.isArray(o.tool_calls)
     ? o.tool_calls
-        .filter((tc): tc is Record<string, unknown> => !!tc && typeof tc === "object" && !Array.isArray(tc))
+        .filter(
+          (tc): tc is Record<string, unknown> =>
+            !!tc && typeof tc === "object" && !Array.isArray(tc),
+        )
         .filter((tc) => typeof tc.tool === "string" && tc.tool.trim().length > 0)
         .map((tc) => ({
           tool: String(tc.tool),
