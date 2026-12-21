@@ -1,5 +1,6 @@
 pub mod analytics;
 pub mod applications;
+mod assistant_copilot;
 mod assistant_memory;
 pub mod audit;
 mod documents;

@@ -292,7 +292,37 @@
   gap: 6px;
 }
 
-.guide-exports button {
+.copilot-trace {
+  margin: 2px 0 4px 32px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-solid) 68%, transparent);
+  border: 1px solid color-mix(in srgb, var(--teal) 24%, var(--border));
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.copilot-trace summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--teal-text);
+}
+.copilot-trace p {
+  margin: 6px 0 4px;
+  padding: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.copilot-trace ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+.copilot-trace li code {
+  font-size: 11px;
+  color: var(--code-fg, var(--teal-text));
+}
+
+.guide-thread .guide-exports button {
   padding: 5px 10px;
   font-size: 12px;
   background: color-mix(in srgb, var(--panel-solid) 76%, transparent);
@@ -328,11 +358,14 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-end;
   gap: 6px;
   padding-bottom: 2px;
   overflow-y: auto;
   scrollbar-width: none;
+}
+
+.guide-rail button:first-child {
+  margin-top: auto;
 }
 
 .guide-rail::-webkit-scrollbar {
@@ -798,3 +831,31 @@ html[data-theme="light"] .guide-caption {
 .archive-report article { border-top:1px solid var(--border-strong); padding:10px 3px; line-height:1.6; }
 .archive-report blockquote { margin:6px 0; border-left:3px solid var(--teal-text); padding:4px 9px; background:var(--input-bg); }
 .archive-report .guide-exports { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }
+
+.guide-private {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 12px;
+  color: var(--teal-text);
+  background: color-mix(in srgb, var(--teal) 12%, var(--panel-solid));
+  border: 1px solid color-mix(in srgb, var(--teal) 30%, var(--border));
+  font-size: 12px;
+}
+
+.guide-private button {
+  margin-left: auto;
+  padding: 5px 10px;
+  font-weight: 600;
+}
+
+.guide-empty button {
+  margin-top: 8px;
+  color: var(--teal-text);
+}
+
+.guide-thread .archive-report {
+  flex-shrink: 0;
+}

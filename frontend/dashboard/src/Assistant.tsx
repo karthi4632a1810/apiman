@@ -1,12 +1,22 @@
 import { ArchiveResults } from "./ArchiveResults";
-import { archiveQuery, searchArchive, type ArchiveReport } from "./archiveSearch";
+import type { ArchiveQuery } from "./archiveSearch";
+import { checkDocuments, documentLookup, type PatientResult } from "./patientSearch";
 import { asksForTopModel, rankModels } from "./modelRanking";
 import { Captions } from "./Captions";
-import { CallButton } from "./CallButton";
+import { CallButton, CallDialog } from "./CallButton";
+import {
+  parseCopilotResponse,
+  resolveWatiChannel,
+  routeToScreen,
+  type CopilotToolCall,
+  type UiAction,
+} from "./copilotActions";
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Brain,
+  ContactRound,
   CheckCheck,
   CircleHelp,
   Gauge,
@@ -138,10 +148,17 @@ export function Assistant({
   const [step, setStep] = useState("");
   const thread = useRef<HTMLDivElement>(null);
   const [pace, setPace] = useState(1);
+  const [captionText, setCaptionText] = useState("");
+  const [modalCall, setModalCall] = useState<RequestLogItem | null>(null);
+  const [copilotTrace, setCopilotTrace] = useState<{
+    thought: string;
+    tools: CopilotToolCall[];
+  } | null>(null);
   const visibleScope = scope(guide.current);
-  function say(text: string) {
-    nextReply(i => i + 1);
+  function say(text: string, captionOverride?: string) {
+    nextReply((i) => i + 1);
     setAnswer(text);
+    setCaptionText(captionOverride?.trim() || text);
     add(text);
     if (pendingQuestion.current) {
       memory.save(pendingQuestion.current, text);
@@ -158,7 +175,7 @@ export function Assistant({
     setBusy(true);
     setFiles([]);
     setRows([]);
-    setArchive(undefined);
+    setResult(undefined);
     setStep("Reading PDFs locally…");
     const indexed: LocalPdf[] = [];
     try {
@@ -173,14 +190,13 @@ export function Assistant({
       }
       if (id !== run.current) return;
       setFiles(indexed);
-      say(
-        indexed.length +
-          " of " +
-          list.length +
-          ' PDFs searchable. Ask for a quoted name, for example WATI "Karthi" last month.',
-      );
+      if (indexed.length) setPatientQuery(undefined);
+      add(indexed.length
+        ? indexed.length + " of " + list.length +
+          ' PDFs searchable here. Try “IP999001” or “PCV above 30”. Add “archive” to check WATI files instead.'
+        : "I couldn’t read the selected PDFs. Try a PDF with selectable text.");
     } catch {
-      if (id === run.current) say("Could not load the PDF reader.");
+      if (id === run.current) add("Could not load the PDF reader.");
     } finally {
       if (id === run.current) {
         setBusy(false);
@@ -188,7 +204,17 @@ export function Assistant({
       }
     }
   }
-  const [archive, setArchive] = useState<ArchiveReport>();
+  const [patientQuery, setPatientQuery] = useState<ArchiveQuery>();
+  const [result, setResult] = useState<PatientResult>();
+  const privateSearch = !!patientQuery || !!files.length;
+  function exitPatientSearch() {
+    ask("");
+    setPatientQuery(undefined);
+    setResult(undefined);
+    setRows([]);
+    setFiles([]);
+    inputRef.current?.focus();
+  }
   const [rows, setRows] = useState<RequestLogItem[]>([]);
   const [spot, move] = useState<{ left: number; top: number }>();
   const run = useRef(0);
@@ -227,9 +253,7 @@ export function Assistant({
     const q = input.trim(),
       lower = q.toLowerCase(),
       terms = searchTerms(q);
-    const documentQuery = files.length && /["“]/.test(q) && !/archive/i.test(q)
-      ? undefined
-      : archiveQuery(q, archive?.query);
+    const lookup = documentLookup(q, patientQuery, !!files.length);
     const modelQuestion = asksForTopModel(q);
     const localSearch = !modelQuestion && !!(
       terms.number ||
@@ -370,45 +394,36 @@ export function Assistant({
     setAnswer("");
     setBusy(true);
     setRows([]);
-    setArchive(undefined);
+    setCopilotTrace(null);
+    setResult(undefined);
     ask("");
     setEngaged(true);
     setConfirmClear(false);
-    add(documentQuery ? "Search archived WATI documents" : q, true);
+    add(lookup?.label ?? (files.length ? "Search with attached PDFs" : q), true);
     setStep("Thinking…");
     const history = guide.history.current;
     const here = guide.live.current;
     const last = here.report;
     try {
-      if (documentQuery) {
-        // Keep document searches out of cloud planning, voice and saved turns.
+      if (lookup) {
+        // add() displays only the safe summary in this tab. say() can also
+        // save a turn and send its text to a browser voice.
         pendingQuestion.current = "";
         if (!permitted) {
-          say("Only an organization owner or admin can search archived attachments.");
+          add("Only an organization owner or admin can search patient reports.");
           return;
         }
-        if (documentQuery.op === "clarify") {
-          say('Which text or result should I find? Try “patients with packed cell volume above 30 last month” or “find "example" in WATI attachments”.');
-          return;
-        }
+        setPatientQuery(lookup.query);
         try {
-          const report = await searchArchive(org.organizationId, csrf, documentQuery, check, setStep);
-          check();
-          if (!report.checked) {
-            say("There are no archived WATI files for that period. Check archive settings and whether older files were imported. This doesn’t rule out a send.");
-            return;
-          }
-          setArchive(report);
-          const count = report.items.length;
-          say(
-            "I found " + count + (count === 1 ? " matching attachment" : " matching attachments") +
-            " in " + report.checked + " archived files " + documentQuery.period + "." +
-            (report.incomplete ? " " + report.incomplete + " could only be checked in part or not at all." : "") +
-            (documentQuery.op === "group" ? " I compared results with distinct IP numbers." : "") +
-            (count ? " See the evidence and download a report below." : "")
+          const report = await checkDocuments(
+            lookup, org.organizationId, csrf, files, check, setStep, fetchAnalyticsRequests,
           );
+          check();
+          setResult(report);
+          add(report.summary);
         } catch {
-          if (id === run.current) say("I couldn’t finish the archive search. Check your session and document service.");
+          if (id === run.current)
+            add("I couldn’t finish the search. Check your session and access to the document service.");
         }
         return;
       }
@@ -477,7 +492,7 @@ export function Assistant({
         );
         return;
       }
-      pendingQuestion.current = q;
+      pendingQuestion.current = files.length ? "" : q;
       if (
         /\b(back|undo|return|restore|reopen)\b/i.test(q) &&
         !/what did|where did/i.test(q)
@@ -568,6 +583,7 @@ export function Assistant({
       }
       let plan: Record<string, string> = {};
       if (cloud && !modelQuestion && !localSearch && !files.length) {
+        setStep("Investigating live APIMAN data…");
         const resp = await fetch(
           "/api/v1/organizations/" + org.organizationId + "/assistant",
           {
@@ -579,6 +595,7 @@ export function Assistant({
             body: JSON.stringify({
               question: q,
               screen,
+              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
               context: history
                 .slice(-5)
                 .map((v) =>
@@ -595,11 +612,123 @@ export function Assistant({
                 )
                 .join(" → "),
             }),
-            signal: AbortSignal.timeout(40000),
+            signal: AbortSignal.timeout(45000),
           },
         ).catch(() => null);
         check();
-        if (resp?.ok) plan = await resp.json();
+        if (resp?.ok) {
+          const rawJson = await resp.json().catch(() => null);
+          check();
+          const copilot = parseCopilotResponse(rawJson);
+          if (copilot) {
+            if (copilot.routeToPatientSearch) {
+              setCopilotTrace(null);
+              if (permitted) {
+                setPatientQuery({ op: "clarify", term: "", until: Date.now(), period: "" });
+              }
+              say(copilot.reply, copilot.captionsSummary);
+              return;
+            }
+            if (copilot.toolCalls.length > 0 || copilot.uiActions.length > 0) {
+              setCopilotTrace(
+                copilot.toolCalls.length > 0 || copilot.thoughtSummary
+                  ? { thought: copilot.thoughtSummary, tools: copilot.toolCalls }
+                  : null,
+              );
+              let activePeriod: Period = copilot.period ?? "today";
+              for (const action of copilot.uiActions) {
+                await applyUiAction(action);
+              }
+              say(copilot.reply, copilot.captionsSummary);
+              return;
+              async function applyUiAction(action: UiAction) {
+                if (action.type === "OPEN_PATIENT_SEARCH") {
+                  if (permitted) {
+                    setPatientQuery({ op: "clarify", term: "", until: Date.now(), period: "" });
+                  }
+                  return;
+                }
+                if (action.type === "SET_SERVICE_THEME") {
+                  window.dispatchEvent(
+                    new CustomEvent("apiman-theme", { detail: { service: action.service } }),
+                  );
+                  return;
+                }
+                if (action.type === "NAVIGATE") {
+                  const dest = routeToScreen(action.route);
+                  if (!dest) return;
+                  const navSelector = menu(dest);
+                  if (document.querySelector(navSelector) && screen !== dest) {
+                    guide.navigating.current = true;
+                    await point(navSelector, true);
+                  }
+                  return;
+                }
+                if (action.type === "SET_FILTERS") {
+                  const nextPeriod = action.period ?? activePeriod;
+                  activePeriod = nextPeriod;
+                  const nextRange = preset(nextPeriod);
+                  const appSelect = document.querySelector<HTMLSelectElement>(
+                    root + ' [aria-label="Filter application"]',
+                  );
+                  const matchedAppId = action.app
+                    ? Array.from(appSelect?.options ?? []).find(
+                        (opt) =>
+                          opt.value &&
+                          (opt.text.toLowerCase() === action.app ||
+                            opt.text.toLowerCase().replace(/\s+/g, "-") === action.app ||
+                            opt.value.toLowerCase() === action.app),
+                      )?.value
+                    : undefined;
+                  const nextProvider = action.provider;
+                  const watiChannel =
+                    nextProvider === "wati"
+                      ? resolveWatiChannel(action.sent, action.webhook)
+                      : undefined;
+                  const nextOutcome = action.outcome ?? "all";
+                  window.dispatchEvent(
+                    new CustomEvent("apiman-filter", {
+                      detail: {
+                        period: nextPeriod,
+                        range: nextRange,
+                        applicationId: matchedAppId,
+                        providerSlug: nextProvider,
+                        watiChannel,
+                        outcome: nextOutcome,
+                        statusFilter: action.status ?? "",
+                      },
+                    }),
+                  );
+                  if (nextProvider) {
+                    window.dispatchEvent(
+                      new CustomEvent("apiman-theme", { detail: { service: nextProvider } }),
+                    );
+                  }
+                  return;
+                }
+                if (action.type === "OPEN_CALL_MODAL") {
+                  const range = preset(activePeriod);
+                  const res = await fetchAnalyticsRequests(org.organizationId, {
+                    range,
+                    limit: 100,
+                  });
+                  check();
+                  if (res.ok) {
+                    const hit = res.data.find((row) => row.requestId === action.trace_id);
+                    if (hit) setModalCall(hit);
+                  }
+                }
+              }
+            }
+            plan = {
+              answer: copilot.reply,
+              screen: copilot.screen ?? "",
+              provider: copilot.provider ?? "",
+              period: copilot.period ?? "",
+              outcome: copilot.outcome ?? "",
+            };
+          }
+        }
       }
       check();
       const prefix =
@@ -871,13 +1000,21 @@ export function Assistant({
       {answer && (
         <Captions
           key={replyId}
-          answer={answer}
+          answer={captionText || answer}
           visible={captions}
-          voice={voice}
+          voice={voice && !privateSearch}
           onToggleVoice={() => speak((v) => !v)}
-          onDismiss={() => setAnswer("")}
+          onDismiss={() => {
+            setAnswer("");
+            setCaptionText("");
+          }}
         />
       )}
+      {modalCall &&
+        createPortal(
+          <CallDialog row={modalCall} close={() => setModalCall(null)} />,
+          document.body,
+        )}
       {!open && tips.bubble && (
         <div className="guide-bubble" role="status">
           <button
@@ -942,11 +1079,8 @@ export function Assistant({
                         setConfirmClear(false);
                         guide.history.current = [guide.live.current];
                         guide.lastAction.current = "";
-                        setRows([]);
-                        setArchive(undefined);
+                        exitPatientSearch();
                         setAnswer("");
-                        setFiles([]);
-                        ask("");
                         setEngaged(false);
                         void memory.clear();
                       }}
@@ -962,7 +1096,7 @@ export function Assistant({
                   {memory.warning}
                 </small>
               )}
-              {cloud && !files.length && (
+              {cloud && !privateSearch && (
                 <small className="guide-notice">
                   Questions and recent filter types may go to Groq or Gemini.
                   Use local mode for private data.
@@ -983,12 +1117,17 @@ export function Assistant({
                         ? "Chats are saved privately to your account."
                         : "Memory is paused."}{" "}
                       Try “What did I ask this morning?”
-                      {permitted && (
+                    </small>
+                    {permitted && (
+                      <>
+                        <button onClick={() => void submit("Check patient data")}>
+                          Find a patient report
+                        </button>
                         <button onClick={() => void submit("Show archived WATI files")}>
                           Browse WATI archive
                         </button>
-                      )}
-                    </small>
+                      </>
+                    )}
                   </div>
                 )}
                 {messages.map((m, i) => {
@@ -1047,8 +1186,70 @@ export function Assistant({
                     {step || "Working…"}
                   </div>
                 )}
-                {permitted && archive && archive.items.length > 0 && (
-                  <ArchiveResults report={archive} org={org.organizationId} csrf={csrf} />
+                {permitted && result?.archive && result.archive.items.length > 0 && (
+                  <ArchiveResults report={result.archive} org={org.organizationId} csrf={csrf} />
+                )}
+                {permitted && result?.archive?.checked === 0 &&
+                  result.archive.query.since === undefined && (
+                    <details className="archive-report">
+                      <summary>Why are WATI reports missing?</summary>
+                      <small>
+                        WATI traffic counts API calls. To collect reports, the server operator
+                        must enable this organization in APIMAN_WATI_ARCHIVE_ORGS, approve
+                        report link hosts in APIMAN_WATI_FILE_HOSTS and run the document reader.
+                        Older sends need an import from eligible saved links.
+                      </small>
+                    </details>
+                  )}
+                {permitted && result?.local && result.local.length > 0 && (
+                  <section className="archive-report">
+                    <b>Attached PDFs {patientQuery?.patient && "· " + patientQuery.patient.term}</b>
+                    <small>First matching line per file. Check the original report.</small>
+                    <div className="guide-results">
+                      {result.local.map((hit, i) => (
+                        <article key={i}>
+                          <strong>{hit.file} · Page {hit.page}</strong>
+                          <blockquote>{hit.line}</blockquote>
+                        </article>
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {permitted && result?.calls && result.calls.length > 0 && (
+                  <section className="archive-report">
+                    <b>Possible WATI send matches</b>
+                    <div className="guide-results">
+                      {result.calls.map((row) => <CallButton key={row.id} row={row} full />)}
+                    </div>
+                  </section>
+                )}
+                {permitted && patientQuery?.op === "clarify" && !busy && (
+                  <div className="guide-exports" aria-label="Patient search options">
+                    {["IP number", "UHID", "Patient name", "PCV above", ...(files.length ? [] : ["Patient phone"])].map((prefix) => (
+                      <button key={prefix} onClick={() => {
+                        ask(prefix + " ");
+                        inputRef.current?.focus();
+                      }}>{prefix}</button>
+                    ))}
+                  </div>
+                )}
+                {!busy && copilotTrace && (copilotTrace.tools.length > 0 || copilotTrace.thought) && (
+                  <details className="copilot-trace">
+                    <summary>
+                      Investigated {copilotTrace.tools.length || 1} live{" "}
+                      {copilotTrace.tools.length === 1 ? "query" : "queries"}
+                    </summary>
+                    {copilotTrace.thought && <p>{copilotTrace.thought}</p>}
+                    {copilotTrace.tools.length > 0 && (
+                      <ul>
+                        {copilotTrace.tools.map((tc, idx) => (
+                          <li key={`${tc.tool}-${idx}`}>
+                            <code>{tc.tool}</code>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </details>
                 )}
                 {rows.length > 0 && (
                   <>
@@ -1084,13 +1285,10 @@ export function Assistant({
                   pendingQuestion.current = "";
                   setConfirmClear(false);
                   toggle(false);
-                  setFiles([]);
-                  ask("");
+                  exitPatientSearch();
                   useCloud(false);
                   setBusy(false);
                   move(undefined);
-                  setRows([]);
-                  setArchive(undefined);
                 }}
               >
                 <X size={16} />
@@ -1107,35 +1305,51 @@ export function Assistant({
               <button
                 type="button"
                 aria-label="Speak replies"
-                aria-pressed={voice}
-                title={voice ? "Voice replies on" : "Voice replies off"}
+                disabled={privateSearch}
+                aria-pressed={voice && !privateSearch}
+                title={privateSearch ? "Voice paused during private search" : voice ? "Voice replies on" : "Voice replies off"}
                 onClick={() => speak(!voice)}
               >
-                {voice ? <Volume2 size={15} /> : <VolumeX size={15} />}
+                {voice && !privateSearch ? <Volume2 size={15} /> : <VolumeX size={15} />}
               </button>
+              {permitted && (
+                <button
+                  type="button"
+                  aria-label="Patient search"
+                  title="Search patient reports"
+                  aria-pressed={!!patientQuery}
+                  disabled={busy}
+                  onClick={() => {
+                    if (patientQuery) exitPatientSearch();
+                    else void submit("Check patient data");
+                  }}
+                >
+                  <ContactRound size={15} />
+                </button>
+              )}
               {org.role === "owner" && (
                 <button
                   type="button"
-                  aria-label={cloud && !files.length ? "Cloud AI: Groq / Gemini" : "Local only mode"}
-                  aria-pressed={cloud && !files.length}
+                  aria-label={cloud && !privateSearch ? "Cloud AI: Groq / Gemini" : "Local only mode"}
+                  aria-pressed={cloud && !privateSearch}
                   title={
-                    cloud && !files.length
+                    cloud && !privateSearch
                       ? "Groq / Gemini enabled (click for Local only)"
                       : "Local only — AI sends non-search questions to Groq or Gemini when enabled"
                   }
-                  disabled={!!files.length || busy}
+                  disabled={privateSearch || busy}
                   onClick={() => useCloud(!cloud)}
                 >
-                  {cloud && !files.length ? <Sparkles size={15} /> : <Shield size={15} />}
+                  {cloud && !privateSearch ? <Sparkles size={15} /> : <Shield size={15} />}
                 </button>
               )}
               <button
                 type="button"
-                disabled={busy}
-                aria-label={`Memory ${memory.enabled ? "on" : "paused"}`}
-                aria-pressed={memory.enabled}
+                disabled={busy || privateSearch}
+                aria-label={`Memory ${memory.enabled && !privateSearch ? "on" : "paused"}`}
+                aria-pressed={memory.enabled && !privateSearch}
                 title={
-                  memory.enabled
+                  privateSearch ? "Memory paused during private search" : memory.enabled
                     ? "Memory on — saving encrypted conversations (click to pause)"
                     : "Memory paused (click to enable)"
                 }
@@ -1205,6 +1419,15 @@ export function Assistant({
               </button>
             </nav>
           </div>
+          {permitted && privateSearch && (
+            <div className="guide-private">
+              <Shield size={14} />
+              <span>{files.length ? "Attached PDFs" : "Patient search"} · No cloud or chat history</span>
+              <button type="button" disabled={busy} onClick={exitPatientSearch}>
+                Exit
+              </button>
+            </div>
+          )}
           <form
             className="guide-composer"
             onSubmit={(e) => {
@@ -1233,7 +1456,9 @@ export function Assistant({
             <input
               ref={inputRef}
               aria-label="Ask APIMAN"
-              placeholder="Ask about this screen…"
+              placeholder={privateSearch ? "IP, UHID, patient name or lab test…" : "Ask about this screen…"}
+              autoComplete="off"
+              spellCheck={false}
               value={question}
               onChange={(e) => ask(e.target.value)}
               maxLength={1000}

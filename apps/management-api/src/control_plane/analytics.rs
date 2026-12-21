@@ -36,7 +36,7 @@ pub fn router(state: AuthState) -> Router {
     Router::new()
         .route(
             "/organizations/{organization_id}/assistant",
-            post(assistant),
+            post(super::assistant_copilot::handle_assistant),
         )
         .route(
             "/organizations/{organization_id}/provider-apps",
@@ -1988,92 +1988,4 @@ mod tests {
         assert!(validate_app_password("bad pass word").is_none());
         assert!(validate_app_password("apm_reserved_prefix").is_none());
     }
-}
-
-#[derive(Deserialize)]
-struct Question {
-    #[serde(default)]
-    context: String,
-    question: String,
-    screen: String,
-}
-
-async fn assistant(
-    State(state): State<AuthState>,
-    Extension(ids): Extension<RequestIds>,
-    Path(org): Path<Uuid>,
-    headers: HeaderMap,
-    ApiJson(q): ApiJson<Question>,
-) -> Result<Response, Response> {
-    let session = authenticate_session(&state, ids, &headers).await?;
-    if !has_valid_csrf(&headers, &session) {
-        return Err(ApiError::CsrfRejected.response(ids));
-    }
-    require_org_permission(
-        &state,
-        ids,
-        &session,
-        org,
-        OrganizationPermission::OrganizationManage,
-    )
-    .await?;
-    if q.question.len() > 2000 || q.screen.len() > 80 || q.context.len() > 1200 {
-        return Err(ApiError::BadRequest.response(ids));
-    }
-    let unavailable = || ApiError::ServiceUnavailable.response(ids);
-    let key = std::env::var(format!("APIMAN_ASSISTANT_KEY_{}", org.simple()))
-        .or_else(|_| std::env::var("APIMAN_ASSISTANT_KEY"))
-        .map_err(|_| unavailable())?;
-    let hash = apiman_shared::crypto::hash_api_key(&key, &state.config.api_key_pepper);
-    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM api_keys k JOIN applications a ON a.id=k.application_id WHERE a.organization_id=$1 AND a.is_builtin AND k.key_hash=$2 AND k.status='active')")
- .bind(org).bind(hash).fetch_one(state.db.pool()).await.map_err(|_|unavailable())?;
-    if !valid {
-        return Err(unavailable());
-    }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(18))
-        .build()
-        .map_err(|_| unavailable())?;
-    let url = std::env::var("APIMAN_ASSISTANT_GATEWAY")
-        .unwrap_or_else(|_| "http://127.0.0.1:2008".into());
-    for provider in ["groq", "gemini"] {
-        let Ok(model) = std::env::var(format!("APIMAN_{}_MODEL", provider.to_uppercase())) else {
-            continue;
-        };
-        let body = json!({"provider":provider,"model":model,"max_tokens":450,"messages":[
-         {"role":"system","content":"You are a warm, sharp teammate helping someone inside the APIMAN dashboard. Talk like a real person in their language — use natural contractions, relaxed clear sentences, and everyday words. Never sound robotic, never read raw UI breadcrumbs, and never say 'As an AI'. Keep replies brief and helpful, and don't change the current screen for a greeting or simple explanation. Overview shows application traffic. Applications manages keys and services. Services manages providers. Analytics shows gateway calls by time, app, provider and outcome. The shared WATI webhook goes to apiman; incoming events are separate from outgoing webhook management calls, and the original sending app keeps delivery status. Docs describes APIs. You cannot see records or perform writes, and you must never invent counts or actions. Return only JSON with answer (natural human reply), screen (analytics, applications, services, overview, docs, audit or null), provider (groq, gemini, wati, sarvam or null), period (today, yesterday, week, day for 30 days, lastMonth or null), outcome (failed, success or all). Use analytics for usage questions."},
-         {"role":"user","content":format!("Recent dashboard selections, oldest first: {}. Current screen {}. Question: {}",q.context,q.screen,q.question)}
-        ]});
-        let Ok(resp) = client
-            .post(format!("{url}/api/ai/v1/chat/completions"))
-            .bearer_auth(&key)
-            .json(&body)
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let Ok(data) = resp.json::<serde_json::Value>().await else {
-            continue;
-        };
-        if let Some(text) = data
-            .pointer("/choices/0/message/content")
-            .and_then(|x| x.as_str())
-        {
-            if let Ok(plan) = serde_json::from_str::<serde_json::Value>(
-                text.trim().trim_start_matches("```json").trim_matches('`'),
-            ) {
-                if plan["answer"].is_string() {
-                    let mut response = Json(plan).into_response();
-                    attach_refreshed_cookie(&mut response, &session);
-                    return Ok(response);
-                }
-            }
-        }
-    }
-    Err(unavailable())
 }

@@ -68,6 +68,14 @@ export default function App() {
   useLayoutEffect(() => {
     applyServiceTheme(activeServiceTheme);
   }, [activeServiceTheme]);
+  useEffect(() => {
+    function onTheme(event: Event) {
+      const slug = (event as CustomEvent<{ service?: string }>).detail?.service ?? "";
+      setTabTheme(currentTab, slug);
+    }
+    window.addEventListener("apiman-theme", onTheme);
+    return () => window.removeEventListener("apiman-theme", onTheme);
+  }, [currentTab, setTabTheme]);
 
   const { tabState, track, flushSessionEnd, activitySeq } = useAuditActivity({
     organizationId: activeOrg?.organizationId,

@@ -327,7 +327,7 @@ export function CallButton({
   );
 }
 
-function CallDialog({
+export function CallDialog({
   row: r,
   close,
 }: {
