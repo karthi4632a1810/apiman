@@ -496,6 +496,7 @@ impl UnifiedRequestLog<'_> {
         spawn_record_request_log(
             self.pool.clone(),
             GatewayRequestLogEntry {
+                documents: vec![],
                 organization_id: self.key.organization_id,
                 application_id: self.key.application_id,
                 environment_id: Some(self.key.environment_id),
@@ -697,6 +698,7 @@ async fn pump_unified_sse(
     spawn_record_request_log(
         ctx.pool.clone(),
         GatewayRequestLogEntry {
+            documents: vec![],
             organization_id: ctx.organization_id,
             application_id: ctx.application_id,
             environment_id: Some(ctx.environment_id),

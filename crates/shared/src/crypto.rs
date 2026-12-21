@@ -174,6 +174,34 @@ impl EnvelopeVault {
         self.seal(plaintext, aad.to_bytes())
     }
 
+    fn document_context(&self, org: Uuid, log: Uuid, id: Uuid, part: &str) -> Vec<u8> {
+        format!(
+            "apiman:wati-document:v1|{org}|{log}|{id}|{part}|{}",
+            self.key_version
+        )
+        .into_bytes()
+    }
+    pub fn seal_document(
+        &self,
+        bytes: &[u8],
+        org: Uuid,
+        log: Uuid,
+        id: Uuid,
+        part: &str,
+    ) -> Result<Vec<u8>> {
+        self.seal(bytes, self.document_context(org, log, id, part))
+    }
+    pub fn open_document(
+        &self,
+        bytes: &[u8],
+        org: Uuid,
+        log: Uuid,
+        id: Uuid,
+        part: &str,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        self.open(bytes, self.document_context(org, log, id, part))
+    }
+
     pub fn encrypt_turn(
         &self,
         plaintext: &[u8],

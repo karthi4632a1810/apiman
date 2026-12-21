@@ -171,6 +171,14 @@ export async function download(
     RequestID: r.requestId,
     Exchange: JSON.stringify(r.exchange ?? null),
   }));
+  return downloadTable(data, format, caption);
+}
+export async function downloadTable(
+  data: Record<string, unknown>[],
+  format: string,
+  caption: string,
+) {
+  if (!data.length) return;
   const table = [
     Object.keys(data[0]),
     ...data.map((r) => Object.values(r).map((v) => String(v ?? ""))),

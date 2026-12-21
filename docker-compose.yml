@@ -26,7 +26,21 @@ services:
     ports: ["8008:8123", "9008:9000"]
     volumes: [clickhouse_data:/var/lib/clickhouse]
 
+  document-reader:
+    build: ./deploy/document-reader
+    profiles: ["archive"]
+    restart: unless-stopped
+    networks: [reader]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    pids_limit: 64
+    cpus: 1.5
+
   gateway:
+    networks: [default, reader]
     build:
       context: .
       dockerfile: deploy/docker/rust-service.Dockerfile
@@ -40,6 +54,10 @@ services:
       DRAGONFLY_URL: ${DRAGONFLY_URL-redis://dragonfly:6379}
       DRAGONFLY_TIMEOUT_MS: ${DRAGONFLY_TIMEOUT_MS-500}
       GATEWAY_DB_MAX_CONNECTIONS: ${GATEWAY_DB_MAX_CONNECTIONS-20}
+      APIMAN_WATI_ARCHIVE_ORGS: ${APIMAN_WATI_ARCHIVE_ORGS-}
+      APIMAN_WATI_FILE_HOSTS: ${APIMAN_WATI_FILE_HOSTS-}
+      APIMAN_WATI_RETENTION_DAYS: ${APIMAN_WATI_RETENTION_DAYS-90}
+      APIMAN_WATI_BACKFILL_DAYS: ${APIMAN_WATI_BACKFILL_DAYS-0}
       APIMAN_CAPTURE_JSON: ${APIMAN_CAPTURE_JSON-0}
       GATEWAY_HOST: 0.0.0.0
       GATEWAY_PORT: 2008
@@ -138,3 +156,7 @@ volumes:
   postgres_data:
   rabbitmq_data:
   clickhouse_data:
+
+networks:
+  reader:
+    internal: true

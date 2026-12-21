@@ -1,3 +1,5 @@
+import { ArchiveResults } from "./ArchiveResults";
+import { archiveQuery, searchArchive, type ArchiveReport } from "./archiveSearch";
 import { asksForTopModel, rankModels } from "./modelRanking";
 import { Captions } from "./Captions";
 import { CallButton } from "./CallButton";
@@ -156,6 +158,7 @@ export function Assistant({
     setBusy(true);
     setFiles([]);
     setRows([]);
+    setArchive(undefined);
     setStep("Reading PDFs locally…");
     const indexed: LocalPdf[] = [];
     try {
@@ -185,6 +188,7 @@ export function Assistant({
       }
     }
   }
+  const [archive, setArchive] = useState<ArchiveReport>();
   const [rows, setRows] = useState<RequestLogItem[]>([]);
   const [spot, move] = useState<{ left: number; top: number }>();
   const run = useRef(0);
@@ -223,6 +227,9 @@ export function Assistant({
     const q = input.trim(),
       lower = q.toLowerCase(),
       terms = searchTerms(q);
+    const documentQuery = files.length && /["“]/.test(q) && !/archive/i.test(q)
+      ? undefined
+      : archiveQuery(q, archive?.query);
     const modelQuestion = asksForTopModel(q);
     const localSearch = !modelQuestion && !!(
       terms.number ||
@@ -363,15 +370,48 @@ export function Assistant({
     setAnswer("");
     setBusy(true);
     setRows([]);
+    setArchive(undefined);
     ask("");
     setEngaged(true);
     setConfirmClear(false);
-    add(q, true);
+    add(documentQuery ? "Search archived WATI documents" : q, true);
     setStep("Thinking…");
     const history = guide.history.current;
     const here = guide.live.current;
     const last = here.report;
     try {
+      if (documentQuery) {
+        // Keep document searches out of cloud planning, voice and saved turns.
+        pendingQuestion.current = "";
+        if (!permitted) {
+          say("Only an organization owner or admin can search archived attachments.");
+          return;
+        }
+        if (documentQuery.op === "clarify") {
+          say('Which text or result should I find? Try “patients with packed cell volume above 30 last month” or “find "example" in WATI attachments”.');
+          return;
+        }
+        try {
+          const report = await searchArchive(org.organizationId, csrf, documentQuery, check, setStep);
+          check();
+          if (!report.checked) {
+            say("There are no archived WATI files for that period. Check archive settings and whether older files were imported. This doesn’t rule out a send.");
+            return;
+          }
+          setArchive(report);
+          const count = report.items.length;
+          say(
+            "I found " + count + (count === 1 ? " matching attachment" : " matching attachments") +
+            " in " + report.checked + " archived files " + documentQuery.period + "." +
+            (report.incomplete ? " " + report.incomplete + " could only be checked in part or not at all." : "") +
+            (documentQuery.op === "group" ? " I compared results with distinct IP numbers." : "") +
+            (count ? " See the evidence and download a report below." : "")
+          );
+        } catch {
+          if (id === run.current) say("I couldn’t finish the archive search. Check your session and document service.");
+        }
+        return;
+      }
       const recall = recallQuery(q);
       if (recall) {
         const result = await memory.recall(recall, check);
@@ -903,6 +943,7 @@ export function Assistant({
                         guide.history.current = [guide.live.current];
                         guide.lastAction.current = "";
                         setRows([]);
+                        setArchive(undefined);
                         setAnswer("");
                         setFiles([]);
                         ask("");
@@ -942,6 +983,11 @@ export function Assistant({
                         ? "Chats are saved privately to your account."
                         : "Memory is paused."}{" "}
                       Try “What did I ask this morning?”
+                      {permitted && (
+                        <button onClick={() => void submit("Show archived WATI files")}>
+                          Browse WATI archive
+                        </button>
+                      )}
                     </small>
                   </div>
                 )}
@@ -1001,6 +1047,9 @@ export function Assistant({
                     {step || "Working…"}
                   </div>
                 )}
+                {permitted && archive && archive.items.length > 0 && (
+                  <ArchiveResults report={archive} org={org.organizationId} csrf={csrf} />
+                )}
                 {rows.length > 0 && (
                   <>
                     <div className="guide-results">
@@ -1041,6 +1090,7 @@ export function Assistant({
                   setBusy(false);
                   move(undefined);
                   setRows([]);
+                  setArchive(undefined);
                 }}
               >
                 <X size={16} />

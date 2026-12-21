@@ -44,6 +44,7 @@ pub struct GatewayRequestLogEntry {
     pub error_code: Option<String>,
     pub failure_reason: Option<String>,
     pub latency_ms: i32,
+    pub documents: Vec<crate::archive::Input>,
     pub exchange: Option<Value>,
     pub wati_tracking: Option<WatiSendTracking>,
 }
@@ -278,7 +279,7 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
 
         let result = timeout(
             ANALYTICS_INSERT_TIMEOUT,
-            sqlx::query(
+            sqlx::query_scalar::<_, Uuid>(
                 "INSERT INTO gateway_request_logs (
                     organization_id, application_id, environment_id, api_key_id,
                     provider_connection_id, request_id, correlation_id,
@@ -294,7 +295,7 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
                     $13, $14, $15, $16,
                     $17, $18, $19,
                     $20, $21, $22, $23, $24
-                 )",
+                 ) RETURNING id",
             )
             .bind(entry.organization_id)
             .bind(entry.application_id)
@@ -319,7 +320,7 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
             .bind(&first_local_id)
             .bind(&first_wati_id)
             .bind(&first_wa_id).bind(&entry.exchange)
-            .execute(&pool),
+            .fetch_one(&pool),
         )
         .await;
 
@@ -334,6 +335,12 @@ pub fn spawn_record_request_log(pool: PgPool, entry: GatewayRequestLogEntry) {
 
         if let Some(ref tracking) = entry.wati_tracking {
             persist_wati_send_messages(&pool, &entry.request_id, &entry, tracking).await;
+        }
+        if let Ok(Ok(log)) = result {
+            if entry.success && !entry.documents.is_empty() {
+                crate::archive::enqueue(&pool, entry.organization_id, log, entry.documents, false)
+                    .await;
+            }
         }
     });
 }
@@ -706,9 +713,16 @@ fn hides_nested_credentials() {
     assert_eq!(v["a"][0]["file"], "https://example.org/test.pdf");
 }
 
-// A WATI session file upload has one file part. Never retain its bytes.
+// JSON capture records only metadata, even when the independent archive is enabled.
 pub fn upload_metadata(content_type: Option<&str>, body: &[u8]) -> Option<Value> {
     use sha2::{Digest, Sha256};
+    let (filename, bytes) = upload_part(content_type, body)?;
+    let mut metadata = serde_json::json!({"filename":filename,"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(bytes))});
+    scrub(&mut metadata);
+    Some(metadata)
+}
+
+pub fn upload_part<'a>(content_type: Option<&str>, body: &'a [u8]) -> Option<(&'a str, &'a [u8])> {
     let mut fields = content_type?.split(';');
     if !fields
         .next()?
@@ -748,9 +762,7 @@ pub fn upload_metadata(content_type: Option<&str>, body: &[u8]) -> Option<Value>
             if filename.is_empty() || filename.len() > 512 {
                 return None;
             }
-            let mut metadata = serde_json::json!({"filename":filename,"bytes":end,"sha256":format!("{:x}",Sha256::digest(&contents[..end]))});
-            scrub(&mut metadata);
-            return Some(metadata);
+            return Some((filename, &contents[..end]));
         }
         rest = after.strip_prefix(b"\r\n")?;
     }

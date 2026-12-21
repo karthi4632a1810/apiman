@@ -610,8 +610,9 @@ async fn handle_transparent_proxy(
         return err.response(ids);
     }
 
+    let mut documents = Vec::new();
     if provider == "wati" {
-        if let Err(failure) = verify_wati_media_urls(
+        match verify_wati_media_urls(
             &state,
             ids,
             &key_ctx,
@@ -630,22 +631,39 @@ async fn handle_transparent_proxy(
         )
         .await
         {
-            let (status, code) = failure.error.status_and_code();
-            emit_status_error_log(
-                &state,
-                ids,
-                &key_ctx,
-                Some(selected.connection_id),
-                &provider,
-                &method,
-                &route_path,
-                template_name,
-                status,
-                code,
-                &failure.log_reason,
-                call_started,
-            );
-            return failure.error.response(ids);
+            Ok(urls) => {
+                if crate::archive::enabled(key_ctx.organization_id)
+                    && crate::analytics::is_wati_send_route(&route_path)
+                {
+                    documents = crate::archive::prepare(
+                        &uri,
+                        &suffix_path,
+                        headers
+                            .get(header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok()),
+                        &body_bytes,
+                        urls,
+                    );
+                }
+            }
+            Err(failure) => {
+                let (status, code) = failure.error.status_and_code();
+                emit_status_error_log(
+                    &state,
+                    ids,
+                    &key_ctx,
+                    Some(selected.connection_id),
+                    &provider,
+                    &method,
+                    &route_path,
+                    template_name,
+                    status,
+                    code,
+                    &failure.log_reason,
+                    call_started,
+                );
+                return failure.error.response(ids);
+            }
         }
     }
 
@@ -936,6 +954,7 @@ async fn handle_transparent_proxy(
     let max_stream_duration = state.config.max_stream_duration;
     let pool_for_budget = state.db.pool().clone();
     let analytics_ctx = StreamAnalyticsContext {
+        documents,
         exchange,
         organization_id: key_ctx.organization_id,
         application_id: key_ctx.application_id,
@@ -976,6 +995,7 @@ async fn handle_transparent_proxy(
 }
 
 struct StreamAnalyticsContext {
+    documents: Vec<crate::archive::Input>,
     exchange: Option<serde_json::Value>,
     organization_id: Uuid,
     application_id: Uuid,
@@ -1062,6 +1082,7 @@ fn emit_status_error_log(
             error_code: Some(error_code.to_owned()),
             failure_reason: Some(failure_reason.to_owned()),
             latency_ms: i32::try_from(call_started.elapsed().as_millis()).unwrap_or(i32::MAX),
+            documents: vec![],
             exchange: None,
             wati_tracking: None,
         },
@@ -1190,6 +1211,7 @@ async fn pump_upstream_body(
             failure_reason,
             latency_ms: i32::try_from(analytics_ctx.call_started.elapsed().as_millis())
                 .unwrap_or(i32::MAX),
+            documents: analytics_ctx.documents,
             exchange: if is_sse {
                 crate::analytics::stream_reply(
                     analytics_ctx.exchange,

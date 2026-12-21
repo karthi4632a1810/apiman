@@ -1943,6 +1943,66 @@ class GatewayTest(unittest.TestCase):
                     self.assertEqual(json.loads(b_over)["error"]["code"], "SPEND_LIMIT_EXCEEDED")
                     self.assertEqual(len(mock["observed"]), before_budget + 1)
 
+    def test_wati_document_archive(self):
+        import importlib.util
+        from pathlib import Path
+        path = Path(__file__).resolve().parents[2] / "deploy/document-reader/reader.py"
+        spec = importlib.util.spec_from_file_location("reader", path)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        with self.mock_upstream() as mock, ThreadingHTTPServer(("127.0.0.1", 0), reader.Handler) as service:
+            threading.Thread(target=service.serve_forever, daemon=True).start()
+            self.addCleanup(service.shutdown)
+            fx = self.provision_fixture("archive_db", mock["base_url"])
+            org = fx["org_a"]
+            with self.management_service(fx["db_url"]) as port, self.gateway_service(
+                fx["db_url"], APIMAN_WATI_ARCHIVE_ORGS=org, APIMAN_TEST_READER_PORT=str(service.server_port),
+                secret_sentinels=("Synthetic Patient",)
+            ) as gw:
+                self.wait_gateway_ready(gw)
+                code, headers, data = http_call(port, "/api/v1/auth/login", "POST",
+                    json.dumps({"email": "alpha-admin@apiman.test", "password": fx["admin_pw"]}),
+                    {"Content-Type": "application/json", "Origin": "http://localhost:1008"})
+                self.assertEqual(code, 200)
+                auth = {"Origin": "http://localhost:1008", "Cookie": f"apiman_session={extract_cookie(headers)}",
+                        "X-CSRF-Token": json.loads(data)["csrf_token"], "Content-Type": "application/json"}
+                base = f"/api/v1/organizations/{org}"
+                pw = "Archive-Test-Pass123"
+                status, _, _ = http_call(port, base + "/provider-apps", "POST",
+                    json.dumps(dict(provider_slug="wati",name="archiveapp",password=pw)),auth)
+                self.assertEqual(status, 201)
+                report = "PATIENT\nSynthetic Patient\nIP999001\nPacked Cell Volume 31.5 L % 34 - 45\nUrine Glucose Negative"
+                body = ('--test\r\nContent-Disposition: form-data; name="file"; filename="demo.txt"\r\n\r\n'
+                        + report + '\r\n--test--\r\n')
+                status, _, _ = http_call(gw,"/wati/archiveapp/api/v1/sendSessionFile/910000000001","POST",body,
+                    {"Authorization": f"Bearer {pw}", "Content-Type": "multipart/form-data; boundary=test"})
+                self.assertEqual(status, 200)
+                for _ in range(25):
+                    state = self.sql("SELECT status FROM wati_documents", "archive_db")
+                    if state == "indexed":
+                        break
+                    time.sleep(.3)
+                self.assertEqual(state, "indexed")
+                self.assertEqual(self.sql("SELECT position('Synthetic Patient'::bytea in original) FROM wati_documents", "archive_db"), "0")
+                def search(term, op, value=None):
+                    payload = dict(action="search",term=term,op=op,value=value,until=int(time.time()*1000)+10000)
+                    c, _, result = http_call(port,base+"/wati/documents","POST",json.dumps(payload),auth)
+                    self.assertEqual(c,200)
+                    return json.loads(result)["items"]
+                row, = search("packed cell volume","gt",30)
+                self.assertEqual(row["patient"],"Synthetic Patient")
+                self.assertEqual(row["phone"],"910000000001")
+                self.assertEqual(row["value"],"31.5")
+                self.assertEqual(search("packed cell volume","gt",32),[])
+                self.assertEqual(search("IP999001","ip")[0]["id"],row["id"])
+                self.assertEqual(search("urine glucose","negative")[0]["id"],row["id"])
+                payload = json.dumps(dict(action="download",id=row["id"]))
+                c, _, original = http_call(port,base+"/wati/documents","POST",payload,auth)
+                self.assertEqual(c,200)
+                self.assertEqual(original,report.encode())
+                other = f"/api/v1/organizations/{fx['org_b']}/wati/documents"
+                self.assertIn(http_call(port,other,"POST",payload,auth)[0],(403,404))
+
     def test_app_scoped_wati_proxy_bearer_password_and_analytics(self):
         with self.mock_upstream() as mock:
             fx = self.provision_fixture("gw_wati_app_db", mock["base_url"])

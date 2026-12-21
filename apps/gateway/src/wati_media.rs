@@ -190,9 +190,9 @@ pub(crate) async fn verify_wati_media_urls(
     content_type: Option<&str>,
     body_bytes: &[u8],
     template_name: Option<&str>,
-) -> Result<(), MediaVerificationFailure> {
+) -> Result<Vec<String>, MediaVerificationFailure> {
     let Some(scope) = classify_wati_operation(method, op_id, route_path) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
 
     let json_body: Option<Value> = if !body_bytes.is_empty()
@@ -244,10 +244,11 @@ pub(crate) async fn verify_wati_media_urls(
     )?;
 
     if targets.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
-    probe_all_targets(&targets, allow_loopback).await
+    probe_all_targets(&targets, allow_loopback).await?;
+    Ok(targets.into_iter().map(|target| target.raw_url).collect())
 }
 
 fn parse_query_and_form_pairs(
@@ -1330,16 +1331,10 @@ fn validate_media_url_parts(url: &Url, source: &str) -> Result<(), MediaVerifica
 
 fn redacted_url_label(url: &Url) -> String {
     let host = url.host_str().unwrap_or("unknown");
-    let path = url.path();
-    let short_path = if path.len() > 48 {
-        format!("{}...", &path[..48])
-    } else {
-        path.to_owned()
-    };
-    format!("{host}{short_path}")
+    host.to_owned()
 }
 
-fn build_probe_client(
+pub(crate) fn build_probe_client(
     url: &Url,
     addrs: &[std::net::SocketAddr],
 ) -> Result<reqwest::Client, reqwest::Error> {

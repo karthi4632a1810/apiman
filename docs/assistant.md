@@ -2,7 +2,7 @@
 
 ## Upgrade
 
-Rebuild management, gateway and dashboard from the same checkout. Start management first to apply migrations through 0016. Migration 0015 creates one protected **apiman** application with a production environment per organization. If an application already owns the slug, the new application gets a unique suffix. Existing keys are never transferred. The built-in application uses the oldest active connection per provider and picks up newly configured providers. Review the assignments before issuing credentials. Connection replacement, provider credentials, quotas and access policies remain under operator control.
+Rebuild management, gateway and dashboard from the same checkout. Start management first to apply migrations through 0018. Migration 0015 creates one protected **apiman** application with a production environment per organization. If an application already owns the slug, the new application gets a unique suffix. Existing keys are never transferred. The built-in application uses the oldest active connection per provider and picks up newly configured providers. Review the assignments before issuing credentials. Connection replacement, provider credentials, quotas and access policies remain under operator control.
 
 ## Using the dashboard
 
@@ -43,7 +43,7 @@ General usage totals and application rankings use the full selected interval. Se
 
 Capture is off by default. To enable it for **all organizations on this gateway**, set `APIMAN_CAPTURE_JSON=1` in the gateway environment and recreate the gateway. Only organization owners and admins can read captured exchanges. Open **Analytics → Recent gateway calls → Request & reply**. Requests that predate capture cannot be reconstructed.
 
-The gateway stores bounded JSON (32 KiB per side), selected WATI query parameters and numeric targets, and metadata for the first recognized WATI multipart upload. Headers are excluded. Recognized secret fields and bearer strings are masked. Arbitrary text or uncommon secret formats may still contain confidential data. Streaming, non-JSON, truncated and early failure responses may have no body. No binary attachments are stored.
+The gateway stores bounded JSON (32 KiB per side), selected WATI query parameters and numeric targets, and metadata for the first recognized WATI multipart upload. Headers are excluded. Recognized secret fields and bearer strings are masked. Arbitrary text or uncommon secret formats may still contain confidential data. Streaming, non-JSON, truncated and early failure responses may have no body. JSON capture does not store binary attachments. The [optional encrypted WATI archive](wati-archive.md) stores files separately.
 
 Captured data is ordinary PostgreSQL JSON in `gateway_request_logs.exchange`. There is no automatic expiration. Before enabling capture, review tenant consent, database access, backups, retention and export practices. Disabling capture stops future collection and leaves existing records intact.
 

@@ -792,3 +792,9 @@ html[data-theme="light"] .guide-caption {
     animation: none !important;
   }
 }
+
+.archive-report { overflow-wrap:anywhere; padding:12px; background:var(--panel); border-radius:14px; border:1px solid var(--border-strong); font-size:13px; }
+.archive-report small { display:block; color:var(--text-dim); margin:6px 0; }
+.archive-report article { border-top:1px solid var(--border-strong); padding:10px 3px; line-height:1.6; }
+.archive-report blockquote { margin:6px 0; border-left:3px solid var(--teal-text); padding:4px 9px; background:var(--input-bg); }
+.archive-report .guide-exports { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }

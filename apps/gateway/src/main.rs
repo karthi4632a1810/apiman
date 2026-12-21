@@ -1,5 +1,6 @@
 mod adapters;
 mod analytics;
+mod archive;
 mod config;
 mod database;
 mod dragonfly;
@@ -122,6 +123,7 @@ async fn serve(
         wati_template_cache: WatiTemplateCache::default(),
     };
 
+    archive::start(&state);
     let address = runtime.address;
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(service = "gateway", %address, "listening");
