@@ -366,14 +366,18 @@ export function CallAnalytics({
     function apply(event:Event){
       if(!top.current || top.current.closest("[hidden]"))return;
       const d=(event as CustomEvent).detail;
-      setApp(d.applicationId??"");
-      selectProvider(d.providerSlug??"");
+      if(d.applicationId!==undefined) setApp(d.applicationId??"");
+      if(d.providerSlug!==undefined) selectProvider(d.providerSlug??"");
       setOperation(d.operationInfo);
-      setWatiSent(d.watiChannel!=="webhook" && d.watiChannel!=="all");
-      setWatiWebhook(d.watiChannel!=="sent" && d.watiChannel!=="all");
-      setStatusFilter(d.statusFilter??"");
-      setInitialOutcome(d.outcome);
-      select({period:d.period,range:d.range});
+      if(typeof d.watiSent==="boolean") setWatiSent(d.watiSent);
+      else if(d.watiChannel) setWatiSent(d.watiChannel!=="webhook" && d.watiChannel!=="all");
+      if(typeof d.watiWebhook==="boolean") setWatiWebhook(d.watiWebhook);
+      else if(d.watiChannel) setWatiWebhook(d.watiChannel!=="sent" && d.watiChannel!=="all");
+      if(d.statusFilter!==undefined || d.eventStatus!==undefined) {
+        setStatusFilter(d.statusFilter ?? d.eventStatus ?? "");
+      }
+      if(d.outcome!==undefined) setInitialOutcome(d.outcome);
+      if(d.period && d.range) select({period:d.period,range:d.range});
     }
     const snapshot={...filters,period,operationInfo:operation,outcome:initialOutcome,
       statusFilter,section,appName:app?(application?.name??apps?.find(a=>a.id===app)?.name):undefined};

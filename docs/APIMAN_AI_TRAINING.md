@@ -176,8 +176,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --
 
 `POST /api/v1/organizations/{organization_id}/assistant` runs a **strictly read-only multi-step PostgreSQL + Web + Custom Report loop** (`assistant_copilot.rs`, up to **5 tool rounds** and **5 calls per round**, strictly scoped to `organization_id`). ClickHouse is not queried in `apps/` yet; all live counts and logs come directly from PostgreSQL.
 
-### 11 Read-Only Tools
-1. `query_analytics_postgres` — Totals, avg latency, top apps/providers, top error codes, latest `wati_delivery` statuses, and incoming `wati_incoming_webhook_events` count.
+### 12 Read-Only Tools
+1. `query_analytics_postgres` — Totals, avg latency, top apps/providers, top error codes, latest `wati_delivery` statuses, and incoming `wati_incoming_webhook_events` count. Supports both presets and exact local `from`/`to` custom windows.
 2. `compare_entities` — Side-by-side comparison of 2+ applications, services, or `app_provider` pairs (totals, success rate, min/avg/max latency, WATI delivery).
 3. `get_database_overview` — Live platform flow & status snapshot across PostgreSQL tables.
 4. `search_database` — Parameterized read-only search across logs, webhooks, apps, connections, and audit actions.
@@ -186,19 +186,22 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --
 7. `list_apps_and_services` — Organization applications and assigned services/connection statuses.
 8. `query_rate_limits_and_connections` — Configured provider connections (status & last test, zero secrets) and per-service rate limits.
 9. `query_audit_logs` — Recent org-scoped audit log entries.
-10. `fetch_external_url` — Fetches and extracts text from user-provided public `http(s)://` links with strict SSRF protection (blocks loopback/private/link-local/metadata IPs, DNS-pins public IPs, disables redirects, caps body at 256 KiB).
-11. `web_search` — Safe public web search (uses `TAVILY_API_KEY` if configured on `management-api`, otherwise falls back to DuckDuckGo HTML snippets).
+10. `run_safe_readonly_sql` — Improvisation escape hatch: `SELECT`-only PostgreSQL queries executed in a `READ ONLY` transaction with `3s` statement timeout, capped at 100 rows, restricted strictly to tenant-scoped `v_*` read-only CTE views (`v_gateway_logs`, `v_wati_webhooks`, `v_applications`, `v_connections`, `v_rate_limits`, `v_audit_logs`).
+11. `fetch_external_url` — Fetches and extracts text from user-provided public `http(s)://` links with strict SSRF protection (blocks loopback/private/link-local/metadata IPs, DNS-pins public IPs, disables redirects, caps body at 256 KiB).
+12. `web_search` — Safe public web search (uses `TAVILY_API_KEY` if configured on `management-api`, otherwise falls back to DuckDuckGo HTML snippets).
 
 ### Structured Output Contract & Safe UI Actions
 ```json
 {
   "thought_summary": "Brief internal reasoning",
-  "tool_calls": [{ "tool": "compare_entities", "args": { "period": "today", "group_by": "app", "entities": ["ip-report", "op-report"] } }],
+  "tool_calls": [{ "tool": "query_analytics_postgres", "args": { "period": "custom", "from": "2026-12-20T10:00", "to": "2026-12-20T17:00", "app": "ip-report", "provider": "wati" } }],
   "ui_actions": [
     { "type": "NAVIGATE", "route": "/analytics" },
     { "type": "SET_SERVICE_THEME", "service": "wati" },
-    { "type": "SET_FILTERS", "period": "today", "app": "ip-report", "provider": "wati", "sent": true, "webhook": true, "outcome": "all" },
-    { "type": "OPEN_CALL_MODAL", "trace_id": "<uuid-from-query_gateway_logs>" },
+    { "type": "SET_FILTERS", "period": "custom", "from": "2026-12-20T10:00", "to": "2026-12-20T17:00", "app": "ip-report", "provider": "wati", "sent": true, "webhook": true, "outcome": "all", "event_status": "", "section": "trend" },
+    { "type": "SCROLL_TO", "target": "Recent gateway calls", "direction": "down" },
+    { "type": "NAV_HISTORY", "steps_back": 1, "restore_label": "webhook" },
+    { "type": "OPEN_CALL_MODAL", "trace_id": "<uuid-from-query_gateway_logs>", "tab": "overview" },
     { "type": "CLICK_ELEMENT", "label": "Templates" },
     { "type": "HIGHLIGHT_ELEMENT", "label": "Failures" },
     {
@@ -219,10 +222,12 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --
       "include_totals_row": true
     }
   ],
+  "focus_updates": { "app": "ip-report", "provider": "wati", "date_range": "2026-12-20T10:00 to 2026-12-20T17:00" },
   "reply": "Warm, direct, human-like answer grounded in live tool data.",
   "captions_summary": "<=180-char plain-text summary for top-right Captions/Voice."
 }
 ```
+- **Local mode time-range & UI control:** Even when **Local only mode** (Shield) is active, the assistant parses exact natural time ranges (`"yesterday morning 10am to 5pm"`, `"last 3 hours"`, `"Dec 20 9:30am to 1:15pm"`), explicit `SENT`/`WEBHOOK` toggles, `scroll to <element>` / `scroll up/down/top/bottom`, and safe `click` / `highlight <label>` commands.
 
 ### Custom Report Formats & Safe Formula Engine
 - Supported exports (rendered interactively inside chat with 1-click download buttons): **Excel (`.xls` HTML with full inline colors/borders/stripes)**, **PDF (`jspdf` styled banner/summary/table)**, **CSV (RFC-4180 + formula-injection neutralization)**, and **JSON**.

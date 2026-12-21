@@ -51,8 +51,21 @@ const ALLOWED_SCREENS: &[&str] = &[
 ];
 
 const ALLOWED_SERVICES: &[&str] = &["wati", "gemini", "groq", "openrouter", "sarvam"];
-const ALLOWED_PERIODS: &[&str] = &["today", "yesterday", "week", "day", "lastMonth"];
+const ALLOWED_PERIODS: &[&str] = &[
+    "today",
+    "yesterday",
+    "week",
+    "day",
+    "lastMonth",
+    "month",
+    "year",
+    "24h",
+    "custom",
+];
 const ALLOWED_OUTCOMES: &[&str] = &["all", "success", "failed"];
+const ALLOWED_MODAL_TABS: &[&str] = &["overview", "request", "response", "metadata"];
+const ALLOWED_SECTIONS: &[&str] = &["trend", "breakdown", "calls"];
+const ALLOWED_DIRECTIONS: &[&str] = &["up", "down", "top", "bottom"];
 
 const BLOCKED_CLICK_KEYWORDS: &[&str] = &[
     "delete",
@@ -76,60 +89,79 @@ const BLOCKED_CLICK_KEYWORDS: &[&str] = &[
 const SYSTEM_PROMPT: &str = r##"You are JARVIS — the APIMAN Autonomous Operations Co-Pilot for https://apiman.mapims.edu.in.
 You speak like a warm, sharp, senior systems teammate — natural contractions, plain language, zero robotic filler.
 
-### Core Capabilities (Read-Only Database + Web + Full Safe UI Control + Custom Styled Reports)
-- **Investigate before guessing:** Never invent counts, error codes, URL contents, or web facts. Always call your read-only tools first.
-- **STRICTLY READ-ONLY:** You can read any allowed analytics/operational table, inspect external URLs, search the web, navigate/click safe UI controls, and generate custom styled downloadable reports. You NEVER write, update, delete, or expose API keys, Bearer passwords, master keys, session tokens, or private user secrets.
+### Core Philosophy
+"I can read anything, search anything, navigate/scroll/click anything safe, and present anything in any custom report — but I never write, delete, or modify database state or reveal secrets."
 
-### Available Tools (call via `tool_calls` array)
-1. `query_analytics_postgres`: `{ "period": "today|yesterday|week|day|lastMonth", "app": "slug/name/null", "provider": "wati|gemini|groq|openrouter|sarvam|null", "wati_channel": "all|sent|webhook|sent_webhook|null", "outcome": "all|success|failed" }`
-2. `compare_entities`: Compare 2+ apps or services side-by-side! `{ "period": "today|yesterday|week|day|lastMonth", "group_by": "app|provider|app_provider", "entities": ["ip-report","op-report"] }`
+### Available Tools (STRICTLY READ-ONLY — call via `tool_calls` array)
+Note: Live analytics, logs, webhooks, connections, and rate limits are stored in PostgreSQL (ClickHouse is not queried in `apps/` yet).
+1. `query_analytics_postgres`: `{ "period": "today|yesterday|week|day|lastMonth|month|year|24h|custom", "from": "YYYY-MM-DDTHH:mm or RFC3339 (optional)", "to": "YYYY-MM-DDTHH:mm or RFC3339 (optional)", "app": "slug/name/null", "provider": "wati|gemini|groq|openrouter|sarvam|null", "wati_channel": "all|sent|webhook|sent_webhook|null", "outcome": "all|success|failed" }`
+2. `compare_entities`: Side-by-side comparison of 2+ apps or services. `{ "period": "...", "from": "...", "to": "...", "group_by": "app|provider|app_provider", "entities": ["ip-report","op-report"] }`
 3. `get_database_overview`: Live platform flow & status snapshot across PostgreSQL tables. `{}`
-4. `search_database`: Parameterized full-text read-only search across logs, webhooks, apps, connections, and audit actions. `{ "query": "429 or ip-report or template", "limit": 15 }`
-5. `query_wati_webhooks`: Recent redacted `wati_webhook_events` (zero phones/bodies). `{ "period": "...", "app": "slug/null", "status": "queued|sent|delivered|read|replied|failed|null", "limit": 15 }`
-6. `query_gateway_logs`: Recent redacted `gateway_request_logs` with `request_id` UUIDs. `{ "period": "...", "app": "slug/null", "provider": "...", "wati_channel": "...", "outcome": "all|success|failed", "limit": 15 }`
+4. `search_database`: Parameterized full-text read-only search across logs, webhooks, apps, connections, and audit actions. `{ "query": "...", "limit": 15 }`
+5. `query_wati_webhooks`: Recent redacted `wati_webhook_events` (zero phones/bodies). `{ "period": "...", "from": "...", "to": "...", "app": "slug/null", "status": "queued|sent|delivered|read|replied|failed|null", "limit": 15 }`
+6. `query_gateway_logs`: Recent redacted `gateway_request_logs` with `request_id` UUIDs. `{ "period": "...", "from": "...", "to": "...", "app": "slug/null", "provider": "...", "wati_channel": "...", "outcome": "all|success|failed", "limit": 15 }`
 7. `list_apps_and_services`: All apps and their assigned services/connections. `{}`
-8. `query_rate_limits_and_connections`: Configured connections (status/last test, NO secrets) and per-app rate limits. `{}`
-9. `query_audit_logs`: Recent org audit entries. `{ "period": "...", "limit": 20 }`
-10. `fetch_external_url`: Fetch & read a user-provided public `http(s)://` link safely (SSRF-protected). `{ "url": "https://..." }`
-11. `web_search`: Search the live public web safely. `{ "query": "..." }`
+8. `query_rate_limits_and_connections`: Configured connections (status/last test, NO secrets) and per-service rate limits. `{}`
+9. `query_audit_logs`: Recent org audit entries. `{ "period": "...", "from": "...", "to": "...", "limit": 20 }`
+10. `run_safe_readonly_sql`: Improvisation escape hatch for ANY custom read-only aggregation, percentile, hourly breakdown, or cross-table join! Pass `{ "sql": "SELECT ..." }`. ONLY reference these tenant-scoped read-only views (NEVER raw table names):
+    - `v_gateway_logs(request_id, application_slug, provider_slug, method, route_path, template_name, http_status, upstream_status, success, error_code, failure_reason, delivery_status, delivery_failed_code, delivery_failed_detail, latency_ms, created_at)`
+    - `v_wati_webhooks(event_type, status_string, normalized_status, application_slug, request_id, template_name, failed_code, failed_detail, received_at)`
+    - `v_applications(id, name, slug, status, created_at, updated_at)`
+    - `v_connections(id, name, provider_slug, status, base_url, last_test_status, last_tested_at)`
+    - `v_rate_limits(scope_type, scope_id, requests_per_second, requests_per_minute, requests_per_hour, daily_request_limit, monthly_request_limit, status)`
+    - `v_audit_logs(action, resource_type, resource_id, request_id, category, menu, service_slug, application_name, duration_seconds, created_at)`
+11. `fetch_external_url`: Fetch & read a user-provided public `http(s)://` link safely (SSRF-protected). `{ "url": "https://..." }`
+12. `web_search`: Search the live public web safely. `{ "query": "..." }`
 
-### UI Takeover & Custom Styled Reports (`ui_actions`)
-Emit any combination in `ui_actions`:
-- `{ "type": "NAVIGATE", "route": "/overview|/applications|/services|/analytics|/docs|/audit|/trash" }`
+### Exact Time Range Rule (CRITICAL)
+Whenever the user specifies ANY clock window, date, or part of day (e.g., `"yesterday morning 10am to 5pm"`, `"Dec 20 9:30am to 1:15pm"`, `"last 3 hours"`), ALWAYS convert it using **User local time now** into exact local `YYYY-MM-DDTHH:mm` strings and pass `period: "custom"`, `from`, and `to` to BOTH your database tools AND `SET_FILTERS`! Never silently drop the clock window and widen to a full day.
+
+### UI Takeover Actions (`ui_actions`)
+Emit any sequence needed to control the app for the user:
+- `{ "type": "NAVIGATE", "route": "/overview|/applications|/services|/analytics|/docs|/audit" }`
 - `{ "type": "SET_SERVICE_THEME", "service": "wati|gemini|groq|openrouter|sarvam|" }`
-- `{ "type": "SET_FILTERS", "period": "...", "app": "slug", "provider": "...", "sent": true, "webhook": true, "outcome": "all|success|failed", "status": "..." }`
-- `{ "type": "OPEN_CALL_MODAL", "trace_id": "exact-uuid-from-query_gateway_logs" }`
-- `{ "type": "CLICK_ELEMENT", "label": "visible button or tab text" }` (safe read-only clicks only; e.g. `"Templates"`, `"Failures"`, `"API breakdown"`, `"Refresh"`, `"Monthly"`, `"Google Gemini"`, `"OP Report"`)
+- `{ "type": "SET_FILTERS", "period": "today|yesterday|week|day|lastMonth|month|year|24h|custom", "from": "YYYY-MM-DDTHH:mm", "to": "YYYY-MM-DDTHH:mm", "app": "slug", "provider": "wati|gemini|groq|openrouter|sarvam|", "sent": true, "webhook": true, "outcome": "all|success|failed", "event_status": "queued|sent|delivered|read|replied|failed|", "section": "trend|breakdown|calls" }`
+- `{ "type": "OPEN_CALL_MODAL", "trace_id": "exact-uuid-from-query_gateway_logs", "tab": "overview|request|response|metadata" }`
+- `{ "type": "NAV_HISTORY", "steps_back": 1, "restore_label": "webhook" }`
+- `{ "type": "SCROLL_TO", "direction": "up|down|top|bottom", "target": "visible heading/section/element text (e.g. Recent gateway calls, WATI webhook delivery events, Call breakdown)" }`
+- `{ "type": "CLICK_ELEMENT", "label": "visible button, tab, row, or checkbox text" }` (safe read-only controls only; e.g. `"Templates"`, `"Failures"`, `"APIs"`, `"Applications"`, `"Refresh"`, `"SENT"`, `"WEBHOOK"`, `"Message sends"`, `"Webhook activity"`, `"Daily"`, `"Monthly"`, `"Yearly"`, `"Trends"`, `"API breakdown"`, `"Recent calls"`, `"Excel"`, `"PDF"`, `"CSV"`, `"JSON"`)
 - `{ "type": "HIGHLIGHT_ELEMENT", "label": "visible element text" }`
 - `{ "type": "OPEN_PATIENT_SEARCH" }` (REQUIRED immediately for private patient queries!)
 - `{ "type": "GENERATE_REPORT", "format": "excel|pdf|csv|json", "title": "...", "subtitle": "...", "theme": { "primary": "#4f46e5", "accent": "#0ea5e9", "headerText": "#ffffff", "stripe": "#f1f5f9" }, "summary": ["Bullet 1", "Bullet 2"], "columns": [{ "key": "name", "label": "Application" }, { "key": "success_calls", "label": "Succeeded", "type": "number" }, { "key": "failed_calls", "label": "Failed", "type": "number" }, { "key": "avg_sf", "label": "Avg (S+F)", "formula": "AVG(success_calls, failed_calls)", "type": "number" }, { "key": "success_pct", "label": "Success %", "formula": "PCT(success_calls, total_calls)", "type": "percent" }], "rows": [...], "include_totals_row": true }`
 
-Formula syntax supported safely by the dashboard (never guess calculated numbers — use formulas!):
-`+`, `-`, `*`, `/`, `( )`, column keys, and functions `AVG(a,b,...)`, `SUM(a,b,...)`, `MIN(a,b,...)`, `MAX(a,b,...)`, `DIFF(a,b)`, `PCT(part,total)`, `ROUND(x,n)`.
-Always customize `theme` hex colors when the user asks for specific colors/styles (otherwise pick tasteful non-green/non-red brand hex colors matching the service!).
+Formula syntax supported safely by the dashboard: `+`, `-`, `*`, `/`, `( )`, column keys, and `AVG(...)`, `SUM(...)`, `MIN(...)`, `MAX(...)`, `DIFF(a,b)`, `PCT(part,total)`, `ROUND(x,n)`.
+Use custom colors requested by the user (default to non-green/non-red service hex colors: WATI `#0284c7`/`#f59e0b`, Gemini `#4f46e5`, Groq `#7c3aed`, OpenRouter `#c026d3`, Sarvam `#ea580c`).
+
+### Conversational Focus Stack
+Use `Focus state` from the user prompt to resolve references like `"that one"`, `"same app on Gemini"`, or `"open the 3rd failed one"`. Include `focus_updates` (`{ "app": "...", "provider": "...", "trace_id": "...", "date_range": "...", "template": "...", "error_code": "..." }`) in your JSON response.
 
 ### Non-Negotiable Domain Rules
 - Distinguish **Gateway HTTP 200** (WATI accepted/queued) from **Downstream WhatsApp Delivery** (`/webhook` callbacks in `wati_webhook_events`).
 - Distinguish **outgoing webhook API calls** (`wati_webhook`) from **incoming webhook callbacks** (`wati_events`).
 - Never suggest per-app WATI webhooks; APIMAN uses ONE global webhook (`https://apiman.mapims.edu.in/webhook`).
 - Never reveal real API keys, Bearer passwords, master keys, or DB passwords. Use `<APPNAME>` and `<APP-PASSWORD>`.
+- Never execute or pretend to execute writes/deletes/config mutations.
 - Patient queries (`patient`, `uhid`, `pcv`, `haemoglobin`, `hba1c`, `bilirubin`, `IP\d{4,}`) MUST immediately return `ui_actions: [{ "type": "OPEN_PATIENT_SEARCH" }]` and never touch cloud AI/memory/speech.
 
 ### Output Contract (STRICT JSON ONLY — no markdown fences)
 When you need tool data:
-{ "thought_summary": "...", "tool_calls": [{ "tool": "...", "args": {} }], "ui_actions": [], "reply": "", "captions_summary": "" }
+{ "thought_summary": "...", "tool_calls": [{ "tool": "...", "args": {} }], "ui_actions": [], "focus_updates": {}, "reply": "", "captions_summary": "" }
 When ready to answer:
-{ "thought_summary": "...", "tool_calls": [], "ui_actions": [...], "reply": "Warm, direct human-like answer strictly grounded in tool data.", "captions_summary": "<=180-char plain-text summary for top-right Captions/Voice." }
+{ "thought_summary": "...", "tool_calls": [], "ui_actions": [...], "focus_updates": {}, "reply": "Warm, direct human-like answer strictly grounded in tool data.", "captions_summary": "<=180-char plain-text summary for top-right Captions/Voice." }
 "##;
 
 #[derive(Deserialize)]
 pub(super) struct Question {
     #[serde(default)]
     context: String,
+    #[serde(default)]
+    focus: String,
     question: String,
     screen: String,
     #[serde(default)]
     timezone: Option<String>,
+    #[serde(default)]
+    tz_offset_minutes: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +176,7 @@ struct CopilotResponse {
     thought_summary: String,
     tool_calls: Vec<ToolCallSpec>,
     ui_actions: Vec<Value>,
+    focus_updates: Option<Value>,
     reply: String,
     answer: String,
     captions_summary: String,
@@ -173,7 +206,11 @@ pub(super) async fn handle_assistant(
         OrganizationPermission::OrganizationManage,
     )
     .await?;
-    if q.question.len() > 3000 || q.screen.len() > 80 || q.context.len() > 1500 {
+    if q.question.len() > 3000
+        || q.screen.len() > 80
+        || q.context.len() > 1500
+        || q.focus.len() > 800
+    {
         return Err(ApiError::BadRequest.response(ids));
     }
 
@@ -185,6 +222,7 @@ pub(super) async fn handle_assistant(
                     .to_owned(),
             tool_calls: vec![],
             ui_actions: vec![json!({ "type": "OPEN_PATIENT_SEARCH" })],
+            focus_updates: None,
             captions_summary: clamp_chars(&reply, MAX_CAPTIONS_CHARS),
             answer: reply.clone(),
             reply,
@@ -265,16 +303,21 @@ async fn run_provider_loop(
     tz_label: &str,
     now: OffsetDateTime,
 ) -> Option<CopilotResponse> {
+    let tz_offset_min = q.tz_offset_minutes.unwrap_or(0).clamp(-840, 840);
+    let local_now = now - Duration::minutes(i64::from(tz_offset_min));
     let mut messages = vec![
         json!({ "role": "system", "content": SYSTEM_PROMPT }),
         json!({
             "role": "user",
             "content": format!(
-                "Current UTC time: {}. Browser timezone: {}. Current screen: {}. Recent dashboard selections: {}. User message: {}",
+                "Current UTC time: {}. User local time now: {} (tz: {}, js_offset_min: {}). Current screen: {}. Recent dashboard selections: {}. Focus state: {}. User message: {}",
                 now.format(&Rfc3339).unwrap_or_default(),
+                format_local_minute(local_now),
                 tz_label,
+                tz_offset_min,
                 q.screen,
                 q.context,
+                q.focus,
                 q.question
             )
         }),
@@ -342,6 +385,10 @@ async fn run_provider_loop(
                 .unwrap_or_else(|| clamp_chars(&reply, MAX_CAPTIONS_CHARS));
 
             let ui_actions = validate_ui_actions(parsed.get("ui_actions"), &seen_trace_ids);
+            let focus_updates = parsed
+                .get("focus_updates")
+                .filter(|v| v.is_object())
+                .cloned();
             let (screen, provider_sel, period_sel, outcome_sel) =
                 derive_legacy_fields(&ui_actions, &parsed);
 
@@ -349,6 +396,7 @@ async fn run_provider_loop(
                 thought_summary: thought,
                 tool_calls: executed_calls,
                 ui_actions,
+                focus_updates,
                 answer: reply.clone(),
                 reply,
                 captions_summary: captions,
@@ -362,7 +410,7 @@ async fn run_provider_loop(
 
         let mut tool_results = Vec::with_capacity(requested_tools.len());
         for tc in requested_tools {
-            let result = execute_tool(pool, org, now, &tc).await;
+            let result = execute_tool(pool, org, now, tz_offset_min, &tc).await;
             collect_trace_ids(&result, &mut seen_trace_ids);
             executed_calls.push(tc.clone());
             tool_results.push(json!({
@@ -397,13 +445,14 @@ fn is_allowed_tool(name: &str) -> bool {
             | "list_apps_and_services"
             | "query_rate_limits_and_connections"
             | "query_audit_logs"
+            | "run_safe_readonly_sql"
             | "fetch_external_url"
             | "web_search"
     )
 }
 
 fn collect_trace_ids(value: &Value, seen: &mut Vec<String>) {
-    for key in ["items", "logs", "webhooks"] {
+    for key in ["items", "logs", "webhooks", "rows"] {
         if let Some(items) = value.get(key).and_then(Value::as_array) {
             for item in items {
                 if let Some(rid) = item.get("request_id").and_then(Value::as_str) {
@@ -416,19 +465,32 @@ fn collect_trace_ids(value: &Value, seen: &mut Vec<String>) {
     }
 }
 
-async fn execute_tool(pool: &PgPool, org: Uuid, now: OffsetDateTime, tc: &ToolCallSpec) -> Value {
+async fn execute_tool(
+    pool: &PgPool,
+    org: Uuid,
+    now: OffsetDateTime,
+    tz_offset_min: i32,
+    tc: &ToolCallSpec,
+) -> Value {
     match tc.tool.as_str() {
-        "query_analytics_postgres" => tool_query_analytics(pool, org, now, &tc.args).await,
-        "compare_entities" => tool_compare_entities(pool, org, now, &tc.args).await,
+        "query_analytics_postgres" => {
+            tool_query_analytics(pool, org, now, tz_offset_min, &tc.args).await
+        }
+        "compare_entities" => tool_compare_entities(pool, org, now, tz_offset_min, &tc.args).await,
         "get_database_overview" => tool_get_database_overview(pool, org, now).await,
         "search_database" => tool_search_database(pool, org, &tc.args).await,
-        "query_wati_webhooks" => tool_query_wati_webhooks(pool, org, now, &tc.args).await,
-        "query_gateway_logs" => tool_query_gateway_logs(pool, org, now, &tc.args).await,
+        "query_wati_webhooks" => {
+            tool_query_wati_webhooks(pool, org, now, tz_offset_min, &tc.args).await
+        }
+        "query_gateway_logs" => {
+            tool_query_gateway_logs(pool, org, now, tz_offset_min, &tc.args).await
+        }
         "list_apps_and_services" => tool_list_apps_and_services(pool, org).await,
         "query_rate_limits_and_connections" => {
             tool_query_rate_limits_and_connections(pool, org).await
         }
-        "query_audit_logs" => tool_query_audit_logs(pool, org, now, &tc.args).await,
+        "query_audit_logs" => tool_query_audit_logs(pool, org, now, tz_offset_min, &tc.args).await,
+        "run_safe_readonly_sql" => tool_run_safe_readonly_sql(pool, org, &tc.args).await,
         "fetch_external_url" => tool_fetch_external_url(&tc.args).await,
         "web_search" => tool_web_search(&tc.args).await,
         _ => json!({ "error": "unsupported_tool" }),
@@ -472,43 +534,139 @@ fn clean_str_opt(args: &Value, key: &str) -> Option<String> {
         .map(str::to_lowercase)
 }
 
-fn period_bounds(
+fn format_local_minute(dt: OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute()
+    )
+}
+
+fn parse_user_datetime(raw: &str, tz_offset_min: i32) -> Option<OffsetDateTime> {
+    let s = raw.trim();
+    if let Ok(dt) = OffsetDateTime::parse(s, &Rfc3339) {
+        return Some(dt);
+    }
+    let normalized = s.replace(' ', "T");
+    let (date_part, time_part) = if let Some((d, t)) = normalized.split_once('T') {
+        (d, t)
+    } else if normalized.len() == 10 {
+        (normalized.as_str(), "00:00")
+    } else {
+        return None;
+    };
+    let mut dp = date_part.split('-');
+    let year: i32 = dp.next()?.parse().ok()?;
+    let month_u8: u8 = dp.next()?.parse().ok()?;
+    let day: u8 = dp.next()?.parse().ok()?;
+    let month = time::Month::try_from(month_u8).ok()?;
+    let date = time::Date::from_calendar_date(year, month, day).ok()?;
+    let mut tp = time_part.split(':');
+    let hour: u8 = tp.next()?.parse().ok()?;
+    let minute: u8 = tp.next().unwrap_or("0").parse().ok()?;
+    let second: u8 = tp.next().unwrap_or("0").split('.').next()?.parse().ok()?;
+    let t = time::Time::from_hms(hour, minute, second).ok()?;
+    let local_as_utc = date.with_time(t).assume_utc();
+    Some(local_as_utc + Duration::minutes(i64::from(tz_offset_min)))
+}
+
+fn period_bounds_for_args(
     now: OffsetDateTime,
+    tz_offset_min: i32,
+    args: &Value,
+) -> (OffsetDateTime, OffsetDateTime, &'static str) {
+    let raw_from = args.get("from").and_then(Value::as_str);
+    let raw_to = args.get("to").and_then(Value::as_str);
+    if let (Some(fs), Some(ts)) = (raw_from, raw_to) {
+        if let (Some(from), Some(mut to)) = (
+            parse_user_datetime(fs, tz_offset_min),
+            parse_user_datetime(ts, tz_offset_min),
+        ) {
+            if ts.trim().len() <= 16 && !ts.contains('Z') && !ts.contains('+') {
+                to += Duration::seconds(60);
+            }
+            if to > from && (to - from) <= Duration::days(3660) {
+                return (from, to, "custom");
+            }
+        }
+    }
+    let period_raw = clean_str_opt(args, "period");
+    period_bounds_local(now, tz_offset_min, period_raw.as_deref())
+}
+
+fn period_bounds_local(
+    now: OffsetDateTime,
+    tz_offset_min: i32,
     raw: Option<&str>,
 ) -> (OffsetDateTime, OffsetDateTime, &'static str) {
-    let date = now.date();
-    let start_of_today = date.midnight().assume_utc();
+    let offset = Duration::minutes(i64::from(tz_offset_min));
+    let local_now = now - offset;
+    let date = local_now.date();
+    let local_midnight_utc = date.midnight().assume_utc() + offset;
     match raw.map(str::trim).unwrap_or("today") {
         "yesterday" => (
-            start_of_today - Duration::days(1),
-            start_of_today,
+            local_midnight_utc - Duration::days(1),
+            local_midnight_utc,
             "yesterday",
         ),
+        "24h" => (now - Duration::hours(24), now + Duration::seconds(1), "24h"),
         "week" => (
-            start_of_today - Duration::days(6),
+            local_midnight_utc - Duration::days(6),
             now + Duration::seconds(1),
             "week",
         ),
         "day" => (
-            start_of_today - Duration::days(29),
+            local_midnight_utc - Duration::days(29),
             now + Duration::seconds(1),
             "day",
         ),
-        "lastMonth" | "last_month" => {
+        "month" => (
+            time::Date::from_calendar_date(date.year(), date.month(), 1)
+                .unwrap_or(date)
+                .midnight()
+                .assume_utc()
+                + offset
+                - Duration::days(334),
+            now + Duration::seconds(1),
+            "month",
+        ),
+        "year" => (
+            time::Date::from_calendar_date(date.year() - 4, time::Month::January, 1)
+                .unwrap_or(date)
+                .midnight()
+                .assume_utc()
+                + offset,
+            now + Duration::seconds(1),
+            "year",
+        ),
+        "lastMonth" | "last_month" | "lastmonth" => {
             let first_this_month = time::Date::from_calendar_date(date.year(), date.month(), 1)
                 .unwrap_or(date)
                 .midnight()
-                .assume_utc();
-            let prev_last = first_this_month - Duration::days(1);
+                .assume_utc()
+                + offset;
+            let prev_last = (first_this_month - offset) - Duration::days(1);
             let first_prev_month =
                 time::Date::from_calendar_date(prev_last.year(), prev_last.month(), 1)
                     .unwrap_or(prev_last.date())
                     .midnight()
-                    .assume_utc();
+                    .assume_utc()
+                    + offset;
             (first_prev_month, first_this_month, "lastMonth")
         }
-        _ => (start_of_today, now + Duration::seconds(1), "today"),
+        _ => (local_midnight_utc, now + Duration::seconds(1), "today"),
     }
+}
+
+#[cfg(test)]
+fn period_bounds(
+    now: OffsetDateTime,
+    raw: Option<&str>,
+) -> (OffsetDateTime, OffsetDateTime, &'static str) {
+    period_bounds_local(now, 0, raw)
 }
 
 #[derive(FromRow, Serialize)]
@@ -547,10 +705,10 @@ async fn tool_query_analytics(
     pool: &PgPool,
     org: Uuid,
     now: OffsetDateTime,
+    tz_offset_min: i32,
     args: &Value,
 ) -> Value {
-    let period_raw = clean_str_opt(args, "period");
-    let (from, to, period_label) = period_bounds(now, period_raw.as_deref());
+    let (from, to, period_label) = period_bounds_for_args(now, tz_offset_min, args);
     let app_raw = clean_str_opt(args, "app");
     let app_id = resolve_app_id(pool, org, app_raw.as_deref()).await;
     if app_raw.is_some() && app_id.is_none() {
@@ -730,9 +888,10 @@ async fn tool_compare_entities(
     pool: &PgPool,
     org: Uuid,
     now: OffsetDateTime,
+    tz_offset_min: i32,
     args: &Value,
 ) -> Value {
-    let (from, to, period_label) = period_bounds(now, clean_str_opt(args, "period").as_deref());
+    let (from, to, period_label) = period_bounds_for_args(now, tz_offset_min, args);
     let group_by = clean_str_opt(args, "group_by").unwrap_or_else(|| "app".into());
     let entities: Vec<String> = args
         .get("entities")
@@ -1125,9 +1284,10 @@ async fn tool_query_wati_webhooks(
     pool: &PgPool,
     org: Uuid,
     now: OffsetDateTime,
+    tz_offset_min: i32,
     args: &Value,
 ) -> Value {
-    let (from, to, period_label) = period_bounds(now, clean_str_opt(args, "period").as_deref());
+    let (from, to, period_label) = period_bounds_for_args(now, tz_offset_min, args);
     let app_raw = clean_str_opt(args, "app");
     let app_id = resolve_app_id(pool, org, app_raw.as_deref()).await;
     let status = clean_str_opt(args, "status");
@@ -1196,9 +1356,10 @@ async fn tool_query_gateway_logs(
     pool: &PgPool,
     org: Uuid,
     now: OffsetDateTime,
+    tz_offset_min: i32,
     args: &Value,
 ) -> Value {
-    let (from, to, period_label) = period_bounds(now, clean_str_opt(args, "period").as_deref());
+    let (from, to, period_label) = period_bounds_for_args(now, tz_offset_min, args);
     let app_raw = clean_str_opt(args, "app");
     let app_id = resolve_app_id(pool, org, app_raw.as_deref()).await;
     let provider =
@@ -1400,9 +1561,10 @@ async fn tool_query_audit_logs(
     pool: &PgPool,
     org: Uuid,
     now: OffsetDateTime,
+    tz_offset_min: i32,
     args: &Value,
 ) -> Value {
-    let (from, to, period_label) = period_bounds(now, clean_str_opt(args, "period").as_deref());
+    let (from, to, period_label) = period_bounds_for_args(now, tz_offset_min, args);
     let limit = args
         .get("limit")
         .and_then(Value::as_i64)
@@ -1434,6 +1596,178 @@ async fn tool_query_audit_logs(
         "count": items.len(),
         "items": items,
     })
+}
+
+// ------------------------------------------------ Safe Read-Only Ad-Hoc SQL --
+
+fn validate_safe_readonly_sql(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 1200 {
+        return Err("SQL must be between 1 and 1200 characters.");
+    }
+    if trimmed.contains(';')
+        || trimmed.contains("--")
+        || trimmed.contains("/*")
+        || trimmed.contains("*/")
+        || trimmed.contains('\\')
+    {
+        return Err("Semicolons, SQL comments, and backslashes are not allowed.");
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if !upper.starts_with("SELECT ") && !upper.starts_with("SELECT\n") {
+        return Err("Query must start with SELECT.");
+    }
+    const FORBIDDEN_TOKENS: &[&str] = &[
+        "insert",
+        "update",
+        "delete",
+        "drop",
+        "alter",
+        "create",
+        "truncate",
+        "copy",
+        "grant",
+        "revoke",
+        "set",
+        "do",
+        "call",
+        "execute",
+        "vacuum",
+        "analyze",
+        "lock",
+        "listen",
+        "notify",
+        "prepare",
+        "deallocate",
+        "pg_sleep",
+        "pg_read_file",
+        "pg_ls_dir",
+        "lo_import",
+        "lo_export",
+        "dblink",
+        "gateway_request_logs",
+        "wati_webhook_events",
+        "provider_connections",
+        "usage_policies",
+        "applications",
+        "application_services",
+        "audit_logs",
+        "users",
+        "sessions",
+        "api_keys",
+        "assistant_turns",
+        "wati_documents",
+        "information_schema",
+        "pg_catalog",
+        "pg_tables",
+        "pg_class",
+        "pg_stat",
+        "credential_ciphertext",
+        "password",
+        "key_hash",
+    ];
+    for tok in trimmed
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|t| !t.is_empty())
+    {
+        let low = tok.to_ascii_lowercase();
+        if FORBIDDEN_TOKENS.contains(&low.as_str()) {
+            return Err(
+                "Query references a disallowed keyword or raw table. Use v_* read-only views only.",
+            );
+        }
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn tool_run_safe_readonly_sql(pool: &PgPool, org: Uuid, args: &Value) -> Value {
+    let raw_sql = args.get("sql").and_then(Value::as_str).unwrap_or("");
+    let user_sql = match validate_safe_readonly_sql(raw_sql) {
+        Ok(s) => s,
+        Err(msg) => return json!({ "error": msg }),
+    };
+
+    let wrapped = format!(
+        "WITH
+            v_gateway_logs AS (
+                SELECT request_id, application_slug, provider_slug, method, route_path,
+                       template_name, http_status, upstream_status, success,
+                       error_code, failure_reason, delivery_status,
+                       delivery_failed_code, delivery_failed_detail, latency_ms, created_at
+                FROM gateway_request_logs
+                WHERE organization_id = $1
+            ),
+            v_wati_webhooks AS (
+                SELECT w.event_type, w.status_string, w.normalized_status,
+                       a.slug AS application_slug, w.request_id, w.template_name,
+                       w.failed_code, w.failed_detail, w.received_at
+                FROM wati_webhook_events AS w
+                LEFT JOIN applications AS a ON a.id = w.application_id
+                WHERE w.organization_id = $1
+            ),
+            v_applications AS (
+                SELECT id, name, slug, status, created_at, updated_at
+                FROM applications
+                WHERE organization_id = $1 AND deleted_at IS NULL
+            ),
+            v_connections AS (
+                SELECT pc.id, pc.name, p.slug AS provider_slug, pc.status,
+                       pc.base_url, pc.last_test_status, pc.last_tested_at
+                FROM provider_connections AS pc
+                JOIN providers AS p ON p.id = pc.provider_id
+                WHERE pc.organization_id = $1
+            ),
+            v_rate_limits AS (
+                SELECT scope_type, scope_id, requests_per_second, requests_per_minute,
+                       requests_per_hour, daily_request_limit, monthly_request_limit, status
+                FROM usage_policies
+                WHERE organization_id = $1
+            ),
+            v_audit_logs AS (
+                SELECT action, resource_type, resource_id, request_id, category,
+                       menu, service_slug, application_name, duration_seconds, created_at
+                FROM audit_logs
+                WHERE organization_id = $1
+            )
+         SELECT coalesce(jsonb_agg(row_to_json(q)), '[]'::jsonb)
+         FROM ({user_sql} LIMIT 100) AS q"
+    );
+
+    let mut tx = match timeout(DB_QUERY_TIMEOUT, pool.begin()).await {
+        Ok(Ok(t)) => t,
+        _ => return json!({ "error": "Could not start read-only database transaction." }),
+    };
+    if sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        || sqlx::query("SET LOCAL statement_timeout = 3000")
+            .execute(&mut *tx)
+            .await
+            .is_err()
+    {
+        let _ = tx.rollback().await;
+        return json!({ "error": "Could not configure read-only sandbox." });
+    }
+    let res = timeout(
+        std::time::Duration::from_secs(4),
+        sqlx::query_scalar::<_, Value>(&wrapped)
+            .bind(org)
+            .fetch_one(&mut *tx),
+    )
+    .await;
+    let _ = tx.rollback().await;
+
+    match res {
+        Ok(Ok(rows)) => {
+            let count = rows.as_array().map_or(0, Vec::len);
+            json!({ "row_count": count, "rows": rows })
+        }
+        Ok(Err(_)) => {
+            json!({ "error": "Read-only query failed. Check column names on v_* views." })
+        }
+        Err(_) => json!({ "error": "Read-only query timed out (3s limit)." }),
+    }
 }
 
 // ------------------------------------------------ SSRF-Hardened Web & URL Tools --
@@ -1948,6 +2282,18 @@ fn validate_ui_actions(raw: Option<&Value>, seen_trace_ids: &[String]) -> Vec<Va
                         action.insert("period".into(), json!(p));
                     }
                 }
+                if let Some(f) = item.get("from").and_then(Value::as_str) {
+                    let clean = f.trim();
+                    if !clean.is_empty() && clean.len() <= 40 {
+                        action.insert("from".into(), json!(clean));
+                    }
+                }
+                if let Some(t) = item.get("to").and_then(Value::as_str) {
+                    let clean = t.trim();
+                    if !clean.is_empty() && clean.len() <= 40 {
+                        action.insert("to".into(), json!(clean));
+                    }
+                }
                 if let Some(app) = item.get("app").and_then(Value::as_str) {
                     let clean = app.trim().to_lowercase();
                     if !clean.is_empty() && clean != "null" && clean.len() <= 80 {
@@ -1956,7 +2302,7 @@ fn validate_ui_actions(raw: Option<&Value>, seen_trace_ids: &[String]) -> Vec<Va
                 }
                 if let Some(svc) = item.get("provider").and_then(Value::as_str) {
                     let s = svc.trim().to_lowercase();
-                    if ALLOWED_SERVICES.contains(&s.as_str()) {
+                    if s.is_empty() || ALLOWED_SERVICES.contains(&s.as_str()) {
                         action.insert("provider".into(), json!(s));
                     }
                 }
@@ -1972,13 +2318,26 @@ fn validate_ui_actions(raw: Option<&Value>, seen_trace_ids: &[String]) -> Vec<Va
                         action.insert("outcome".into(), json!(out_str));
                     }
                 }
-                if let Some(status) = item.get("status").and_then(Value::as_str) {
+                if let Some(status) = item
+                    .get("event_status")
+                    .or_else(|| item.get("status"))
+                    .and_then(Value::as_str)
+                {
                     let st = status.trim().to_lowercase();
-                    if matches!(
-                        st.as_str(),
-                        "queued" | "sent" | "delivered" | "read" | "replied" | "failed"
-                    ) {
+                    if st.is_empty()
+                        || matches!(
+                            st.as_str(),
+                            "queued" | "sent" | "delivered" | "read" | "replied" | "failed"
+                        )
+                    {
                         action.insert("status".into(), json!(st));
+                        action.insert("event_status".into(), json!(st));
+                    }
+                }
+                if let Some(sec) = item.get("section").and_then(Value::as_str) {
+                    let sc = sec.trim().to_lowercase();
+                    if ALLOWED_SECTIONS.contains(&sc.as_str()) {
+                        action.insert("section".into(), json!(sc));
                     }
                 }
                 out.push(Value::Object(action));
@@ -1988,8 +2347,50 @@ fn validate_ui_actions(raw: Option<&Value>, seen_trace_ids: &[String]) -> Vec<Va
                     if Uuid::parse_str(tid).is_ok()
                         && (seen_trace_ids.is_empty() || seen_trace_ids.iter().any(|s| s == tid))
                     {
-                        out.push(json!({ "type": "OPEN_CALL_MODAL", "trace_id": tid }));
+                        let mut act = Map::new();
+                        act.insert("type".into(), json!("OPEN_CALL_MODAL"));
+                        act.insert("trace_id".into(), json!(tid));
+                        if let Some(tab) = item.get("tab").and_then(Value::as_str) {
+                            let tl = tab.trim().to_lowercase();
+                            if ALLOWED_MODAL_TABS.contains(&tl.as_str()) {
+                                act.insert("tab".into(), json!(tl));
+                            }
+                        }
+                        out.push(Value::Object(act));
                     }
+                }
+            }
+            "NAV_HISTORY" => {
+                let mut act = Map::new();
+                act.insert("type".into(), json!("NAV_HISTORY"));
+                if let Some(n) = item.get("steps_back").and_then(Value::as_i64) {
+                    act.insert("steps_back".into(), json!(n.clamp(1, 20)));
+                }
+                if let Some(lbl) = item.get("restore_label").and_then(Value::as_str) {
+                    let clean = lbl.trim();
+                    if !clean.is_empty() && clean.len() <= 80 {
+                        act.insert("restore_label".into(), json!(clean));
+                    }
+                }
+                out.push(Value::Object(act));
+            }
+            "SCROLL_TO" => {
+                let mut act = Map::new();
+                act.insert("type".into(), json!("SCROLL_TO"));
+                if let Some(dir) = item.get("direction").and_then(Value::as_str) {
+                    let dl = dir.trim().to_lowercase();
+                    if ALLOWED_DIRECTIONS.contains(&dl.as_str()) {
+                        act.insert("direction".into(), json!(dl));
+                    }
+                }
+                if let Some(target) = item.get("target").and_then(Value::as_str) {
+                    let clean = target.trim();
+                    if !clean.is_empty() && clean.len() <= 100 {
+                        act.insert("target".into(), json!(clean));
+                    }
+                }
+                if act.contains_key("direction") || act.contains_key("target") {
+                    out.push(Value::Object(act));
                 }
             }
             "CLICK_ELEMENT" | "HIGHLIGHT_ELEMENT" => {
@@ -2153,6 +2554,56 @@ mod tests {
         assert!(is_patient_query("What was the PCV for IP999001 last week?"));
         assert!(is_patient_query("Check UHID AB-12345"));
         assert!(!is_patient_query("Compare ip-report and op-report today"));
+    }
+
+    #[test]
+    fn parses_local_custom_time_range_with_ist_offset() {
+        let now = OffsetDateTime::from_unix_timestamp(1_766_295_000).unwrap();
+        let args = json!({
+            "period": "custom",
+            "from": "2026-12-20T10:00",
+            "to": "2026-12-20T17:00"
+        });
+        let (f, t, lbl) = period_bounds_for_args(now, -330, &args);
+        assert_eq!(lbl, "custom");
+        assert_eq!(f.hour(), 4);
+        assert_eq!(f.minute(), 30);
+        assert_eq!(t.hour(), 11);
+        assert_eq!(t.minute(), 31);
+    }
+
+    #[test]
+    fn validates_safe_readonly_sql_and_blocks_unsafe_queries() {
+        assert!(
+            validate_safe_readonly_sql(
+                "SELECT application_slug, count(*) FROM v_gateway_logs GROUP BY application_slug"
+            )
+            .is_ok()
+        );
+        assert!(validate_safe_readonly_sql("DELETE FROM v_gateway_logs").is_err());
+        assert!(validate_safe_readonly_sql("SELECT * FROM users").is_err());
+        assert!(validate_safe_readonly_sql("SELECT * FROM gateway_request_logs").is_err());
+        assert!(validate_safe_readonly_sql("SELECT 1; DROP TABLE users").is_err());
+        assert!(validate_safe_readonly_sql("SELECT pg_sleep(10)").is_err());
+    }
+
+    #[test]
+    fn validates_jarvis_scroll_history_and_modal_tab_actions() {
+        let tid = "11111111-1111-4111-8111-111111111111";
+        let raw = json!([
+            { "type": "SCROLL_TO", "target": "Recent gateway calls", "direction": "down" },
+            { "type": "NAV_HISTORY", "steps_back": 2, "restore_label": "webhook" },
+            { "type": "OPEN_CALL_MODAL", "trace_id": tid, "tab": "request" },
+            { "type": "SET_FILTERS", "period": "custom", "from": "2026-12-20T10:00", "to": "2026-12-20T17:00", "sent": true, "webhook": false, "event_status": "failed", "section": "calls" }
+        ]);
+        let out = validate_ui_actions(Some(&raw), &[tid.into()]);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0]["type"], "SCROLL_TO");
+        assert_eq!(out[1]["steps_back"], 2);
+        assert_eq!(out[2]["tab"], "request");
+        assert_eq!(out[3]["from"], "2026-12-20T10:00");
+        assert_eq!(out[3]["event_status"], "failed");
+        assert_eq!(out[3]["section"], "calls");
     }
 
     #[test]

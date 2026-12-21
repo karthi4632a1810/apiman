@@ -330,12 +330,14 @@ export function CallButton({
 export function CallDialog({
   row: r,
   close,
+  initialTab = "overview",
 }: {
   row: RequestLogItem;
   close: () => void;
+  initialTab?: DialogTab;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState<DialogTab>("overview");
+  const [tab, setTab] = useState<DialogTab>(initialTab);
   useEffect(() => {
     const el = ref.current!;
     el.showModal();

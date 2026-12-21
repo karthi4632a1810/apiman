@@ -25,6 +25,7 @@ test("parseUiActions keeps only whitelisted routes, themes, filters, and UUID tr
       webhook: false,
       outcome: "failed",
       status: "failed",
+      event_status: "failed",
     },
     { type: "OPEN_CALL_MODAL", trace_id: validTrace },
     { type: "OPEN_CALL_MODAL", trace_id: "not-a-uuid" },
@@ -42,6 +43,7 @@ test("parseUiActions keeps only whitelisted routes, themes, filters, and UUID tr
       webhook: false,
       outcome: "failed",
       status: "failed",
+      event_status: "failed",
     },
     { type: "OPEN_CALL_MODAL", trace_id: validTrace },
   ]);
@@ -83,6 +85,45 @@ test("parseUiActions blocks destructive clicks and validates GENERATE_REPORT", (
     assert.deepEqual(actions[2].theme, { primary: "#4f46e5" });
     assert.equal(actions[2].columns[1].formula, "AVG(success_calls, failed_calls)");
   }
+
+  const jarvisActions = parseUiActions([
+    { type: "SCROLL_TO", target: "Recent gateway calls", direction: "down" },
+    { type: "NAV_HISTORY", steps_back: 2, restore_label: "webhook" },
+    {
+      type: "OPEN_CALL_MODAL",
+      trace_id: "11111111-1111-4111-8111-111111111111",
+      tab: "response",
+    },
+    {
+      type: "SET_FILTERS",
+      period: "custom",
+      from: "2026-12-20T10:00",
+      to: "2026-12-20T17:00",
+      app: "ip-report",
+      provider: "wati",
+      sent: true,
+      webhook: false,
+      event_status: "failed",
+      section: "calls",
+    },
+  ]);
+  assert.equal(jarvisActions.length, 4);
+  assert.deepEqual(jarvisActions[0], {
+    type: "SCROLL_TO",
+    target: "Recent gateway calls",
+    direction: "down",
+  });
+  assert.deepEqual(jarvisActions[1], {
+    type: "NAV_HISTORY",
+    steps_back: 2,
+    restore_label: "webhook",
+  });
+  assert.deepEqual(jarvisActions[2], {
+    type: "OPEN_CALL_MODAL",
+    trace_id: "11111111-1111-4111-8111-111111111111",
+    tab: "response",
+  });
+  assert.equal(jarvisActions[3].type, "SET_FILTERS");
 });
 
 test("parseCopilotResponse handles full contract and clamps captions_summary", () => {

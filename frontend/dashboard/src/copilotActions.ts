@@ -18,20 +18,38 @@ export type CopilotToolCall = {
   args: Record<string, unknown>;
 };
 
+export type DialogTab = "overview" | "request" | "response" | "metadata";
+export type DetailSection = "trend" | "breakdown" | "calls";
+
+export type FocusState = {
+  app?: string;
+  provider?: string;
+  trace_id?: string;
+  date_range?: string;
+  template?: string;
+  error_code?: string;
+};
+
 export type UiAction =
   | { type: "NAVIGATE"; route: string }
   | { type: "SET_SERVICE_THEME"; service: string }
   | {
       type: "SET_FILTERS";
-      period?: Period;
+      period?: Period | "custom";
+      from?: string;
+      to?: string;
       app?: string;
       provider?: string;
       sent?: boolean;
       webhook?: boolean;
       outcome?: "all" | "success" | "failed";
       status?: string;
+      event_status?: string;
+      section?: DetailSection;
     }
-  | { type: "OPEN_CALL_MODAL"; trace_id: string }
+  | { type: "OPEN_CALL_MODAL"; trace_id: string; tab?: DialogTab }
+  | { type: "NAV_HISTORY"; steps_back?: number; restore_label?: string }
+  | { type: "SCROLL_TO"; target?: string; direction?: "up" | "down" | "top" | "bottom" }
   | { type: "CLICK_ELEMENT"; label: string }
   | { type: "HIGHLIGHT_ELEMENT"; label: string }
   | ({ type: "GENERATE_REPORT" } & ReportSpec)
@@ -41,6 +59,7 @@ export type CopilotResponse = {
   thoughtSummary: string;
   toolCalls: CopilotToolCall[];
   uiActions: UiAction[];
+  focusUpdates?: FocusState;
   reply: string;
   captionsSummary: string;
   routeToPatientSearch: boolean;
@@ -61,7 +80,19 @@ const ALLOWED_SCREENS = new Set([
 ]);
 
 const ALLOWED_SERVICES = new Set(["wati", "gemini", "groq", "openrouter", "sarvam"]);
-const ALLOWED_PERIODS = new Set<Period>(["today", "yesterday", "week", "day", "lastMonth"]);
+const ALLOWED_PERIODS = new Set<Period>([
+  "today",
+  "yesterday",
+  "week",
+  "day",
+  "lastMonth",
+  "month",
+  "year",
+  "24h",
+]);
+const ALLOWED_TABS = new Set<DialogTab>(["overview", "request", "response", "metadata"]);
+const ALLOWED_SECTIONS = new Set<DetailSection>(["trend", "breakdown", "calls"]);
+const ALLOWED_DIRECTIONS = new Set(["up", "down", "top", "bottom"]);
 const ALLOWED_OUTCOMES = new Set<"all" | "success" | "failed">(["all", "success", "failed"]);
 const ALLOWED_STATUSES = new Set(["queued", "sent", "delivered", "read", "replied", "failed"]);
 const ALLOWED_FORMATS = new Set<ReportFormat>(["excel", "pdf", "csv", "json"]);
@@ -209,16 +240,19 @@ export function parseUiActions(raw: unknown): UiAction[] {
       }
       case "SET_FILTERS": {
         const action: Extract<UiAction, { type: "SET_FILTERS" }> = { type: "SET_FILTERS" };
-        if (typeof o.period === "string" && ALLOWED_PERIODS.has(o.period as Period)) {
-          action.period = o.period as Period;
+        if (typeof o.period === "string") {
+          if (o.period === "custom") action.period = "custom";
+          else if (ALLOWED_PERIODS.has(o.period as Period)) action.period = o.period as Period;
         }
+        if (typeof o.from === "string" && o.from.trim().length <= 40) action.from = o.from.trim();
+        if (typeof o.to === "string" && o.to.trim().length <= 40) action.to = o.to.trim();
         if (typeof o.app === "string") {
           const clean = o.app.trim().toLowerCase();
           if (clean && clean !== "null" && clean.length <= 80) action.app = clean;
         }
         if (typeof o.provider === "string") {
           const svc = o.provider.trim().toLowerCase();
-          if (ALLOWED_SERVICES.has(svc)) action.provider = svc;
+          if (svc === "" || ALLOWED_SERVICES.has(svc)) action.provider = svc;
         }
         if (typeof o.sent === "boolean") action.sent = o.sent;
         if (typeof o.webhook === "boolean") action.webhook = o.webhook;
@@ -228,17 +262,56 @@ export function parseUiActions(raw: unknown): UiAction[] {
             action.outcome = outVal as "all" | "success" | "failed";
           }
         }
-        if (typeof o.status === "string") {
-          const st = o.status.trim().toLowerCase();
-          if (ALLOWED_STATUSES.has(st)) action.status = st;
+        const statusRaw = typeof o.event_status === "string" ? o.event_status : o.status;
+        if (typeof statusRaw === "string") {
+          const st = statusRaw.trim().toLowerCase();
+          if (st === "" || ALLOWED_STATUSES.has(st)) {
+            action.status = st;
+            action.event_status = st;
+          }
+        }
+        if (typeof o.section === "string" && ALLOWED_SECTIONS.has(o.section as DetailSection)) {
+          action.section = o.section as DetailSection;
         }
         out.push(action);
         break;
       }
       case "OPEN_CALL_MODAL": {
         if (typeof o.trace_id === "string" && UUID_RE.test(o.trace_id.trim())) {
-          out.push({ type: "OPEN_CALL_MODAL", trace_id: o.trace_id.trim() });
+          const act: Extract<UiAction, { type: "OPEN_CALL_MODAL" }> = {
+            type: "OPEN_CALL_MODAL",
+            trace_id: o.trace_id.trim(),
+          };
+          if (typeof o.tab === "string" && ALLOWED_TABS.has(o.tab.trim().toLowerCase() as DialogTab)) {
+            act.tab = o.tab.trim().toLowerCase() as DialogTab;
+          }
+          out.push(act);
         }
+        break;
+      }
+      case "NAV_HISTORY": {
+        const act: Extract<UiAction, { type: "NAV_HISTORY" }> = { type: "NAV_HISTORY" };
+        if (typeof o.steps_back === "number" && Number.isFinite(o.steps_back)) {
+          act.steps_back = Math.max(1, Math.min(20, Math.trunc(o.steps_back)));
+        }
+        if (typeof o.restore_label === "string" && o.restore_label.trim()) {
+          act.restore_label = clampString(o.restore_label, 80);
+        }
+        out.push(act);
+        break;
+      }
+      case "SCROLL_TO": {
+        const act: Extract<UiAction, { type: "SCROLL_TO" }> = { type: "SCROLL_TO" };
+        if (typeof o.direction === "string") {
+          const dir = o.direction.trim().toLowerCase();
+          if (ALLOWED_DIRECTIONS.has(dir)) {
+            act.direction = dir as "up" | "down" | "top" | "bottom";
+          }
+        }
+        if (typeof o.target === "string" && o.target.trim()) {
+          act.target = clampString(o.target, 100);
+        }
+        if (act.direction || act.target) out.push(act);
         break;
       }
       case "CLICK_ELEMENT": {
@@ -309,10 +382,21 @@ export function parseCopilotResponse(raw: unknown): CopilotResponse | undefined 
       ? o.captions_summary.trim()
       : replyRaw;
 
+  let focusUpdates: FocusState | undefined;
+  if (o.focus_updates && typeof o.focus_updates === "object" && !Array.isArray(o.focus_updates)) {
+    const f = o.focus_updates as Record<string, unknown>;
+    const next: FocusState = {};
+    for (const k of ["app", "provider", "trace_id", "date_range", "template", "error_code"] as const) {
+      if (typeof f[k] === "string" && f[k].trim()) next[k] = clampString(f[k], 120);
+    }
+    if (Object.keys(next).length) focusUpdates = next;
+  }
+
   return {
     thoughtSummary: typeof o.thought_summary === "string" ? o.thought_summary.trim() : "",
     toolCalls,
     uiActions: parseUiActions(o.ui_actions),
+    focusUpdates,
     reply: replyRaw,
     captionsSummary: clampCaptions(captionsRaw, 180),
     routeToPatientSearch: o.route_to_patient_search === true,

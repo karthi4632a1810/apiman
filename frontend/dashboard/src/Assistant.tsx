@@ -10,8 +10,11 @@ import {
   resolveWatiChannel,
   routeToScreen,
   type CopilotToolCall,
+  type DialogTab,
+  type FocusState,
   type UiAction,
 } from "./copilotActions";
+import { parseFromToWindow, parseNaturalTimeRange } from "./naturalTime";
 import {
   downloadCustomReport,
   evaluateReport,
@@ -159,6 +162,8 @@ export function Assistant({
   const [pace, setPace] = useState(1);
   const [captionText, setCaptionText] = useState("");
   const [modalCall, setModalCall] = useState<RequestLogItem | null>(null);
+  const [modalCallTab, setModalCallTab] = useState<DialogTab>("overview");
+  const focusRef = useRef<FocusState>({});
   const [copilotTrace, setCopilotTrace] = useState<{
     thought: string;
     tools: CopilotToolCall[];
@@ -607,6 +612,11 @@ export function Assistant({
               question: q,
               screen,
               timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+              tz_offset_minutes: new Date().getTimezoneOffset(),
+              focus: Object.entries(focusRef.current)
+                .filter(([, v]) => !!v)
+                .map(([k, v]) => `${k}=${v}`)
+                .join(", "),
               context: history
                 .slice(-5)
                 .map((v) =>
@@ -632,6 +642,9 @@ export function Assistant({
           check();
           const copilot = parseCopilotResponse(rawJson);
           if (copilot) {
+            if (copilot.focusUpdates) {
+              focusRef.current = { ...focusRef.current, ...copilot.focusUpdates };
+            }
             if (copilot.routeToPatientSearch) {
               setCopilotTrace(null);
               if (permitted) {
@@ -646,7 +659,8 @@ export function Assistant({
                   ? { thought: copilot.thoughtSummary, tools: copilot.toolCalls }
                   : null,
               );
-              let activePeriod: Period = copilot.period ?? "today";
+              let activePeriod: Period | "custom" = copilot.period ?? "today";
+              let activeRange = preset(copilot.period ?? "today");
               for (const action of copilot.uiActions) {
                 await applyUiAction(action);
               }
@@ -675,10 +689,38 @@ export function Assistant({
                   }
                   return;
                 }
+                if (action.type === "NAV_HISTORY") {
+                  const synthetic = action.restore_label
+                    ? `back to ${action.restore_label}`
+                    : `back ${action.steps_back ?? 1} steps`;
+                  const idx = previousIndex(history, synthetic);
+                  if (idx >= 0 && history[idx]) {
+                    await restore(history[idx]);
+                    if (!action.restore_label) history.splice(idx + 1);
+                  }
+                  return;
+                }
+                if (action.type === "SCROLL_TO") {
+                  await performScroll(action.target, action.direction, check);
+                  return;
+                }
                 if (action.type === "SET_FILTERS") {
-                  const nextPeriod = action.period ?? activePeriod;
+                  const customWin =
+                    action.from && action.to
+                      ? parseFromToWindow(action.from, action.to)
+                      : null;
+                  const nextPeriod: Period | "custom" = customWin
+                    ? "custom"
+                    : action.period === "custom"
+                      ? activePeriod
+                      : (action.period ?? activePeriod);
+                  const nextRange = customWin
+                    ? customWin.range
+                    : nextPeriod === "custom"
+                      ? activeRange
+                      : preset(nextPeriod);
                   activePeriod = nextPeriod;
-                  const nextRange = preset(nextPeriod);
+                  activeRange = nextRange;
                   const appSelect = document.querySelector<HTMLSelectElement>(
                     root + ' [aria-label="Filter application"]',
                   );
@@ -705,20 +747,30 @@ export function Assistant({
                         applicationId: matchedAppId,
                         providerSlug: nextProvider,
                         watiChannel,
+                        watiSent: action.sent,
+                        watiWebhook: action.webhook,
                         outcome: nextOutcome,
-                        statusFilter: action.status ?? "",
+                        statusFilter: action.event_status ?? action.status ?? "",
+                        section: action.section,
                       },
                     }),
                   );
+                  if (action.app) focusRef.current.app = action.app;
                   if (nextProvider) {
+                    focusRef.current.provider = nextProvider;
                     window.dispatchEvent(
                       new CustomEvent("apiman-theme", { detail: { service: nextProvider } }),
                     );
                   }
+                  if (action.from && action.to) {
+                    focusRef.current.date_range = `${action.from} to ${action.to}`;
+                  } else if (action.period) {
+                    focusRef.current.date_range = action.period;
+                  }
                   return;
                 }
                 if (action.type === "OPEN_CALL_MODAL") {
-                  const range = preset(activePeriod);
+                  const range = activeRange;
                   const res = await fetchAnalyticsRequests(org.organizationId, {
                     range,
                     limit: 100,
@@ -726,7 +778,11 @@ export function Assistant({
                   check();
                   if (res.ok) {
                     const hit = res.data.find((row) => row.requestId === action.trace_id);
-                    if (hit) setModalCall(hit);
+                    if (hit) {
+                      setModalCallTab(action.tab ?? "overview");
+                      setModalCall(hit);
+                      focusRef.current.trace_id = action.trace_id;
+                    }
                   }
                   return;
                 }
@@ -740,7 +796,7 @@ export function Assistant({
                     target.textContent ?? "",
                   ].join(" ");
                   if (!isSafeClickLabel(elLabel)) return;
-                  target.scrollIntoView({ block: "center", behavior: "instant" });
+                  target.scrollIntoView({ block: "center", behavior: "smooth" });
                   const rect = target.getBoundingClientRect();
                   move({
                     left: rect.left + rect.width / 2,
@@ -779,56 +835,6 @@ export function Assistant({
                   }
                 }
               }
-              async function findSafeElement(
-                rawLabel: string,
-                checkFn: () => void,
-              ): Promise<HTMLElement | null> {
-                const needle = rawLabel.trim().toLowerCase();
-                if (!needle || !isSafeClickLabel(needle)) return null;
-                const candidateSelector =
-                  'button, a, [role="tab"], [role="button"], summary';
-                for (let attempt = 0; attempt < 10; attempt++) {
-                  checkFn();
-                  const scopes = [
-                    document.querySelector(visiblePane),
-                    document.querySelector("header"),
-                    document.querySelector(
-                      '.workspace-nav[aria-label="Control plane sections"]',
-                    ),
-                    document.querySelector("main"),
-                  ].filter((s): s is Element => !!s);
-                  let exact: HTMLElement | null = null;
-                  let partial: HTMLElement | null = null;
-                  let partialLen = Infinity;
-                  for (const scopeEl of scopes) {
-                    for (const el of scopeEl.querySelectorAll<HTMLElement>(
-                      candidateSelector,
-                    )) {
-                      if (el.closest(".apiman-guide")) continue;
-                      const rect = el.getBoundingClientRect();
-                      if (rect.width === 0 || rect.height === 0) continue;
-                      if ((el as HTMLButtonElement).disabled) continue;
-                      const aria = (el.getAttribute("aria-label") ?? "").trim().toLowerCase();
-                      const titleAttr = (el.getAttribute("title") ?? "").trim().toLowerCase();
-                      const txt = (el.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-                      if (!isSafeClickLabel(aria || txt || titleAttr)) continue;
-                      if (txt === needle || aria === needle || titleAttr === needle) {
-                        exact = el;
-                        break;
-                      }
-                      const combined = `${txt} ${aria} ${titleAttr}`;
-                      if (combined.includes(needle) && txt.length < partialLen) {
-                        partial = el;
-                        partialLen = txt.length;
-                      }
-                    }
-                    if (exact) break;
-                  }
-                  if (exact || partial) return exact ?? partial;
-                  await wait(70);
-                }
-                return null;
-              }
             }
             plan = {
               answer: copilot.reply,
@@ -841,6 +847,151 @@ export function Assistant({
         }
       }
       check();
+
+      // Local-mode direct UI actions: scroll, click, highlight
+      async function performScroll(
+        rawTarget: string | undefined,
+        direction: "up" | "down" | "top" | "bottom" | undefined,
+        checkFn: () => void,
+      ): Promise<boolean> {
+        checkFn();
+        if (direction === "top" || (!rawTarget && direction === undefined)) {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return true;
+        }
+        if (direction === "bottom") {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+          return true;
+        }
+        if (direction === "up" && !rawTarget) {
+          window.scrollBy({ top: -Math.round(window.innerHeight * 0.72), behavior: "smooth" });
+          return true;
+        }
+        if (direction === "down" && !rawTarget) {
+          window.scrollBy({ top: Math.round(window.innerHeight * 0.72), behavior: "smooth" });
+          return true;
+        }
+        const needle = (rawTarget ?? "").trim().toLowerCase();
+        if (!needle) return false;
+        const pane = document.querySelector(visiblePane) ?? document.querySelector("main") ?? document.body;
+        const candidates = Array.from(
+          pane.querySelectorAll<HTMLElement>("h1, h2, h3, h4, section, table, tr, button, label, [aria-label]"),
+        ).filter((el) => !el.closest(".apiman-guide") && el.getBoundingClientRect().height > 0);
+        const match = candidates
+          .map((el) => ({
+            el,
+            text: `${el.getAttribute("aria-label") ?? ""} ${el.textContent ?? ""}`.replace(/\s+/g, " ").trim().toLowerCase(),
+          }))
+          .filter((c) => c.text.includes(needle))
+          .sort((a, b) => a.text.length - b.text.length)[0]?.el;
+        if (!match) return false;
+        match.scrollIntoView({ block: "center", behavior: "smooth" });
+        await wait(240);
+        checkFn();
+        const rect = match.getBoundingClientRect();
+        move({ left: rect.left + Math.min(rect.width / 2, 180), top: rect.top + rect.height / 2 });
+        match.animate?.(
+          [
+            { outline: "3px solid var(--teal)" },
+            { outline: "3px solid transparent" },
+          ],
+          900,
+        );
+        await delay(300);
+        return true;
+      }
+
+      async function findSafeElement(
+        rawLabel: string,
+        checkFn: () => void,
+      ): Promise<HTMLElement | null> {
+        const needle = rawLabel.trim().toLowerCase();
+        if (!needle || !isSafeClickLabel(needle)) return null;
+        const candidateSelector =
+          'button, a, [role="tab"], [role="button"], summary, label:has(input[type="checkbox"]), input[type="checkbox"], select';
+        for (let attempt = 0; attempt < 10; attempt++) {
+          checkFn();
+          const scopes = [
+            document.querySelector(visiblePane),
+            document.querySelector("header"),
+            document.querySelector('.workspace-nav[aria-label="Control plane sections"]'),
+            document.querySelector("main"),
+          ].filter((s): s is Element => !!s);
+          let exact: HTMLElement | null = null;
+          let partial: HTMLElement | null = null;
+          let partialLen = Infinity;
+          for (const scopeEl of scopes) {
+            for (const el of scopeEl.querySelectorAll<HTMLElement>(candidateSelector)) {
+              if (el.closest(".apiman-guide")) continue;
+              const rect = el.getBoundingClientRect();
+              if (rect.width === 0 || rect.height === 0) continue;
+              if ((el as HTMLButtonElement).disabled) continue;
+              const aria = (el.getAttribute("aria-label") ?? "").trim().toLowerCase();
+              const titleAttr = (el.getAttribute("title") ?? "").trim().toLowerCase();
+              const txt = (el.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+              if (!isSafeClickLabel(aria || txt || titleAttr)) continue;
+              if (txt === needle || aria === needle || titleAttr === needle) {
+                exact = el;
+                break;
+              }
+              const combined = `${txt} ${aria} ${titleAttr}`;
+              if (combined.includes(needle) && txt.length < partialLen) {
+                partial = el;
+                partialLen = txt.length;
+              }
+            }
+            if (exact) break;
+          }
+          if (exact || partial) return exact ?? partial;
+          await wait(70);
+        }
+        return null;
+      }
+
+      if (!cloud && !modelQuestion && !localSearch && !files.length) {
+        const scrollMatch = q.match(/^\s*scroll(?:\s+to)?\s+(.+)$/i);
+        if (scrollMatch) {
+          const arg = scrollMatch[1].trim().toLowerCase();
+          const dir =
+            arg === "top" || arg === "up" || arg === "bottom" || arg === "down"
+              ? arg
+              : undefined;
+          const ok = await performScroll(dir ? undefined : arg, dir, check);
+          say(
+            ok
+              ? dir
+                ? `Scrolled ${dir}.`
+                : `Scrolled right to ${scrollMatch[1].trim()}.`
+              : `I couldn't find "${scrollMatch[1].trim()}" on this screen.`,
+          );
+          return;
+        }
+        const clickMatch = q.match(/^\s*(click|highlight|focus)\s+(?:on\s+|the\s+)?(.+)$/i);
+        if (clickMatch) {
+          const verb = clickMatch[1].toLowerCase();
+          const label = clickMatch[2].trim();
+          if (!isSafeClickLabel(label)) {
+            say("I won't click destructive or credential-changing actions for safety.");
+            return;
+          }
+          const el = await findSafeElement(label, check);
+          if (!el) {
+            say(`I couldn't find a visible "${label}" control on this screen.`);
+            return;
+          }
+          el.scrollIntoView({ block: "center", behavior: "smooth" });
+          const rect = el.getBoundingClientRect();
+          move({ left: rect.left + rect.width / 2, top: rect.top + rect.height / 2 });
+          await delay(380);
+          el.animate?.(
+            [{ outline: "3px solid var(--teal)" }, { outline: "3px solid transparent" }],
+            750,
+          );
+          if (verb === "click") el.click();
+          say(verb === "click" ? `Clicked ${label}.` : `Highlighted ${label}.`);
+          return;
+        }
+      }
       const prefix =
         cloud && !localSearch && !files.length && !plan.answer
           ? "I couldn't reach the cloud model just now, so I checked your dashboard directly. "
@@ -859,10 +1010,13 @@ export function Assistant({
         : (providerSlugs.find((p) => lower.includes(p)) ??
           providerSlugs.find((p) => p === plan.provider) ??
           (followUp || modelQuestion ? last?.providerSlug : undefined));
+      const naturalWindow = parseNaturalTimeRange(q, new Date());
       const analytics =
-        modelQuestion || followUp ||
+        modelQuestion ||
+        followUp ||
         providerSlug ||
         localSearch ||
+        !!naturalWindow ||
         /report|calls?|status|usage|failed|traffic|today|yesterday|analytics|last month/i.test(
           q,
         );
@@ -887,36 +1041,36 @@ export function Assistant({
         say(prefix + (plan.answer || screens[target]));
         return;
       }
-      const period = /today/i.test(q)
-        ? "today"
-        : /last month/i.test(q)
-          ? "lastMonth"
-          : /yesterday/i.test(q)
-            ? "yesterday"
-            : /7 days|week/i.test(q)
-              ? "week"
-              : /30 days/i.test(q)
-                ? "day"
-                : Object.hasOwn(periods, plan.period)
-                  ? periods[plan.period]
-                  : (takeThere || followUp) && last && last.period !== "custom"
-                    ? last.period
-                    : "today";
+      const period: Period | "custom" = naturalWindow
+        ? naturalWindow.period
+        : Object.hasOwn(periods, plan.period)
+          ? periods[plan.period]
+          : (takeThere || followUp) && last && last.period !== "custom"
+            ? last.period
+            : "today";
+      const targetRange = naturalWindow
+        ? naturalWindow.range
+        : preset(period === "custom" ? "today" : period);
       const outcome =
         /fail|error/i.test(q) || plan.outcome === "failed"
           ? "failed"
           : /succeed|success/i.test(q) || plan.outcome === "success"
             ? "success"
             : "all";
+      const explicitOnlySent = /\bonly\s+sent\b|\bwithout\s+web\s*hook|\buncheck\s+web\s*hook/i.test(q);
+      const explicitOnlyWebhook = /\bonly\s+web\s*hook|\bwithout\s+sent|\buncheck\s+sent/i.test(q);
+      const explicitBoth = /\bboth\b|\bsent\s+(?:and|&|\+)\s*web\s*hook/i.test(q);
       const watiChannel =
         providerSlug === "wati"
-          ? webhook
-            ? "webhook"
-            : localSearch || /sent|message/i.test(q)
-              ? "sent"
-              : followUp && last?.watiChannel
-                ? last.watiChannel
-                : "sent_webhook"
+          ? explicitBoth
+            ? "sent_webhook"
+            : explicitOnlyWebhook || (webhook && !/\bsent\b/i.test(q))
+              ? "webhook"
+              : explicitOnlySent || localSearch || (/\bsent|message\b/i.test(q) && !webhook)
+                ? "sent"
+                : followUp && last?.watiChannel
+                  ? last.watiChannel
+                  : "sent_webhook"
           : undefined;
       const app = document.querySelector<HTMLSelectElement>(
         root + ' [aria-label="Filter application"]',
@@ -928,6 +1082,7 @@ export function Assistant({
               o.value &&
               o.text.length > 2 &&
               (lower.includes(o.text.toLowerCase()) ||
+                lower.includes(o.text.toLowerCase().replace(/\s+/g, "-")) ||
                 (webhook &&
                   o.text.toLowerCase() === "apiman" &&
                   !/all app/i.test(q))),
@@ -941,7 +1096,11 @@ export function Assistant({
         (followUp && !/all app/i.test(q) && !webhook
           ? last?.applicationId
           : undefined);
-      await point(root + ' [data-period="' + period + '"]', true);
+      if (period !== "custom") {
+        await point(root + ' [data-period="' + period + '"]', true);
+      } else {
+        await point(root + " .traffic-toolbar");
+      }
       async function choose(label: string, value: string) {
         const selector = root + ' [aria-label="' + label + '"]';
         const el = document.querySelector<HTMLSelectElement>(selector);
@@ -969,7 +1128,7 @@ export function Assistant({
       const filters = {
         providerSlug,
         applicationId,
-        range: preset(period),
+        range: targetRange,
         outcome: watiChannel === "webhook" ? "all" : outcome,
         statusFilter:
           watiChannel === "webhook"
@@ -983,6 +1142,11 @@ export function Assistant({
       window.dispatchEvent(
         new CustomEvent("apiman-filter", { detail: { ...filters, period } }),
       );
+      if (providerSlug) {
+        window.dispatchEvent(
+          new CustomEvent("apiman-theme", { detail: { service: providerSlug } }),
+        );
+      }
       const summary =
         localSearch && watiChannel !== "webhook"
           ? undefined
@@ -1062,8 +1226,12 @@ export function Assistant({
       setRows(found);
       say(
         prefix +
+          (naturalWindow && period === "custom" ? `Window: ${naturalWindow.label}. ` : "") +
           (summary?.ok
             ? summaryAnswer(summary.data, outcome) +
+              (providerSlug === "wati"
+                ? ` WATI delivery: ${summary.data.watiDelivery.delivered} delivered, ${summary.data.watiDelivery.read} read, ${summary.data.watiDelivery.failed} delivery failed, ${summary.data.watiDelivery.webhookEvents} webhook events.`
+                : "") +
               (partial
                 ? " That only covers the latest 1,000 calls."
                 : "")
@@ -1122,7 +1290,11 @@ export function Assistant({
       )}
       {modalCall &&
         createPortal(
-          <CallDialog row={modalCall} close={() => setModalCall(null)} />,
+          <CallDialog
+            row={modalCall}
+            initialTab={modalCallTab}
+            close={() => setModalCall(null)}
+          />,
           document.body,
         )}
       {!open && tips.bubble && (
@@ -1193,6 +1365,7 @@ export function Assistant({
                         setAnswer("");
                         setCustomReport(null);
                         setCopilotTrace(null);
+                        focusRef.current = {};
                         setEngaged(false);
                         void memory.clear();
                       }}
@@ -1667,7 +1840,7 @@ export function Assistant({
               spellCheck={false}
               value={question}
               onChange={(e) => ask(e.target.value)}
-              maxLength={1000}
+              maxLength={3000}
             />
             <button disabled={busy} aria-label="Send question" className="guide-send">
               <Send size={17} />
