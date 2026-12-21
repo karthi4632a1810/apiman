@@ -229,6 +229,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --
   "captions_summary": "<=180-char plain-text summary for top-right Captions/Voice."
 }
 ```
+- **Explicit knowledge source tagging (`knowledge_sources`):** Every tool result and response is tagged with its owning source — **`apiman`** (APIMAN gateway traffic, WATI status for `ip-report` or any other app, AI providers, errors, webhooks, rate limits, audit logs), **`app:<slug>`** (connected application internal data such as `app:ip-report` discharge counts/PDFs/portal health), or **`web`** (external URL/search results). The dashboard renders color-coded source badges (`APIMAN`, `<slug> app`, `Web`) right on each response trace.
 - **Local mode time-range & UI control:** Even when **Local only mode** (Shield) is active, the assistant parses exact natural time ranges (`"yesterday morning 10am to 5pm"`, `"last 3 hours"`, `"Dec 20 9:30am to 1:15pm"`), explicit `SENT`/`WEBHOOK` toggles, `scroll to <element>` / `scroll up/down/top/bottom`, and safe `click` / `highlight <label>` commands.
 
 ### Custom Report Formats & Safe Formula Engine

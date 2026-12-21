@@ -130,6 +130,7 @@ test("parseCopilotResponse handles full contract and clamps captions_summary", (
   const parsed = parseCopilotResponse({
     thought_summary: "Checked WATI logs and webhooks.",
     tool_calls: [{ tool: "query_analytics_postgres", args: { period: "today" } }],
+    knowledge_sources: ["apiman", "app:ip-report", "apiman"],
     ui_actions: [{ type: "NAVIGATE", route: "/analytics" }],
     reply: "I found 3 failed WATI sends today — all hit 403 on the media URL.",
     captions_summary: "x".repeat(220),
@@ -138,6 +139,7 @@ test("parseCopilotResponse handles full contract and clamps captions_summary", (
   assert.ok(parsed);
   assert.equal(parsed.thoughtSummary, "Checked WATI logs and webhooks.");
   assert.equal(parsed.toolCalls.length, 1);
+  assert.deepEqual(parsed.knowledgeSources, ["apiman", "app:ip-report"]);
   assert.equal(parsed.uiActions.length, 1);
   assert.equal(parsed.captionsSummary.length, 180);
   assert.ok(parsed.captionsSummary.endsWith("…"));

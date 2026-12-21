@@ -174,6 +174,7 @@ export function Assistant({
   const [copilotTrace, setCopilotTrace] = useState<{
     thought: string;
     tools: CopilotToolCall[];
+    sources: string[];
   } | null>(null);
   const [customReport, setCustomReport] = useState<ReportSpec | null>(null);
   const visibleScope = scope(guide.current);
@@ -653,15 +654,25 @@ export function Assistant({
             return;
           }
           if (appCall.mode === "health") {
+            setCopilotTrace({
+              thought: `Checked ${appCall.app} application health directly (not APIMAN gateway logs).`,
+              tools: [{ tool: "query_connected_app", args: { app: appCall.app, mode: "health" } }],
+              sources: [`app:${appCall.app}`],
+            });
             say(
               appRes.ok
-                ? `${appCall.app} is online and healthy (HTTP ${appRes.http_status ?? 200}, ${appRes.latency_ms ?? 0} ms).`
-                : `${appCall.app} health check returned ${appRes.http_status ? `HTTP ${appRes.http_status}` : appRes.error || "unreachable"}.`,
+                ? `[${appCall.app} app] Online and healthy (HTTP ${appRes.http_status ?? 200}, ${appRes.latency_ms ?? 0} ms).`
+                : `[${appCall.app} app] Health check returned ${appRes.http_status ? `HTTP ${appRes.http_status}` : appRes.error || "unreachable"}.`,
             );
             return;
           }
           if (appRes.ok && appRes.reply) {
-            say(appRes.reply);
+            setCopilotTrace({
+              thought: `Read directly from the ${appCall.app} application API.`,
+              tools: [{ tool: "query_connected_app", args: { app: appCall.app, mode: "assistant" } }],
+              sources: [`app:${appCall.app}`],
+            });
+            say(`[${appCall.app} app] ${appRes.reply}`);
             return;
           }
           say(
@@ -729,8 +740,14 @@ export function Assistant({
             }
             if (copilot.toolCalls.length > 0 || copilot.uiActions.length > 0) {
               setCopilotTrace(
-                copilot.toolCalls.length > 0 || copilot.thoughtSummary
-                  ? { thought: copilot.thoughtSummary, tools: copilot.toolCalls }
+                copilot.toolCalls.length > 0 ||
+                  copilot.thoughtSummary ||
+                  copilot.knowledgeSources.length > 0
+                  ? {
+                      thought: copilot.thoughtSummary,
+                      tools: copilot.toolCalls,
+                      sources: copilot.knowledgeSources,
+                    }
                   : null,
               );
               let activePeriod: Period | "custom" = copilot.period ?? "today";
@@ -1298,6 +1315,11 @@ export function Assistant({
             : ' [aria-label="Filter outcome"]'),
       );
       setRows(found);
+      setCopilotTrace({
+        thought: "Read from APIMAN gateway logs and analytics (platform knowledge).",
+        tools: [],
+        sources: ["apiman"],
+      });
       say(
         prefix +
           (naturalWindow && period === "custom" ? `Window: ${naturalWindow.label}. ` : "") +
@@ -1655,24 +1677,56 @@ export function Assistant({
                     ))}
                   </div>
                 )}
-                {!busy && copilotTrace && (copilotTrace.tools.length > 0 || copilotTrace.thought) && (
-                  <details className="copilot-trace">
-                    <summary>
-                      Investigated {copilotTrace.tools.length || 1} live{" "}
-                      {copilotTrace.tools.length === 1 ? "query" : "queries"}
-                    </summary>
-                    {copilotTrace.thought && <p>{copilotTrace.thought}</p>}
-                    {copilotTrace.tools.length > 0 && (
-                      <ul>
-                        {copilotTrace.tools.map((tc, idx) => (
-                          <li key={`${tc.tool}-${idx}`}>
-                            <code>{tc.tool}</code>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </details>
-                )}
+                {!busy &&
+                  copilotTrace &&
+                  (copilotTrace.tools.length > 0 ||
+                    copilotTrace.thought ||
+                    copilotTrace.sources.length > 0) && (
+                    <details className="copilot-trace">
+                      <summary>
+                        <span>
+                          {copilotTrace.tools.length > 0
+                            ? `Investigated ${copilotTrace.tools.length} live ${copilotTrace.tools.length === 1 ? "query" : "queries"}`
+                            : "Knowledge source"}
+                        </span>
+                        {copilotTrace.sources.length > 0 && (
+                          <span className="copilot-source-badges">
+                            {copilotTrace.sources.map((src) => {
+                              const kind = src.startsWith("app:")
+                                ? "app"
+                                : src === "web"
+                                  ? "web"
+                                  : "apiman";
+                              const label = src.startsWith("app:")
+                                ? `${src.slice(4)} app`
+                                : src === "web"
+                                  ? "Web"
+                                  : "APIMAN";
+                              return (
+                                <span
+                                  key={src}
+                                  className="copilot-source-badge"
+                                  data-source={kind}
+                                >
+                                  {label}
+                                </span>
+                              );
+                            })}
+                          </span>
+                        )}
+                      </summary>
+                      {copilotTrace.thought && <p>{copilotTrace.thought}</p>}
+                      {copilotTrace.tools.length > 0 && (
+                        <ul>
+                          {copilotTrace.tools.map((tc, idx) => (
+                            <li key={`${tc.tool}-${idx}`}>
+                              <code>{tc.tool}</code>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </details>
+                  )}
                 {!busy && customReport && (() => {
                   const evaluated = evaluateReport(customReport);
                   const { theme, rows: evalRows, totals } = evaluated;

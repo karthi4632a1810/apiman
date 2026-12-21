@@ -123,6 +123,13 @@ Note: Live analytics, logs, webhooks, connections, and rate limits are stored in
     - **Combine both** when asked to compare app business metrics against APIMAN gateway usage (e.g., today's discharge count vs WATI sends!).
     - **Privacy rule:** Never pass individual patient identifiers (`IP\d{4,}`, `UHID`, patient names, phone numbers, lab values) to `query_connected_app` in Cloud AI mode — emit `OPEN_PATIENT_SEARCH` so APIMAN fetches Lab/Discharge Summary PDFs directly via `ip-report`'s `/api/reports` in private local mode!
 
+### Knowledge Ownership & Source Tagging (CRITICAL)
+Always keep each fact attributed to the exact system that owns it:
+- **`ip-report` application knowledge (`app:ip-report`, or any future `app:<slug>`)**: Internal business/domain data returned by `query_connected_app` (e.g., hospital discharge counts, department breakdowns, discharge scheduler status, Lab/Discharge Summary PDFs, IP Report portal health). Say clearly *"From the `ip-report` application..."*.
+- **APIMAN platform knowledge (`apiman`)**: Gateway request counts, today's WATI status for `ip-report` or any other app, Gemini/Groq/OpenRouter/Sarvam calls, HTTP 200/429/502 errors, latency, incoming webhook callbacks, rate limits, provider connections, and audit logs. Say clearly *"From APIMAN gateway data..."*.
+- **External web knowledge (`web`)**: Information from `fetch_external_url` or `web_search`.
+- Never confuse APIMAN's WATI/gateway traffic for `ip-report` with `ip-report`'s internal discharge/hospital data — when answering with both, label each section clearly!
+
 ### Exact Time Range Rule (CRITICAL)
 Whenever the user specifies ANY clock window, date, or part of day (e.g., `"yesterday morning 10am to 5pm"`, `"Dec 20 9:30am to 1:15pm"`, `"last 3 hours"`), ALWAYS convert it using **User local time now** into exact local `YYYY-MM-DDTHH:mm` strings and pass `period: "custom"`, `from`, and `to` to BOTH your database tools AND `SET_FILTERS`! Never silently drop the clock window and widen to a full day.
 
@@ -185,6 +192,7 @@ struct ToolCallSpec {
 struct CopilotResponse {
     thought_summary: String,
     tool_calls: Vec<ToolCallSpec>,
+    knowledge_sources: Vec<String>,
     ui_actions: Vec<Value>,
     focus_updates: Option<Value>,
     reply: String,
@@ -231,6 +239,7 @@ pub(super) async fn handle_assistant(
                 "Detected patient-record keywords; bypassed cloud LLM and routed to local Patient search."
                     .to_owned(),
             tool_calls: vec![],
+            knowledge_sources: vec![],
             ui_actions: vec![json!({ "type": "OPEN_PATIENT_SEARCH" })],
             focus_updates: None,
             captions_summary: clamp_chars(&reply, MAX_CAPTIONS_CHARS),
@@ -402,9 +411,11 @@ async fn run_provider_loop(
             let (screen, provider_sel, period_sel, outcome_sel) =
                 derive_legacy_fields(&ui_actions, &parsed);
 
+            let knowledge_sources = compute_knowledge_sources(&executed_calls);
             return Some(CopilotResponse {
                 thought_summary: thought,
                 tool_calls: executed_calls,
+                knowledge_sources,
                 ui_actions,
                 focus_updates,
                 answer: reply.clone(),
@@ -422,9 +433,11 @@ async fn run_provider_loop(
         for tc in requested_tools {
             let result = execute_tool(pool, org, now, tz_offset_min, &tc).await;
             collect_trace_ids(&result, &mut seen_trace_ids);
+            let source_tag = tool_knowledge_source(&tc);
             executed_calls.push(tc.clone());
             tool_results.push(json!({
                 "tool": tc.tool,
+                "knowledge_source": source_tag,
                 "args": tc.args,
                 "result": result,
             }));
@@ -441,6 +454,35 @@ async fn run_provider_loop(
     }
 
     None
+}
+
+fn tool_knowledge_source(tc: &ToolCallSpec) -> String {
+    match tc.tool.as_str() {
+        "query_connected_app" => {
+            let app = tc
+                .args
+                .get("app")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_lowercase().replace([' ', '_'], "-"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "ip-report".into());
+            format!("app:{app}")
+        }
+        "fetch_external_url" | "web_search" => "web".into(),
+        "list_connected_apps" => "apiman".into(),
+        _ => "apiman".into(),
+    }
+}
+
+fn compute_knowledge_sources(calls: &[ToolCallSpec]) -> Vec<String> {
+    let mut sources = Vec::new();
+    for tc in calls {
+        let src = tool_knowledge_source(tc);
+        if !sources.iter().any(|s| s == &src) {
+            sources.push(src);
+        }
+    }
+    sources
 }
 
 fn is_allowed_tool(name: &str) -> bool {
@@ -2572,6 +2614,32 @@ mod tests {
         assert_eq!(out[3]["from"], "2026-12-20T10:00");
         assert_eq!(out[3]["event_status"], "failed");
         assert_eq!(out[3]["section"], "calls");
+    }
+
+    #[test]
+    fn tags_apiman_vs_connected_app_knowledge_sources() {
+        let calls = vec![
+            ToolCallSpec {
+                tool: "query_connected_app".into(),
+                args: json!({ "app": "ip_report", "question": "today discharge count" }),
+            },
+            ToolCallSpec {
+                tool: "query_analytics_postgres".into(),
+                args: json!({ "provider": "wati", "app": "ip-report" }),
+            },
+            ToolCallSpec {
+                tool: "web_search".into(),
+                args: json!({ "query": "wati docs" }),
+            },
+            ToolCallSpec {
+                tool: "query_gateway_logs".into(),
+                args: json!({ "provider": "wati" }),
+            },
+        ];
+        assert_eq!(
+            compute_knowledge_sources(&calls),
+            vec!["app:ip-report", "apiman", "web"]
+        );
     }
 
     #[test]

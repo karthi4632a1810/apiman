@@ -58,6 +58,7 @@ export type UiAction =
 export type CopilotResponse = {
   thoughtSummary: string;
   toolCalls: CopilotToolCall[];
+  knowledgeSources: string[];
   uiActions: UiAction[];
   focusUpdates?: FocusState;
   reply: string;
@@ -392,9 +393,20 @@ export function parseCopilotResponse(raw: unknown): CopilotResponse | undefined 
     if (Object.keys(next).length) focusUpdates = next;
   }
 
+  const knowledgeSources: string[] = Array.isArray(o.knowledge_sources)
+    ? Array.from(
+        new Set(
+          o.knowledge_sources
+            .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+            .map((s) => s.trim().toLowerCase().slice(0, 60)),
+        ),
+      )
+    : [];
+
   return {
     thoughtSummary: typeof o.thought_summary === "string" ? o.thought_summary.trim() : "",
     toolCalls,
+    knowledgeSources,
     uiActions: parseUiActions(o.ui_actions),
     focusUpdates,
     reply: replyRaw,

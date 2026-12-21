@@ -305,6 +305,46 @@
   cursor: pointer;
   font-weight: 600;
   color: var(--teal-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.copilot-source-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.copilot-source-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #818cf8 45%, transparent);
+  background: color-mix(in srgb, #818cf8 18%, transparent);
+  color: #c7d2fe;
+}
+.copilot-source-badge[data-source="app"] {
+  border-color: color-mix(in srgb, #38bdf8 50%, transparent);
+  background: color-mix(in srgb, #38bdf8 18%, transparent);
+  color: #bae6fd;
+}
+.copilot-source-badge[data-source="web"] {
+  border-color: color-mix(in srgb, #fb923c 50%, transparent);
+  background: color-mix(in srgb, #fb923c 18%, transparent);
+  color: #fed7aa;
+}
+html[data-theme="light"] .copilot-source-badge {
+  color: #3730a3;
+}
+html[data-theme="light"] .copilot-source-badge[data-source="app"] {
+  color: #0369a1;
+}
+html[data-theme="light"] .copilot-source-badge[data-source="web"] {
+  color: #c2410c;
 }
 .copilot-trace p {
   margin: 6px 0 4px;

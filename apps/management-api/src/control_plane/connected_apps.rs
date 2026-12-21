@@ -581,6 +581,9 @@ pub(super) async fn check_app_health(slug: &str) -> Value {
     let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({ "raw": body }));
     json!({
         "ok": (200..300).contains(&status),
+        "knowledge_domain": "connected_application",
+        "knowledge_source": format!("app:{}", app.slug),
+        "knowledge_label": format!("{} application", app.slug),
         "app": app.slug,
         "base_url": app.base_url,
         "http_status": status,
@@ -696,6 +699,9 @@ pub(super) async fn query_app_assistant(
         );
         return json!({
             "ok": true,
+            "knowledge_domain": "connected_application",
+            "knowledge_source": format!("app:{}", app.slug),
+            "knowledge_label": format!("{} application", app.slug),
             "app": app.slug,
             "base_url": app.base_url,
             "reply": data.get("reply").and_then(Value::as_str).unwrap_or(""),
@@ -823,6 +829,9 @@ pub(super) async fn fetch_patient_reports(slug: &str, params: &PatientReportsReq
 
     json!({
         "ok": true,
+        "knowledge_domain": "connected_application",
+        "knowledge_source": format!("app:{}", app.slug),
+        "knowledge_label": format!("{} application", app.slug),
         "app": app.slug,
         "patient": data.get("patient").cloned().unwrap_or(Value::Null),
         "reports": {

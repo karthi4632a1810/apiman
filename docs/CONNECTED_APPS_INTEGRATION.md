@@ -24,7 +24,12 @@ APIMAN's AI Co-Pilot can read live data from **external MAPIMS applications** th
      Recommended IP Report permissions: `Ask AI: Ask` (omit `Act`), `Discharge Reports: Read`, `WhatsApp Monitor: Read` (omit `Downloads & exports` if not needed).
   3. `GET /api/reports` & `GET /api/reports/download` — Public Lab PDF / Discharge Summary PDF / ZIP lookup by UHID or IP Number. **Strictly local-only in APIMAN's private Patient Search** (never sent to Groq/Gemini cloud LLMs, chat memory, or voice).
 
-### Privacy & Safety Guardrails
+### Privacy, Source Tagging & Safety Guardrails
+- **Explicit Knowledge Ownership (`knowledge_sources`):**
+  - `app:ip-report` (or any future `app:<slug>`) — internal application knowledge returned by `query_connected_app` or `/reports` (e.g., discharge counts, department breakdowns, portal health, Lab/Discharge Summary PDFs). Rendered with a blue **`<slug> app`** badge in chat.
+  - `apiman` — APIMAN platform knowledge (gateway traffic, today's WATI status for `ip-report` or any other app, Gemini/Groq/OpenRouter/Sarvam calls, HTTP 200/429/502, webhooks, rate limits, audit logs). Rendered with an indigo **`APIMAN`** badge in chat.
+  - `web` — external web knowledge (`fetch_external_url` / `web_search`). Rendered with an orange **`Web`** badge in chat.
+  - Combined questions (e.g., discharge count vs. WATI sends) display **both** badges and keep each figure explicitly attributed.
 - **Cloud AI mode:** `query_connected_app` blocks patient identifiers (`patient`, `uhid`, `pcv`, `haemoglobin`, `hba1c`, `bilirubin`, `IP\d{4,}`) before calling any upstream app, strips individual patient rows (`rows`, `patient`, `patients`, `mobile`, `phone`, `abha`, `address`, `ipNo`, `uhid`, `bedNo`, etc.) from returned `blocks`, and removes all WhatsApp action/send blocks (`offerWhatsappShare`, `offerLookupWhatsapp`, `sendTestWhatsapp`, `offerDownload`).
 - **Private local Patient Search:** Searches by `IP` number or `UHID` directly call `POST /api/v1/organizations/{org}/connected-apps/ip-report/reports` (owner/admin + CSRF required), verifying download URLs stay strictly on `https://ipreport.mapims.edu.in`.
 - **SSRF protection:** All outbound calls use DNS-pinned public-IP validation with zero redirects and a 256 KiB response cap.
