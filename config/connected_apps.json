@@ -1,0 +1,68 @@
+{
+  "apps": [
+    {
+      "slug": "ip-report",
+      "name": "IP Report (Adhiparasakthi Hospitals Diagnostics Summary Portal)",
+      "base_url": "https://ipreport.mapims.edu.in",
+      "timezone": "Asia/Kolkata",
+      "description": "Hospital inpatient discharge summaries, lab investigation charts, department discharge counts, EMR/OP lab lookups, and WhatsApp delivery monitor. Note: gateway API traffic is tracked in APIMAN PostgreSQL (app slug: ip-report), while hospital discharge counts, lab PDFs, and portal status live inside this connected application.",
+      "auth": {
+        "type": "cookie_login",
+        "login_path": "/api/login",
+        "cookie_name": "inv_session",
+        "username_env": "IPREPORT_AI_USER",
+        "password_env": "IPREPORT_AI_PASS"
+      },
+      "endpoints": {
+        "health": {
+          "method": "GET",
+          "path": "/api/health",
+          "public": true
+        },
+        "assistant": {
+          "method": "POST",
+          "path": "/api/assistant",
+          "public": false,
+          "read_only": true,
+          "description": "Read-only Ask AI backend for aggregate counts, discharge reports by date/time/department, WhatsApp monitor status, and portal health."
+        },
+        "patient_reports": {
+          "method": "GET",
+          "path": "/api/reports",
+          "public": true,
+          "read_only": true,
+          "contains_phi": true,
+          "download_path": "/api/reports/download",
+          "id_params": ["uhid", "ipnumber"],
+          "description": "Direct patient Lab Investigation PDF, Discharge Summary PDF, and ZIP lookup by UHID or IP Number (local-only private mode; never sent to cloud LLMs)."
+        }
+      },
+      "capabilities": [
+        "health_check",
+        "discharge_counts",
+        "department_breakdown",
+        "whatsapp_monitor_status",
+        "patient_reports_pdf_zip"
+      ],
+      "blocked_block_types": [
+        "offerWhatsappShare",
+        "offerLookupWhatsapp",
+        "sendTestWhatsapp",
+        "testWhatsapp",
+        "whatsappConfirmation",
+        "offerDownload"
+      ],
+      "privacy": {
+        "strip_patient_rows_for_cloud_llm": true,
+        "patient_lookup_local_only": true
+      },
+      "sample_questions": [
+        "today discharge count",
+        "yesterday discharge count by department",
+        "discharges today between 10 am and 2 pm",
+        "how many WhatsApp reports were delivered today?",
+        "is WhatsApp sending working right now?"
+      ]
+    }
+  ]
+}

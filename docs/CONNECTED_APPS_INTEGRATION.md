@@ -1,0 +1,70 @@
+# Connected Applications Integration Guide (JARVIS Co-Pilot)
+
+APIMAN's AI Co-Pilot can read live data from **external MAPIMS applications** through a single, strictly **read-only**, config-driven registry:
+
+- Registry file: [`config/connected_apps.json`](../config/connected_apps.json)
+- Mounted in production at: `/etc/apiman/config/connected_apps.json` (read-only)
+- Hot-reloaded automatically by file modification time (`mtime`) — no Rust rebuild required when adding new apps!
+
+---
+
+## Currently Connected: `ip-report`
+
+- **Domain:** `https://ipreport.mapims.edu.in`
+- **Specs:**
+  - `Apllication/ip_report/ASK_AI_API.md`
+  - `Apllication/ip_report/Patient_Reports_API_Specification.pdf`
+- **Endpoints wired:**
+  1. `GET /api/health` — Public health check (works immediately, zero credentials).
+  2. `POST /api/assistant` — Server-to-server read-only Ask AI queries (`"today discharge count"`, `"yesterday discharge count by department"`, `"discharges today between 10 am and 2 pm"`, `"how many WhatsApp reports were delivered today?"`, `"is WhatsApp sending working right now?"`). Uses cookie login (`inv_session`) with **read-only least-privilege credentials** in `/opt/apiman/.env`:
+     ```bash
+     IPREPORT_AI_USER=<dedicated_readonly_username>
+     IPREPORT_AI_PASS=<dedicated_readonly_password>
+     ```
+     Recommended IP Report permissions: `Ask AI: Ask` (omit `Act`), `Discharge Reports: Read`, `WhatsApp Monitor: Read` (omit `Downloads & exports` if not needed).
+  3. `GET /api/reports` & `GET /api/reports/download` — Public Lab PDF / Discharge Summary PDF / ZIP lookup by UHID or IP Number. **Strictly local-only in APIMAN's private Patient Search** (never sent to Groq/Gemini cloud LLMs, chat memory, or voice).
+
+### Privacy & Safety Guardrails
+- **Cloud AI mode:** `query_connected_app` blocks patient identifiers (`patient`, `uhid`, `pcv`, `haemoglobin`, `hba1c`, `bilirubin`, `IP\d{4,}`) before calling any upstream app, strips individual patient rows (`rows`, `patient`, `patients`, `mobile`, `phone`, `abha`, `address`, `ipNo`, `uhid`, `bedNo`, etc.) from returned `blocks`, and removes all WhatsApp action/send blocks (`offerWhatsappShare`, `offerLookupWhatsapp`, `sendTestWhatsapp`, `offerDownload`).
+- **Private local Patient Search:** Searches by `IP` number or `UHID` directly call `POST /api/v1/organizations/{org}/connected-apps/ip-report/reports` (owner/admin + CSRF required), verifying download URLs stay strictly on `https://ipreport.mapims.edu.in`.
+- **SSRF protection:** All outbound calls use DNS-pinned public-IP validation with zero redirects and a 256 KiB response cap.
+
+---
+
+## How to Add Any Future Application (Zero Code Rewrite)
+
+1. Drop the new app's API docs in `Apllication/<app_slug>/`.
+2. Add a new object to `"apps"` in `config/connected_apps.json`:
+   ```json
+   {
+     "slug": "op-report",
+     "name": "OP Report Portal",
+     "base_url": "https://opreport.mapims.edu.in",
+     "timezone": "Asia/Kolkata",
+     "description": "What business data and endpoints this app provides.",
+     "auth": {
+       "type": "cookie_login",
+       "login_path": "/api/login",
+       "cookie_name": "session",
+       "username_env": "OPREPORT_AI_USER",
+       "password_env": "OPREPORT_AI_PASS"
+     },
+     "endpoints": {
+       "health": { "method": "GET", "path": "/api/health", "public": true },
+       "assistant": { "method": "POST", "path": "/api/assistant", "public": false, "read_only": true }
+     },
+     "capabilities": ["health_check", "aggregate_queries"],
+     "blocked_block_types": [],
+     "privacy": {
+       "strip_patient_rows_for_cloud_llm": true,
+       "patient_lookup_local_only": true
+     },
+     "sample_questions": ["today OP count"]
+   }
+   ```
+   Supported `auth.type` values: `"cookie_login"`, `"bearer"` (set `token_env`), or omit `auth` for public APIs.
+3. Add only the credential **values** to `/opt/apiman/.env` on the VPS (never commit passwords to Git) and add the env var pass-through lines under `management-api.environment` in `docker-compose.yml`, then recreate `management-api`:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate management-api
+   ```
+4. JARVIS immediately discovers the new app via `list_connected_apps` and can query it with `query_connected_app`!

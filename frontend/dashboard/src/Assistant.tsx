@@ -16,6 +16,13 @@ import {
 } from "./copilotActions";
 import { parseFromToWindow, parseNaturalTimeRange } from "./naturalTime";
 import {
+  detectConnectedAppLocalQuery,
+  fetchConnectedAppReports,
+  isSafeHttpsUrl,
+  queryConnectedApp,
+  type ExternalPatientReport,
+} from "./connectedApps";
+import {
   downloadCustomReport,
   evaluateReport,
   formatReportValue,
@@ -221,11 +228,13 @@ export function Assistant({
   }
   const [patientQuery, setPatientQuery] = useState<ArchiveQuery>();
   const [result, setResult] = useState<PatientResult>();
+  const [externalReport, setExternalReport] = useState<ExternalPatientReport | null>(null);
   const privateSearch = !!patientQuery || !!files.length;
   function exitPatientSearch() {
     ask("");
     setPatientQuery(undefined);
     setResult(undefined);
+    setExternalReport(null);
     setRows([]);
     setFiles([]);
     inputRef.current?.focus();
@@ -411,6 +420,7 @@ export function Assistant({
     setRows([]);
     setCopilotTrace(null);
     setCustomReport(null);
+    setExternalReport(null);
     setResult(undefined);
     ask("");
     setEngaged(true);
@@ -436,7 +446,28 @@ export function Assistant({
           );
           check();
           setResult(report);
-          add(report.summary);
+          let extSummary = "";
+          if (
+            !lookup.local &&
+            (lookup.query.op === "ip" || lookup.query.op === "uhid") &&
+            lookup.query.term
+          ) {
+            setStep("Checking IP Report portal…");
+            const ext = await fetchConnectedAppReports(
+              org.organizationId,
+              csrf,
+              "ip-report",
+              lookup.query.op === "ip"
+                ? { ipnumber: lookup.query.term }
+                : { uhid: lookup.query.term },
+            ).catch(() => null);
+            check();
+            if (ext?.ok && ext.patient) {
+              setExternalReport(ext);
+              extSummary = ` Found Lab/Discharge Summary reports in IP Report portal for ${ext.patient.ipNo || ext.patient.uhid || lookup.query.term}.`;
+            }
+          }
+          add(report.summary + extSummary);
         } catch {
           if (id === run.current)
             add("I couldn’t finish the search. Check your session and access to the document service.");
@@ -596,6 +627,49 @@ export function Assistant({
       if (/^(bye|goodbye|see you|good night)[!. ]*$/i.test(q)) {
         say("Take care! I'll be right here when you get back.");
         return;
+      }
+      if (!cloud && !modelQuestion && !localSearch && !files.length) {
+        const appCall = detectConnectedAppLocalQuery(q);
+        if (appCall) {
+          if (!permitted) {
+            say("Only an organization owner or admin can query connected application data.");
+            return;
+          }
+          setStep(
+            appCall.mode === "health"
+              ? `Checking ${appCall.app} health…`
+              : `Querying ${appCall.app} directly (local mode)…`,
+          );
+          const appRes = await queryConnectedApp(
+            org.organizationId,
+            csrf,
+            appCall.app,
+            appCall.mode,
+            appCall.question,
+          ).catch(() => null);
+          check();
+          if (!appRes) {
+            say(`I couldn't reach ${appCall.app} just now.`);
+            return;
+          }
+          if (appCall.mode === "health") {
+            say(
+              appRes.ok
+                ? `${appCall.app} is online and healthy (HTTP ${appRes.http_status ?? 200}, ${appRes.latency_ms ?? 0} ms).`
+                : `${appCall.app} health check returned ${appRes.http_status ? `HTTP ${appRes.http_status}` : appRes.error || "unreachable"}.`,
+            );
+            return;
+          }
+          if (appRes.ok && appRes.reply) {
+            say(appRes.reply);
+            return;
+          }
+          say(
+            appRes.message ||
+              `Couldn't query ${appCall.app} assistant right now (${appRes.error || "unavailable"}).`,
+          );
+          return;
+        }
       }
       let plan: Record<string, string> = {};
       if (cloud && !modelQuestion && !localSearch && !files.length) {
@@ -1470,6 +1544,69 @@ export function Assistant({
                   <div className="guide-step" role="status">
                     {step || "Working…"}
                   </div>
+                )}
+                {permitted && externalReport?.ok && externalReport.patient && (
+                  <section className="archive-report" aria-label="IP Report portal files">
+                    <b>
+                      IP Report · {externalReport.patient.name || "Patient"}{" "}
+                      {externalReport.patient.ipNo ? `(${externalReport.patient.ipNo})` : ""}
+                    </b>
+                    <small>
+                      {[
+                        externalReport.patient.uhid ? `UHID ${externalReport.patient.uhid}` : "",
+                        externalReport.patient.department || "",
+                        externalReport.patient.dischargeDate
+                          ? `Discharged ${externalReport.patient.dischargeDate}`
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                    <div className="guide-exports">
+                      {externalReport.reports?.lab?.available &&
+                        isSafeHttpsUrl(
+                          externalReport.reports.lab.downloadUrl,
+                          "https://ipreport.mapims.edu.in",
+                        ) && (
+                          <a
+                            className="guide-link-btn"
+                            href={externalReport.reports.lab.downloadUrl!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Lab PDF
+                          </a>
+                        )}
+                      {externalReport.reports?.summary?.available &&
+                        isSafeHttpsUrl(
+                          externalReport.reports.summary.downloadUrl,
+                          "https://ipreport.mapims.edu.in",
+                        ) && (
+                          <a
+                            className="guide-link-btn"
+                            href={externalReport.reports.summary.downloadUrl!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Discharge Summary PDF
+                          </a>
+                        )}
+                      {externalReport.reports?.zip?.available &&
+                        isSafeHttpsUrl(
+                          externalReport.reports.zip.downloadUrl,
+                          "https://ipreport.mapims.edu.in",
+                        ) && (
+                          <a
+                            className="guide-link-btn"
+                            href={externalReport.reports.zip.downloadUrl!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Download ZIP
+                          </a>
+                        )}
+                    </div>
+                  </section>
                 )}
                 {permitted && result?.archive && result.archive.items.length > 0 && (
                   <ArchiveResults report={result.archive} org={org.organizationId} csrf={csrf} />

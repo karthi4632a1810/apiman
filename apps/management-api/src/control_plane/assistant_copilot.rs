@@ -1,3 +1,9 @@
+#[cfg(test)]
+use super::connected_apps::is_public_ip;
+use super::connected_apps::{
+    build_pinned_public_client, check_app_health, list_connected_apps_summary, query_app_assistant,
+    read_bounded_text,
+};
 use super::organizations::require_org_permission;
 use crate::auth::{
     http::{
@@ -16,7 +22,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{FromRow, PgPool};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::time::timeout;
 use url::Url;
@@ -28,7 +33,6 @@ const MAX_LOG_LIMIT: i64 = 40;
 const MAX_CAPTIONS_CHARS: usize = 180;
 const MAX_THOUGHT_CHARS: usize = 420;
 const MAX_REPLY_CHARS: usize = 3000;
-const MAX_FETCH_BYTES: usize = 262_144;
 const MAX_REPORT_ROWS: usize = 200;
 const MAX_REPORT_COLS: usize = 15;
 
@@ -112,6 +116,12 @@ Note: Live analytics, logs, webhooks, connections, and rate limits are stored in
     - `v_audit_logs(action, resource_type, resource_id, request_id, category, menu, service_slug, application_name, duration_seconds, created_at)`
 11. `fetch_external_url`: Fetch & read a user-provided public `http(s)://` link safely (SSRF-protected). `{ "url": "https://..." }`
 12. `web_search`: Search the live public web safely. `{ "query": "..." }`
+13. `list_connected_apps`: List external applications connected to APIMAN (currently `ip-report` at `https://ipreport.mapims.edu.in`, plus any future apps registered in `config/connected_apps.json`), their endpoints, capabilities, and whether credentials are configured (no secrets). `{}`
+14. `query_connected_app`: Query a connected application's live internal data (read-only)! `{ "app": "ip-report", "mode": "health|assistant", "question": "today discharge count" }`
+    - Use `query_connected_app` for **application-domain facts** (for `ip-report`: `"today discharge count"`, `"yesterday discharge count by department"`, `"discharges today between 10 am and 2 pm"`, `"how many WhatsApp reports were delivered today?"`, `"is WhatsApp sending working right now?"`, portal `/api/health`).
+    - Use `query_analytics_postgres` for **APIMAN gateway telemetry** (API call volume, HTTP 200/429/502, latency, webhook callbacks, tokens).
+    - **Combine both** when asked to compare app business metrics against APIMAN gateway usage (e.g., today's discharge count vs WATI sends!).
+    - **Privacy rule:** Never pass individual patient identifiers (`IP\d{4,}`, `UHID`, patient names, phone numbers, lab values) to `query_connected_app` in Cloud AI mode — emit `OPEN_PATIENT_SEARCH` so APIMAN fetches Lab/Discharge Summary PDFs directly via `ip-report`'s `/api/reports` in private local mode!
 
 ### Exact Time Range Rule (CRITICAL)
 Whenever the user specifies ANY clock window, date, or part of day (e.g., `"yesterday morning 10am to 5pm"`, `"Dec 20 9:30am to 1:15pm"`, `"last 3 hours"`), ALWAYS convert it using **User local time now** into exact local `YYYY-MM-DDTHH:mm` strings and pass `period: "custom"`, `from`, and `to` to BOTH your database tools AND `SET_FILTERS`! Never silently drop the clock window and widen to a full day.
@@ -448,6 +458,8 @@ fn is_allowed_tool(name: &str) -> bool {
             | "run_safe_readonly_sql"
             | "fetch_external_url"
             | "web_search"
+            | "list_connected_apps"
+            | "query_connected_app"
     )
 }
 
@@ -493,6 +505,8 @@ async fn execute_tool(
         "run_safe_readonly_sql" => tool_run_safe_readonly_sql(pool, org, &tc.args).await,
         "fetch_external_url" => tool_fetch_external_url(&tc.args).await,
         "web_search" => tool_web_search(&tc.args).await,
+        "list_connected_apps" => list_connected_apps_summary(),
+        "query_connected_app" => tool_query_connected_app(&tc.args).await,
         _ => json!({ "error": "unsupported_tool" }),
     }
 }
@@ -1770,71 +1784,41 @@ async fn tool_run_safe_readonly_sql(pool: &PgPool, org: Uuid, args: &Value) -> V
     }
 }
 
+// ------------------------------------------------ Connected Applications Tool --
+
+async fn tool_query_connected_app(args: &Value) -> Value {
+    let app = args
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("ip-report");
+    let mode = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("assistant");
+    if mode.eq_ignore_ascii_case("health") {
+        return check_app_health(app).await;
+    }
+    let question = args
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if question.is_empty() {
+        return json!({ "ok": false, "error": "Provide a question for mode='assistant' or use mode='health'." });
+    }
+    if is_patient_query(question) {
+        return json!({
+            "ok": false,
+            "error": "patient_data_blocked_in_cloud",
+            "message": "Patient-specific lookups must run in local Patient search so no PHI touches cloud AI.",
+        });
+    }
+    query_app_assistant(app, question, true).await
+}
+
 // ------------------------------------------------ SSRF-Hardened Web & URL Tools --
-
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_multicast()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 192 && b == 0)
-                || v4 == Ipv4Addr::new(169, 254, 169, 254))
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_public_ip(IpAddr::V4(mapped));
-            }
-            let seg = v6.segments();
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg[0] & 0xfe00) == 0xfc00
-                || (seg[0] & 0xffc0) == 0xfe80
-                || v6 == Ipv6Addr::LOCALHOST)
-        }
-    }
-}
-
-async fn build_pinned_public_client(url: &Url) -> Result<reqwest::Client, String> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("Only http:// and https:// URLs are allowed.".into());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("URLs containing credentials are blocked.".into());
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "URL is missing a hostname.".to_owned())?;
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| "URL port could not be resolved.".to_owned())?;
-
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| "Could not resolve hostname.".to_owned())?
-        .collect();
-    if addrs.is_empty() {
-        return Err("Hostname resolved to no IP addresses.".into());
-    }
-    if addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
-        return Err("Blocked non-public or internal IP address (SSRF protection).".into());
-    }
-
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("APIMAN-CoPilot/1.0 (+https://apiman.mapims.edu.in)");
-    builder = builder.resolve_to_addrs(host, &addrs);
-    builder
-        .build()
-        .map_err(|_| "Failed to initialize HTTP client.".to_owned())
-}
 
 fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     let h = haystack.as_bytes();
@@ -1909,22 +1893,6 @@ fn strip_html_to_text(html: &str) -> (String, String) {
         .replace("&nbsp;", " ");
     let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
     (title, clamp_chars(&collapsed, 5500))
-}
-
-async fn read_bounded_text(mut resp: reqwest::Response) -> Result<String, String> {
-    let mut buf = Vec::with_capacity(8192);
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|_| "Failed reading response body.".to_owned())?
-    {
-        let remaining = MAX_FETCH_BYTES.saturating_sub(buf.len());
-        if remaining == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-    }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 async fn tool_fetch_external_url(args: &Value) -> Value {

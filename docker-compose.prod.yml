@@ -52,6 +52,7 @@ services:
       - "127.0.0.1:3008:3008"
     volumes:
       - ./deploy/tls/postgres/ca.crt:/etc/apiman-pg-ssl/ca.crt:ro
+      - ./config:/etc/apiman/config:ro
     restart: unless-stopped
 
   usage-worker:

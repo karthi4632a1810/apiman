@@ -3,6 +3,7 @@ pub mod applications;
 mod assistant_copilot;
 mod assistant_memory;
 pub mod audit;
+mod connected_apps;
 mod documents;
 pub mod keys;
 mod live;
@@ -100,5 +101,6 @@ pub fn router(state: AuthState) -> Router {
         .merge(policies::router(state.clone()))
         .merge(wati::router(state.clone()))
         .merge(live::router(state.clone()))
-        .merge(analytics::router(state))
+        .merge(analytics::router(state.clone()))
+        .merge(connected_apps::router(state))
 }
