@@ -5,7 +5,7 @@
       "name": "IP Report (Adhiparasakthi Hospitals Diagnostics Summary Portal)",
       "base_url": "https://ipreport.mapims.edu.in",
       "timezone": "Asia/Kolkata",
-      "description": "Hospital inpatient discharge summaries, lab investigation charts, department discharge counts, EMR/OP lab lookups, and WhatsApp delivery monitor. Note: gateway API traffic is tracked in APIMAN PostgreSQL (app slug: ip-report), while hospital discharge counts, lab PDFs, and portal status live inside this connected application.",
+      "description": "Hospital inpatient discharge summaries, lab investigation charts, department discharge counts, Lab Finder cross-patient queries, WhatsApp delivery monitor, portal manual/help, multi-result PDF/Excel/CSV bundle exports, and direct AOSTA HIS / EMR lab lookups (OP & IP via lab_report_lookup). All data from this portal belongs strictly under ip-report application knowledge (app:ip-report). APIMAN gateway API usage, HTTP errors, webhooks, and AI provider traffic for ip-report belong under APIMAN platform knowledge (apiman).",
       "auth": {
         "type": "cookie_login",
         "login_path": "/api/login",
@@ -24,7 +24,7 @@
           "path": "/api/assistant",
           "public": false,
           "read_only": true,
-          "description": "Read-only Ask AI backend for aggregate counts, discharge reports by date/time/department, WhatsApp monitor status, and portal health."
+          "description": "Full read-only 18-tool Ask AI backend (AOSTA HIS EMR lab_report_lookup, discharge_report, list_discharges, find_patient, patient_details, patient_journey, compare_patients, search_lab_results, list_lab_tests, whatsapp_report, app_status, app_help, export_results). Supports multi-turn messages, context, and chatId."
         },
         "patient_reports": {
           "method": "GET",
@@ -34,14 +34,29 @@
           "contains_phi": true,
           "download_path": "/api/reports/download",
           "id_params": ["uhid", "ipnumber"],
-          "description": "Direct patient Lab Investigation PDF, Discharge Summary PDF, and ZIP lookup by UHID or IP Number (local-only private mode; never sent to cloud LLMs)."
-        }
+          "description": "Direct patient Lab Investigation PDF, Discharge Summary PDF, and ZIP lookup by UHID or IP Number (local-only private mode; never sent to APIMAN cloud LLMs)."
+        },
+        "proxy_file_prefixes": [
+          "/api/assistant/lookup/",
+          "/api/assistant/export/",
+          "/api/discharges/export",
+          "/api/admin/whatsapp/export",
+          "/api/reports/download",
+          "/api/reports/"
+        ]
       },
       "capabilities": [
         "health_check",
         "discharge_counts",
         "department_breakdown",
+        "patient_search_and_details",
+        "patient_journey_timeline",
+        "compare_patients",
+        "lab_finder_cross_patient",
+        "aosta_his_emr_lab_lookup",
         "whatsapp_monitor_status",
+        "portal_manual_help",
+        "bundle_export_pdf_xlsx_csv",
         "patient_reports_pdf_zip"
       ],
       "blocked_block_types": [
@@ -50,18 +65,22 @@
         "sendTestWhatsapp",
         "testWhatsapp",
         "whatsappConfirmation",
-        "offerDownload"
+        "testMessage",
+        "lookupShare",
+        "testDraft"
       ],
       "privacy": {
         "strip_patient_rows_for_cloud_llm": true,
         "patient_lookup_local_only": true
       },
       "sample_questions": [
-        "today discharge count",
-        "yesterday discharge count by department",
-        "discharges today between 10 am and 2 pm",
-        "how many WhatsApp reports were delivered today?",
-        "is WhatsApp sending working right now?"
+        "Show today's discharges",
+        "Yesterday discharge count by department",
+        "Patients discharged today 10 am to 2 pm",
+        "Is WhatsApp working right now?",
+        "Today's WhatsApp report, patient and message wise",
+        "What does the red No Summary button mean?",
+        "Export #1 as PDF"
       ]
     }
   ]

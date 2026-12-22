@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { fetchConnectedAppReports, isSafeHttpsUrl } from "./connectedApps";
+import {
+  buildExportQueryString,
+  connectedAppFileUrl,
+  fetchConnectedAppReports,
+  isSafeHttpsUrl,
+} from "./connectedApps";
 
 const IP_REPORT_ORIGIN = "https://ipreport.mapims.edu.in";
 
@@ -10,10 +15,17 @@ function str(v: unknown): string {
   return "";
 }
 
+function obj(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
 function arr(v: unknown): Record<string, unknown>[] {
-  return Array.isArray(v)
-    ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x))
-    : [];
+  return Array.isArray(v) ? v.map(obj).filter((x): x is Record<string, unknown> => !!x) : [];
+}
+
+function isoToDmy(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : iso;
 }
 
 function ReportFetchLinks({
@@ -21,14 +33,20 @@ function ReportFetchLinks({
   csrf,
   ipNo,
   uhid,
+  date,
 }: {
   orgId: string;
   csrf: string;
   ipNo?: string;
   uhid?: string;
+  date?: string;
 }) {
   const [loading, setLoading] = useState(false);
-  const [links, setLinks] = useState<{ lab?: string | null; summary?: string | null; zip?: string | null } | null>(null);
+  const [links, setLinks] = useState<{
+    lab?: string | null;
+    summary?: string | null;
+    zip?: string | null;
+  } | null>(null);
   const [err, setErr] = useState("");
 
   async function load() {
@@ -55,39 +73,485 @@ function ReportFetchLinks({
     }
   }
 
+  const directLab =
+    ipNo && date
+      ? connectedAppFileUrl(
+          orgId,
+          "ip-report",
+          `/api/reports/${encodeURIComponent(date)}/${encodeURIComponent(ipNo)}/pdf`,
+          { name: `Lab-Report-${ipNo}.pdf` },
+        )
+      : null;
+  const directSummary =
+    ipNo && date
+      ? connectedAppFileUrl(
+          orgId,
+          "ip-report",
+          `/api/reports/${encodeURIComponent(date)}/${encodeURIComponent(ipNo)}/summary-pdf`,
+          { name: `Discharge-Summary-${ipNo}.pdf` },
+        )
+      : null;
+
   if (!ipNo && !uhid) return null;
-  if (!links) {
+  if (!links && !directLab) {
     return (
       <div className="guide-exports">
         <button type="button" disabled={loading} onClick={() => void load()}>
           {loading ? "Loading PDFs…" : "Get Lab / Summary PDFs"}
         </button>
+        <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
+          Open IP Report ↗
+        </a>
         {err && <small role="alert">{err}</small>}
       </div>
     );
   }
-  const hasAny =
-    isSafeHttpsUrl(links.lab, IP_REPORT_ORIGIN) ||
-    isSafeHttpsUrl(links.summary, IP_REPORT_ORIGIN) ||
-    isSafeHttpsUrl(links.zip, IP_REPORT_ORIGIN);
-  if (!hasAny) return <small>No PDF files available yet for this stay.</small>;
+  const labUrl = links?.lab && isSafeHttpsUrl(links.lab, IP_REPORT_ORIGIN) ? links.lab : directLab;
+  const sumUrl =
+    links?.summary && isSafeHttpsUrl(links.summary, IP_REPORT_ORIGIN) ? links.summary : directSummary;
+  const zipUrl = links?.zip && isSafeHttpsUrl(links.zip, IP_REPORT_ORIGIN) ? links.zip : null;
+
   return (
     <div className="guide-exports">
-      {isSafeHttpsUrl(links.lab, IP_REPORT_ORIGIN) && (
-        <a className="guide-link-btn" href={links.lab!} target="_blank" rel="noopener noreferrer">
-          Lab PDF
+      {labUrl && (
+        <a className="guide-link-btn" href={labUrl} target="_blank" rel="noopener noreferrer">
+          Open Lab PDF
         </a>
       )}
-      {isSafeHttpsUrl(links.summary, IP_REPORT_ORIGIN) && (
-        <a className="guide-link-btn" href={links.summary!} target="_blank" rel="noopener noreferrer">
-          Summary PDF
+      {sumUrl && (
+        <a className="guide-link-btn" href={sumUrl} target="_blank" rel="noopener noreferrer">
+          Open Summary PDF
         </a>
       )}
-      {isSafeHttpsUrl(links.zip, IP_REPORT_ORIGIN) && (
-        <a className="guide-link-btn" href={links.zip!} target="_blank" rel="noopener noreferrer">
-          ZIP
+      {zipUrl && (
+        <a className="guide-link-btn" href={zipUrl} target="_blank" rel="noopener noreferrer">
+          Download ZIP
         </a>
       )}
+      <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
+        IP Report Site ↗
+      </a>
+    </div>
+  );
+}
+
+function ProxyExportLinks({
+  orgId,
+  basePath,
+  query,
+  formats,
+  extra,
+}: {
+  orgId: string;
+  basePath: string;
+  query: Record<string, unknown> | null;
+  formats: { ext: string; label: string }[];
+  extra?: Record<string, string>;
+}) {
+  if (!query) return null;
+  return (
+    <div className="guide-exports">
+      {formats.map(({ ext, label }) => {
+        const qs = buildExportQueryString(query, { ...(extra ?? {}), format: ext });
+        const href = connectedAppFileUrl(orgId, "ip-report", `${basePath}?${qs}`, {
+          download: ext !== "pdf",
+          name: `ip-report.${ext}`,
+        });
+        return (
+          <a key={ext} className="guide-link-btn" href={href} target="_blank" rel="noopener noreferrer">
+            {label}
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
+function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: string, idx: number) {
+  const btype = str(block.type);
+  const title = str(block.title) || btype;
+
+  // 1) AOSTA HIS / EMR Lab Report Lookup (OP & IP PDF)
+  if (btype === "labLookup") {
+    if (!block.found) {
+      return (
+        <div key={idx} className="ip-report-block">
+          <strong>AOSTA HIS / EMR lookup · {str(block.id)}</strong>
+          <small>No lab records found for {str(block.range)}. Try asking for a wider date range (up to 1 year).</small>
+        </div>
+      );
+    }
+    const day = str(block.day);
+    const lookupId = str(block.lookupId);
+    const fileName = str(block.fileName) || `Lab-Report-${str(block.id)}.pdf`;
+    const p = obj(block.patient);
+    const upstreamPath = `/api/assistant/lookup/${encodeURIComponent(day)}/${encodeURIComponent(lookupId)}.pdf?name=${encodeURIComponent(fileName)}`;
+    const openUrl = connectedAppFileUrl(orgId, "ip-report", upstreamPath, { name: fileName });
+    const dlUrl = connectedAppFileUrl(orgId, "ip-report", `${upstreamPath}&download=1`, {
+      download: true,
+      name: fileName,
+    });
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>
+          AOSTA HIS Lab Report · {str(p?.name) || str(block.id)} ({str(p?.type) || "EMR"})
+        </strong>
+        <small>
+          {[
+            str(p?.ipNo),
+            str(p?.uhid) && `UHID ${str(p?.uhid)}`,
+            str(p?.age),
+            str(p?.sex),
+            str(block.range),
+            block.tests !== undefined && `${str(block.tests)} tests`,
+            block.dates !== undefined && `${str(block.dates)} day(s)`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </small>
+        <div className="guide-exports">
+          <a className="guide-link-btn" href={openUrl} target="_blank" rel="noopener noreferrer">
+            Open PDF
+          </a>
+          <a className="guide-link-btn" href={dlUrl} target="_blank" rel="noopener noreferrer">
+            Download PDF
+          </a>
+          <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
+            IP Report Site ↗
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  // 2) Bundled multi-result file export (#1, #2 -> PDF/Excel/CSV)
+  if (btype === "chatExport") {
+    const day = str(block.day);
+    const id = str(block.id);
+    const fmt = str(block.format) || "pdf";
+    const filename = str(block.filename) || `ask-ai-results.${fmt}`;
+    const upstreamPath = `/api/assistant/export/${encodeURIComponent(day)}/${encodeURIComponent(id)}.${encodeURIComponent(fmt)}?name=${encodeURIComponent(filename)}`;
+    const openUrl = connectedAppFileUrl(orgId, "ip-report", upstreamPath, { name: filename });
+    const dlUrl = connectedAppFileUrl(orgId, "ip-report", `${upstreamPath}&download=1`, {
+      download: true,
+      name: filename,
+    });
+    const kb = Math.max(1, Math.round(Number(block.size ?? 0) / 1024));
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{filename}</strong>
+        <small>
+          {fmt.toUpperCase()} · {kb} KB
+          {Array.isArray(block.results) ? ` · ${block.results.map((n) => `#${n}`).join(", ")}` : ""}
+        </small>
+        <div className="guide-exports">
+          {fmt === "pdf" && (
+            <a className="guide-link-btn" href={openUrl} target="_blank" rel="noopener noreferrer">
+              Open PDF
+            </a>
+          )}
+          <a className="guide-link-btn" href={dlUrl} target="_blank" rel="noopener noreferrer">
+            Download {fmt.toUpperCase()}
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  // 3) Portal live status
+  if (btype === "status") {
+    const sections = arr(block.sections);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title || "IP Report Portal Status"}</strong>
+        {sections.map((sec, sIdx) => (
+          <div key={sIdx} className="ip-report-status-sec">
+            <small><b>{str(sec.title)}</b></small>
+            <div className="ip-report-kv">
+              {arr(sec.rows).map((row, rIdx) => (
+                <span key={rIdx} data-tone={str(row.tone)}>
+                  {str(row.label)}: <b>{str(row.value)}</b>
+                </span>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // 4) Discharge report (with Excel/PDF/CSV proxy downloads!)
+  if (btype === "dischargeReport") {
+    const totals = obj(block.totals);
+    const wa = obj(totals?.whatsapp);
+    const depts = arr(totals?.byDepartment);
+    const rows = arr(block.rows);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title}</strong>
+        {totals && (
+          <div className="ip-report-kv">
+            <span>Patients: <b>{str(totals.patients)}</b></span>
+            <span>Lab ready: <b>{str(totals.labReady)}</b></span>
+            <span>Summaries: <b>{str(totals.summaryReady)}</b></span>
+            {Number(totals.noSummary ?? 0) > 0 && <span>No Summary: <b>{str(totals.noSummary)}</b></span>}
+            {wa && (
+              <>
+                <span>Read: <b>{str(wa.read)}</b></span>
+                <span>Delivered: <b>{str(wa.delivered)}</b></span>
+                <span>Failed: <b>{str(wa.failed)}</b></span>
+                <span>Not sent: <b>{str(wa.notSent)}</b></span>
+              </>
+            )}
+          </div>
+        )}
+        {depts.length > 0 && (
+          <small>{depts.slice(0, 6).map((d) => `${str(d.department)}: ${str(d.patients)}`).join(" · ")}</small>
+        )}
+        {rows.length > 0 && (
+          <div className="guide-results">
+            {rows.slice(0, 10).map((r, rIdx) => (
+              <article key={rIdx}>
+                <strong>{str(r.name)} ({str(r.ipNo)})</strong>
+                <small>
+                  {[str(r.department), str(r.doctor), str(r.dischargedAt), str(r.lab), str(r.summary), str(r.whatsapp)]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+                <ReportFetchLinks orgId={orgId} csrf={csrf} ipNo={str(r.ipNo)} date={str(r.date)} />
+              </article>
+            ))}
+            {rows.length > 10 && <small>Showing 10 of {rows.length}. Download below for all rows.</small>}
+          </div>
+        )}
+        <ProxyExportLinks
+          orgId={orgId}
+          basePath="/api/discharges/export"
+          query={obj(block.query)}
+          formats={[
+            { ext: "xlsx", label: "Excel" },
+            { ext: "pdf", label: "PDF" },
+            { ext: "csv", label: "CSV" },
+          ]}
+        />
+      </div>
+    );
+  }
+
+  // 5) WhatsApp monitor report (patient-wise & message-wise + exports!)
+  if (btype === "whatsappReport") {
+    const t = obj(block.totals);
+    const patients = arr(block.patients);
+    const messages = arr(block.messages);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title}</strong>
+        {t && (
+          <div className="ip-report-kv">
+            <span>Patients: <b>{str(t.patients)}</b></span>
+            <span>Messages: <b>{str(t.messages)}</b></span>
+            <span>Sent: <b>{str(t.sent)}</b></span>
+            <span>Delivered: <b>{str(t.delivered)}</b></span>
+            <span>Read: <b>{str(t.read)}</b></span>
+            <span>Failed: <b>{str(t.failed)}</b></span>
+          </div>
+        )}
+        {(patients.length > 0 || messages.length > 0) && (
+          <div className="guide-results">
+            {(patients.length ? patients : messages).slice(0, 8).map((r, rIdx) => (
+              <article key={rIdx}>
+                <strong>{str(r.patientName) || str(r.ipNo) || `Item ${rIdx + 1}`}</strong>
+                <small>
+                  {[str(r.ipNo), str(r.department), str(r.document), str(r.status), str(r.reason)]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              </article>
+            ))}
+          </div>
+        )}
+        <ProxyExportLinks
+          orgId={orgId}
+          basePath="/api/admin/whatsapp/export"
+          query={obj(block.query)}
+          extra={{ view: str(block.view) === "messages" ? "messages" : "patients" }}
+          formats={[
+            { ext: "xlsx", label: "Excel" },
+            { ext: "pdf", label: "PDF" },
+            { ext: "csv", label: "CSV" },
+            { ext: "json", label: "JSON" },
+          ]}
+        />
+      </div>
+    );
+  }
+
+  // 6) Patient list cards (`patients`)
+  if (btype === "patients") {
+    const patients = arr(block.patients);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title}</strong>
+        <div className="guide-results">
+          {patients.slice(0, 12).map((p, pIdx) => (
+            <article key={pIdx}>
+              <strong>{str(p.name) || "Patient"} ({str(p.ipNo)})</strong>
+              <small>
+                {[str(p.regNo) && `UHID ${str(p.regNo)}`, str(p.department), str(p.date) && isoToDmy(str(p.date))]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+              <ReportFetchLinks
+                orgId={orgId}
+                csrf={csrf}
+                ipNo={str(p.ipNo)}
+                uhid={str(p.regNo)}
+                date={str(p.date)}
+              />
+            </article>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // 7) Cross-patient lab results (`labResults`)
+  if (btype === "labResults") {
+    const rows = arr(block.rows);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>
+          {str(block.total)} result(s) · {str(block.patients)} patient(s)
+        </strong>
+        {Array.isArray(block.matchedTests) && block.matchedTests.length > 0 && (
+          <small>{block.matchedTests.slice(0, 4).map(String).join(" · ")}</small>
+        )}
+        <div className="guide-results">
+          {rows.slice(0, 12).map((r, rIdx) => (
+            <article key={rIdx}>
+              <strong>{str(r.name)} ({str(r.ipNo)})</strong>
+              <small>
+                {[str(r.test), `= ${str(r.value)}`, str(r.status), str(r.resultDate)]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+              <ReportFetchLinks orgId={orgId} csrf={csrf} ipNo={str(r.ipNo)} date={str(r.dischargeDate)} />
+            </article>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // 8) Patient full details (`patientDetails`)
+  if (btype === "patientDetails") {
+    const record = obj(block.record);
+    const fields = arr(block.fields);
+    const abnormal = arr(obj(block.labs)?.abnormal);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title}</strong>
+        <div className="ip-report-kv">
+          {fields.slice(0, 12).map((f, fIdx) => (
+            <span key={fIdx}>
+              {str(f.label)}: <b>{str(f.value)}</b>
+            </span>
+          ))}
+        </div>
+        {abnormal.length > 0 && (
+          <small>
+            Out of range: {abnormal.slice(0, 8).map((l) => `${str(l.test)} ${str(l.value)}`).join(" · ")}
+          </small>
+        )}
+        <ReportFetchLinks
+          orgId={orgId}
+          csrf={csrf}
+          ipNo={str(record?.ipNo)}
+          uhid={str(record?.regNo)}
+          date={str(record?.date)}
+        />
+      </div>
+    );
+  }
+
+  // 9) Patient timeline (`journey`)
+  if (btype === "journey") {
+    const steps = arr(block.steps);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title}</strong>
+        <div className="guide-results">
+          {steps.slice(0, 16).map((st, sIdx) => (
+            <article key={sIdx}>
+              <strong>{str(st.lane).toUpperCase()} · {str(st.title)}</strong>
+              <small>{[str(st.at), str(st.detail)].filter(Boolean).join(" · ")}</small>
+            </article>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // 10) Patient/date comparison (`compare`)
+  if (btype === "compare") {
+    const sum = obj(block.summary);
+    const labs = arr(block.labs);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title}</strong>
+        {sum && (
+          <div className="ip-report-kv">
+            <span>Compared: <b>{str(sum.testsCompared)}</b></span>
+            <span>Changed: <b>{str(sum.changed)}</b></span>
+            <span>Out of range A: <b>{str(sum.abnormalA)}</b></span>
+            <span>Out of range B: <b>{str(sum.abnormalB)}</b></span>
+          </div>
+        )}
+        <div className="guide-results">
+          {labs.slice(0, 12).map((l, lIdx) => (
+            <article key={lIdx}>
+              <strong>{str(l.test)}</strong>
+              <small>
+                A: {str(obj(l.a)?.value) || "—"} → B: {str(obj(l.b)?.value) || "—"}
+                {l.diff !== null && l.diff !== undefined ? ` (${Number(l.diff) > 0 ? "+" : ""}${str(l.diff)})` : ""}
+              </small>
+            </article>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // 11) Navigation / Download fallback
+  if (btype === "navigate") {
+    return (
+      <div key={idx} className="ip-report-block">
+        <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
+          Open on IP Report Website ↗
+        </a>
+      </div>
+    );
+  }
+
+  if (btype === "download") {
+    const p = obj(block.patient);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title || "Download PDF"}</strong>
+        <ReportFetchLinks
+          orgId={orgId}
+          csrf={csrf}
+          ipNo={str(p?.ipNo)}
+          uhid={str(p?.regNo)}
+          date={str(p?.date)}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div key={idx} className="ip-report-block">
+      <strong>{title}</strong>
     </div>
   );
 }
@@ -106,111 +570,20 @@ export function IpReportBlocks({
   return (
     <section className="archive-report ip-report-blocks" aria-label="IP Report results">
       <div className="ip-report-blocks-head">
-        <b>IP Report · Lab &amp; Discharge Data</b>
+        <b>IP Report · Lab, Discharge &amp; AOSTA HIS</b>
         <span className="copilot-source-badge" data-source="app">
           ip-report app
         </span>
       </div>
       {reply && <p className="ip-report-reply">{reply}</p>}
-      <small>Fetched privately from ip-report. Not saved in APIMAN chat memory or voice.</small>
-      {blocks.map((block, idx) => {
-        const btype = str(block.type);
-        const title = str(block.title) || btype;
-        const rows = arr(block.rows ?? block.items ?? block.results ?? block.timeline ?? block.events);
-        const totals =
-          block.totals && typeof block.totals === "object" && !Array.isArray(block.totals)
-            ? (block.totals as Record<string, unknown>)
-            : null;
-        const patient =
-          block.patient && typeof block.patient === "object" && !Array.isArray(block.patient)
-            ? (block.patient as Record<string, unknown>)
-            : null;
-        const depts = totals ? arr(totals.byDepartment) : [];
-        const wa =
-          totals?.whatsapp && typeof totals.whatsapp === "object" && !Array.isArray(totals.whatsapp)
-            ? (totals.whatsapp as Record<string, unknown>)
-            : null;
-
-        return (
-          <div key={idx} className="ip-report-block">
-            {title && <strong>{title}</strong>}
-            {totals && (
-              <div className="ip-report-kv">
-                {totals.patients !== undefined && <span>Patients: <b>{str(totals.patients)}</b></span>}
-                {totals.labReady !== undefined && <span>Lab ready: <b>{str(totals.labReady)}</b></span>}
-                {totals.summaryReady !== undefined && <span>Summary ready: <b>{str(totals.summaryReady)}</b></span>}
-                {wa?.delivered !== undefined && <span>Delivered: <b>{str(wa.delivered)}</b></span>}
-                {wa?.read !== undefined && <span>Read: <b>{str(wa.read)}</b></span>}
-                {wa?.failed !== undefined && <span>Failed: <b>{str(wa.failed)}</b></span>}
-              </div>
-            )}
-            {depts.length > 0 && (
-              <small>
-                {depts.map((d) => `${str(d.department)}: ${str(d.patients ?? d.count)}`).join(" · ")}
-              </small>
-            )}
-            {patient && (
-              <article>
-                <strong>
-                  {str(patient.name) || "Patient"} {str(patient.ipNo) && `(${str(patient.ipNo)})`}
-                </strong>
-                <div>
-                  {[
-                    str(patient.uhid) && `UHID ${str(patient.uhid)}`,
-                    str(patient.department),
-                    str(patient.doctor) && `Dr. ${str(patient.doctor)}`,
-                    str(patient.dischargeDate) && `Discharged ${str(patient.dischargeDate)}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </div>
-                {str(patient.diagnosis) && <small>Diagnosis: {str(patient.diagnosis)}</small>}
-                <ReportFetchLinks
-                  orgId={orgId}
-                  csrf={csrf}
-                  ipNo={str(patient.ipNo)}
-                  uhid={str(patient.uhid)}
-                />
-              </article>
-            )}
-            {rows.length > 0 && (
-              <div className="guide-results">
-                {rows.slice(0, 15).map((r, rIdx) => {
-                  const name = str(r.name ?? r.patientName ?? r.test ?? r.testName ?? r.label ?? r.event);
-                  const ipNo = str(r.ipNo ?? r.ipNumber ?? r.ip);
-                  const uhid = str(r.uhid ?? r.regNo);
-                  const meta = [
-                    uhid && `UHID ${uhid}`,
-                    str(r.department),
-                    str(r.date ?? r.dischargeDate ?? r.at ?? r.reportedAt),
-                    str(r.value) && `Value: ${str(r.value)}${str(r.unit) ? ` ${str(r.unit)}` : ""}`,
-                    str(r.status ?? r.flag ?? r.rangeStatus),
-                    str(r.whatsappStatus),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  return (
-                    <article key={rIdx}>
-                      <strong>
-                        {name || ipNo || uhid || `Record ${rIdx + 1}`}{" "}
-                        {name && ipNo ? `(${ipNo})` : ""}
-                      </strong>
-                      {meta && <small>{meta}</small>}
-                      {(str(r.detail) || str(r.message)) && (
-                        <blockquote>{str(r.detail) || str(r.message)}</blockquote>
-                      )}
-                      {(ipNo || uhid) && (
-                        <ReportFetchLinks orgId={orgId} csrf={csrf} ipNo={ipNo} uhid={uhid} />
-                      )}
-                    </article>
-                  );
-                })}
-                {rows.length > 15 && <small>Showing first 15 of {rows.length} rows.</small>}
-              </div>
-            )}
-          </div>
-        );
-      })}
+      <small>
+        Powered directly by ip-report (includes AOSTA HIS / EMR lookups). PDFs open securely via APIMAN proxy or on{" "}
+        <a href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
+          ipreport.mapims.edu.in
+        </a>
+        .
+      </small>
+      {blocks.map((block, idx) => renderSingleBlock(block, orgId, csrf, idx))}
     </section>
   );
 }

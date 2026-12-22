@@ -16,13 +16,10 @@ APIMAN's AI Co-Pilot can read live data from **external MAPIMS applications** th
   - `Apllication/ip_report/Patient_Reports_API_Specification.pdf`
 - **Endpoints wired:**
   1. `GET /api/health` — Public health check (works immediately, zero credentials).
-  2. `POST /api/assistant` — Server-to-server read-only Ask AI queries (`"today discharge count"`, `"yesterday discharge count by department"`, `"discharges today between 10 am and 2 pm"`, `"how many WhatsApp reports were delivered today?"`, `"is WhatsApp sending working right now?"`). Uses cookie login (`inv_session`) with **read-only least-privilege credentials** in `/opt/apiman/.env`:
-     ```bash
-     IPREPORT_AI_USER=<dedicated_readonly_username>
-     IPREPORT_AI_PASS=<dedicated_readonly_password>
-     ```
-     Recommended IP Report permissions: `Ask AI: Ask` (omit `Act`), `Discharge Reports: Read`, `WhatsApp Monitor: Read` (omit `Downloads & exports` if not needed).
-  3. `GET /api/reports` & `GET /api/reports/download` — Public Lab PDF / Discharge Summary PDF / ZIP lookup by UHID or IP Number. **Strictly local-only in APIMAN's private Patient Search** (never sent to Groq/Gemini cloud LLMs, chat memory, or voice).
+  2. `POST /api/assistant` — Full multi-turn read-only Ask AI proxy (`messages` up to 16 turns, `chatId`, `context`) using cached `inv_session` cookie with **`apiman_ai`** (`ai: ask`, `reports: read`, `labFinder: read`, `search: read`, `monitor: read`, `whatsappButton: false`). Supports **every read-only tool** from `investigation-chart`, including **AOSTA HIS / EMR lab lookups (`lab_report_lookup` for OP & IP PDFs)**, discharge reports/counts, patient search/details/journey/compare, Lab Finder cross-patient queries, WhatsApp monitor, portal manual/help, and `#1/#2` bundle exports (`export_results`).
+  3. `GET /api/reports` & `GET /api/reports/download` — Public Lab PDF / Discharge Summary PDF / ZIP lookup by UHID or IP Number (direct `https://ipreport.mapims.edu.in` links).
+  4. `GET /api/v1/organizations/{org}/connected-apps/ip-report/file?path=...` — Authenticated same-origin streaming proxy (allowlisted prefixes only, zero traversal, 15 MiB cap) attaching `inv_session` server-side so **Open PDF**, **Download PDF**, **Excel**, and **CSV** files from `/api/assistant/lookup/...`, `/api/assistant/export/...`, `/api/discharges/export`, `/api/admin/whatsapp/export`, and `/api/reports/:date/:ip/(pdf|summary-pdf)` open and download directly from APIMAN!
+- All responses carry `knowledge_domain: "connected_application"`, `knowledge_source: "app:ip-report"`, and the blue **`ip-report app`** badge.
 
 ### Privacy, Source Tagging & Safety Guardrails
 - **Explicit Knowledge Ownership (`knowledge_sources`):**

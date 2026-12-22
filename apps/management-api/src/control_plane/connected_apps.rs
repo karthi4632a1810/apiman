@@ -6,8 +6,9 @@ use crate::auth::{
 use apiman_shared::http::{ApiError, RequestIds};
 use axum::{
     Extension, Json, Router,
-    extract::{Path, State},
-    http::HeaderMap,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -24,6 +25,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub(super) const MAX_FETCH_BYTES: usize = 262_144;
+const MAX_PROXY_FILE_BYTES: usize = 15 * 1024 * 1024;
 const SESSION_TTL: Duration = Duration::from_secs(11 * 60 * 60);
 const DEFAULT_REGISTRY_PATH: &str = "config/connected_apps.json";
 
@@ -95,6 +97,8 @@ pub(super) struct AppEndpointsConfig {
     pub assistant: Option<EndpointSpec>,
     #[serde(default)]
     pub patient_reports: Option<PatientReportsSpec>,
+    #[serde(default)]
+    pub proxy_file_prefixes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -156,6 +160,10 @@ pub(super) fn router(state: AuthState) -> Router {
         .route(
             "/organizations/{organization_id}/connected-apps/{app_slug}/reports",
             post(handle_patient_reports),
+        )
+        .route(
+            "/organizations/{organization_id}/connected-apps/{app_slug}/file",
+            get(handle_proxy_app_file),
         )
         .with_state(state)
 }
@@ -597,6 +605,23 @@ pub(super) async fn query_app_assistant(
     question: &str,
     redact_for_cloud: bool,
 ) -> Value {
+    query_app_assistant_with_context(slug, question, None, None, None, redact_for_cloud).await
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(super) struct ChatTurn {
+    pub role: String,
+    pub content: String,
+}
+
+pub(super) async fn query_app_assistant_with_context(
+    slug: &str,
+    question: &str,
+    messages: Option<Vec<ChatTurn>>,
+    chat_id: Option<&str>,
+    context: Option<&Value>,
+    redact_for_cloud: bool,
+) -> Value {
     let Some(app) = find_app(slug) else {
         return json!({
             "ok": false,
@@ -604,10 +629,33 @@ pub(super) async fn query_app_assistant(
             "message": format!("No connected app registered for '{}'. Call list_connected_apps first.", slug),
         });
     };
-    let q = question.trim();
-    if q.is_empty() || q.len() > 1500 {
-        return json!({ "ok": false, "app": app.slug, "error": "invalid_question" });
+    let mut turns: Vec<ChatTurn> = messages
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| matches!(m.role.as_str(), "user" | "assistant") && !m.content.trim().is_empty())
+        .map(|m| ChatTurn {
+            role: m.role,
+            content: m.content.chars().take(2000).collect(),
+        })
+        .collect();
+    if turns.len() > 16 {
+        turns = turns.split_off(turns.len() - 16);
     }
+    let q = question.trim();
+    if turns.is_empty() {
+        if q.is_empty() || q.len() > 2000 {
+            return json!({ "ok": false, "app": app.slug, "error": "invalid_question" });
+        }
+        turns.push(ChatTurn {
+            role: "user".into(),
+            content: q.to_owned(),
+        });
+    }
+    let safe_chat_id = chat_id
+        .map(str::trim)
+        .filter(|s| (6..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("apiman01");
+
     let Some(spec) = &app.endpoints.assistant else {
         return json!({
             "ok": false,
@@ -625,11 +673,16 @@ pub(super) async fn query_app_assistant(
         Err(m) => return json!({ "ok": false, "app": app.slug, "error": m }),
     };
 
+    let mut payload = json!({
+        "messages": turns,
+        "chatId": safe_chat_id,
+    });
+    if let Some(ctx) = context.filter(|v| v.is_object()) {
+        payload["context"] = ctx.clone();
+    }
+
     for attempt in 0..2 {
-        let mut req = client.post(url.clone()).json(&json!({
-            "messages": [{ "role": "user", "content": q }],
-            "chatId": "apiman01",
-        }));
+        let mut req = client.post(url.clone()).json(&payload);
 
         if let Some(auth) = &app.auth {
             match auth.auth_type.as_str() {
@@ -704,6 +757,7 @@ pub(super) async fn query_app_assistant(
             "knowledge_label": format!("{} application", app.slug),
             "app": app.slug,
             "base_url": app.base_url,
+            "chatId": safe_chat_id,
             "reply": data.get("reply").and_then(Value::as_str).unwrap_or(""),
             "fallback": data.get("fallback").and_then(Value::as_bool).unwrap_or(false),
             "blocks": blocks,
@@ -713,6 +767,198 @@ pub(super) async fn query_app_assistant(
     }
 
     json!({ "ok": false, "app": app.slug, "error": "auth_retry_exhausted" })
+}
+
+fn is_allowed_proxy_path(raw_path: &str, prefixes: &[String]) -> bool {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 600
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains('\r')
+        || trimmed.contains('\n')
+        || trimmed.contains('@')
+    {
+        return false;
+    }
+    let path_only = trimmed.split('?').next().unwrap_or(trimmed);
+    let lower = path_only.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    if lower.starts_with("/api/users")
+        || lower.starts_with("/api/settings")
+        || lower.starts_with("/api/audit")
+    {
+        return false;
+    }
+    prefixes
+        .iter()
+        .any(|p| !p.is_empty() && path_only.starts_with(p))
+}
+
+fn sanitize_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(100)
+        .collect();
+    if cleaned.is_empty() {
+        "report.bin".into()
+    } else {
+        cleaned
+    }
+}
+
+fn allowlisted_content_type(raw: &str) -> &'static str {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("application/pdf") {
+        "application/pdf"
+    } else if low.contains("spreadsheetml.sheet") {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else if low.contains("text/csv") {
+        "text/csv; charset=utf-8"
+    } else if low.contains("application/json") {
+        "application/json; charset=utf-8"
+    } else if low.contains("application/zip") {
+        "application/zip"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+#[derive(Deserialize)]
+struct ProxyFileQuery {
+    path: String,
+    #[serde(default)]
+    download: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+async fn handle_proxy_app_file(
+    State(state): State<AuthState>,
+    Extension(ids): Extension<RequestIds>,
+    Path((org, app_slug)): Path<(Uuid, String)>,
+    Query(query): Query<ProxyFileQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let session = authenticate_session(&state, ids, &headers).await?;
+    require_org_permission(
+        &state,
+        ids,
+        &session,
+        org,
+        OrganizationPermission::OrganizationManage,
+    )
+    .await?;
+    let Some(app) = find_app(&app_slug) else {
+        return Err(ApiError::NotFound.response(ids));
+    };
+    if !is_allowed_proxy_path(&query.path, &app.endpoints.proxy_file_prefixes) {
+        return Err(ApiError::BadRequest.response(ids));
+    }
+    let url =
+        join_app_url(&app, query.path.trim()).map_err(|_| ApiError::BadRequest.response(ids))?;
+    let client = build_pinned_public_client(&url)
+        .await
+        .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+
+    for attempt in 0..2 {
+        let mut req = client.get(url.clone());
+        if let Some(auth) = &app.auth {
+            if auth.auth_type == "cookie_login" {
+                let cookie = get_cached_cookie(&app, attempt == 1)
+                    .await
+                    .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+                req = req.header(reqwest::header::COOKIE, cookie);
+            } else if auth.auth_type == "bearer" {
+                if let Some(tok) = auth
+                    .token_env
+                    .as_deref()
+                    .and_then(|k| std::env::var(k).ok())
+                    .filter(|v| !v.trim().is_empty())
+                {
+                    req = req.bearer_auth(tok.trim());
+                }
+            }
+        }
+        let mut resp = req
+            .send()
+            .await
+            .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && attempt == 0
+            && app
+                .auth
+                .as_ref()
+                .is_some_and(|a| a.auth_type == "cookie_login")
+        {
+            continue;
+        }
+        let status = resp.status();
+        if !status.is_success() {
+            return Err((
+                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+                Json(json!({ "ok": false, "error": "upstream_file_unavailable", "status": status.as_u16() })),
+            )
+                .into_response());
+        }
+        let ctype = allowlisted_content_type(
+            resp.headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+        );
+        let fallback_name = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|cd| cd.split("filename=").nth(1))
+            .map(|s| s.trim_matches('"').trim().to_owned())
+            .unwrap_or_else(|| "report.pdf".into());
+        let fname = sanitize_filename(query.name.as_deref().unwrap_or(&fallback_name));
+        let disp_mode = if matches!(query.download.as_deref(), Some("1" | "true")) {
+            "attachment"
+        } else if ctype == "application/pdf" {
+            "inline"
+        } else {
+            "attachment"
+        };
+
+        let mut bytes = Vec::with_capacity(16 * 1024);
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|_| ApiError::ServiceUnavailable.response(ids))?
+        {
+            if bytes.len() + chunk.len() > MAX_PROXY_FILE_BYTES {
+                return Err(ApiError::PayloadTooLarge.response(ids));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
+        let mut out = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, ctype)
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("{disp_mode}; filename=\"{fname}\""),
+            )
+            .header(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            )
+            .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
+            .body(Body::from(bytes))
+            .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
+        attach_refreshed_cookie(&mut out, &session);
+        return Ok(out);
+    }
+
+    Err(ApiError::ServiceUnavailable.response(ids))
 }
 
 #[derive(Deserialize)]
@@ -871,6 +1117,12 @@ struct LocalAppQueryRequest {
     mode: String,
     #[serde(default)]
     question: String,
+    #[serde(default)]
+    messages: Option<Vec<ChatTurn>>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    context: Option<Value>,
 }
 
 fn default_assistant_mode() -> String {
@@ -899,7 +1151,15 @@ async fn handle_query_connected_app(
     let out = if req.mode.eq_ignore_ascii_case("health") {
         check_app_health(&app_slug).await
     } else {
-        query_app_assistant(&app_slug, &req.question, false).await
+        query_app_assistant_with_context(
+            &app_slug,
+            &req.question,
+            req.messages,
+            req.chat_id.as_deref(),
+            req.context.as_ref(),
+            false,
+        )
+        .await
     };
     let mut response = Json(out).into_response();
     attach_refreshed_cookie(&mut response, &session);
@@ -973,6 +1233,43 @@ mod tests {
         assert!(
             same_origin_url(base, "http://ipreport.mapims.edu.in/api/reports/download").is_none()
         );
+    }
+
+    #[test]
+    fn allowlists_safe_proxy_file_paths_and_blocks_traversal() {
+        let prefixes = vec![
+            "/api/assistant/lookup/".into(),
+            "/api/assistant/export/".into(),
+            "/api/discharges/export".into(),
+            "/api/admin/whatsapp/export".into(),
+            "/api/reports/".into(),
+        ];
+        assert!(is_allowed_proxy_path(
+            "/api/assistant/lookup/2026-12-22/abc123def456.pdf?name=Lab.pdf&download=1",
+            &prefixes
+        ));
+        assert!(is_allowed_proxy_path(
+            "/api/assistant/export/2026-12-22/deadbeef0011.xlsx?name=bundle.xlsx",
+            &prefixes
+        ));
+        assert!(is_allowed_proxy_path(
+            "/api/discharges/export?format=pdf&from=2026-12-22&to=2026-12-22",
+            &prefixes
+        ));
+        assert!(!is_allowed_proxy_path("/api/users", &prefixes));
+        assert!(!is_allowed_proxy_path("/api/settings", &prefixes));
+        assert!(!is_allowed_proxy_path(
+            "/api/assistant/lookup/../users",
+            &prefixes
+        ));
+        assert!(!is_allowed_proxy_path(
+            "https://evil.example/a.pdf",
+            &prefixes
+        ));
+        assert!(!is_allowed_proxy_path(
+            "/api/assistant/lookup/%2e%2e/secret",
+            &prefixes
+        ));
     }
 
     #[test]

@@ -21,8 +21,12 @@ import {
   fetchConnectedAppReports,
   isSafeHttpsUrl,
   queryConnectedApp,
+  type ConnectedAppChatTurn,
   type ExternalPatientReport,
 } from "./connectedApps";
+
+const newIpChatId = () =>
+  `apiman${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 import {
   downloadCustomReport,
   evaluateReport,
@@ -235,6 +239,33 @@ export function Assistant({
     reply: string;
     blocks: Record<string, unknown>[];
   } | null>(null);
+  const ipChatIdRef = useRef(newIpChatId());
+  const ipMessagesRef = useRef<ConnectedAppChatTurn[]>([]);
+  const ipContextRef = useRef<Record<string, unknown>>({});
+  function resetIpChat() {
+    ipChatIdRef.current = newIpChatId();
+    ipMessagesRef.current = [];
+    ipContextRef.current = {};
+  }
+  function updateIpContextFromBlocks(blocks: Record<string, unknown>[]) {
+    for (const b of blocks) {
+      if (b.type === "labResults" && b.query) {
+        ipContextRef.current.lastLabQuery = b.query;
+      }
+      if (b.type === "patientDetails" && b.record && typeof b.record === "object") {
+        const rec = b.record as Record<string, unknown>;
+        if (rec.ipNo) ipContextRef.current.lastPatient = { ipNo: rec.ipNo, date: rec.date };
+      }
+      if (b.type === "labLookup" && b.found) {
+        ipContextRef.current.lastLookup = {
+          day: b.day,
+          lookupId: b.lookupId,
+          id: b.id,
+          name: (b.patient as Record<string, unknown> | undefined)?.name,
+        };
+      }
+    }
+  }
   const privateSearch = !!patientQuery || !!files.length;
   function exitPatientSearch() {
     ask("");
@@ -242,6 +273,7 @@ export function Assistant({
     setResult(undefined);
     setExternalReport(null);
     setExternalBlocks(null);
+    resetIpChat();
     setRows([]);
     setFiles([]);
     inputRef.current?.focus();
@@ -473,22 +505,37 @@ export function Assistant({
               }
             }
             if (!report.archive?.items.length) {
-              setStep("Checking ip-report Lab & Discharge database…");
+              setStep("Querying ip-report AI (Lab, Discharge & AOSTA HIS)…");
+              const nextTurns: ConnectedAppChatTurn[] = [
+                ...ipMessagesRef.current,
+                { role: "user" as const, content: q },
+              ].slice(-16);
               const ipRes = await queryConnectedApp(
                 org.organizationId,
                 csrf,
                 "ip-report",
                 "assistant",
                 q,
+                {
+                  messages: nextTurns,
+                  chatId: ipChatIdRef.current,
+                  context: ipContextRef.current,
+                },
               ).catch(() => null);
               check();
               if (ipRes?.ok && (ipRes.reply || (ipRes.blocks && ipRes.blocks.length > 0))) {
+                const blocks = Array.isArray(ipRes.blocks) ? ipRes.blocks : [];
+                updateIpContextFromBlocks(blocks);
+                ipMessagesRef.current = [
+                  ...nextTurns,
+                  { role: "assistant" as const, content: (ipRes.reply || "").slice(0, 2000) },
+                ].slice(-16);
                 setExternalBlocks({
                   reply: ipRes.reply || "",
-                  blocks: Array.isArray(ipRes.blocks) ? ipRes.blocks : [],
+                  blocks,
                 });
                 extSummary +=
-                  " Loaded matching Lab & Discharge results directly from the ip-report application below.";
+                  " Loaded results directly from the ip-report application (AOSTA HIS / Lab / Discharge) below.";
               }
             }
           }
@@ -669,12 +716,23 @@ export function Assistant({
               ? `Checking ${appCall.app} health…`
               : `Querying ${appCall.app} directly (local mode)…`,
           );
+          const nextTurns: ConnectedAppChatTurn[] =
+            appCall.mode === "assistant"
+              ? [...ipMessagesRef.current, { role: "user" as const, content: q }].slice(-16)
+              : [];
           const appRes = await queryConnectedApp(
             org.organizationId,
             csrf,
             appCall.app,
             appCall.mode,
             appCall.question,
+            appCall.mode === "assistant"
+              ? {
+                  messages: nextTurns,
+                  chatId: ipChatIdRef.current,
+                  context: ipContextRef.current,
+                }
+              : undefined,
           ).catch(() => null);
           check();
           if (!appRes) {
@@ -694,13 +752,20 @@ export function Assistant({
             );
             return;
           }
-          if (appRes.ok && appRes.reply) {
+          if (appRes.ok && (appRes.reply || (appRes.blocks && appRes.blocks.length > 0))) {
+            const blocks = Array.isArray(appRes.blocks) ? appRes.blocks : [];
+            updateIpContextFromBlocks(blocks);
+            ipMessagesRef.current = [
+              ...nextTurns,
+              { role: "assistant" as const, content: (appRes.reply || "").slice(0, 2000) },
+            ].slice(-16);
+            setExternalBlocks({ reply: appRes.reply || "", blocks });
             setCopilotTrace({
-              thought: `Read directly from the ${appCall.app} application API.`,
+              thought: `Answered directly by the ${appCall.app} application Ask AI (supports AOSTA HIS / EMR, Lab & Discharge, and PDF/Excel/CSV exports).`,
               tools: [{ tool: "query_connected_app", args: { app: appCall.app, mode: "assistant" } }],
               sources: [`app:${appCall.app}`],
             });
-            say(`[${appCall.app} app] ${appRes.reply}`);
+            say(appRes.reply ? `[${appCall.app} app] ${appRes.reply}` : `[${appCall.app} app] Done — see cards below.`);
             return;
           }
           say(
@@ -1530,7 +1595,10 @@ export function Assistant({
                     {permitted && (
                       <>
                         <button onClick={() => void submit("Check patient data")}>
-                          Find a patient report
+                          IP Report AI (Lab, Discharge &amp; AOSTA)
+                        </button>
+                        <button onClick={() => void submit("Show today's discharges")}>
+                          Today&apos;s discharges (ip-report)
                         </button>
                         <button onClick={() => void submit("Show archived WATI files")}>
                           Browse WATI archive
@@ -1705,11 +1773,30 @@ export function Assistant({
                 )}
                 {permitted && patientQuery?.op === "clarify" && !busy && (
                   <div className="guide-exports" aria-label="Patient search options">
-                    {["IP number", "UHID", "Patient name", "PCV above", ...(files.length ? [] : ["Patient phone"])].map((prefix) => (
-                      <button key={prefix} onClick={() => {
-                        ask(prefix + " ");
-                        inputRef.current?.focus();
-                      }}>{prefix}</button>
+                    {[
+                      "IP number",
+                      "UHID",
+                      "Patient name",
+                      "PCV above",
+                      "Show today's discharges",
+                      "Is WhatsApp working right now?",
+                      ...(files.length ? [] : ["Patient phone"]),
+                    ].map((prefix) => (
+                      <button
+                        key={prefix}
+                        onClick={() => {
+                          if (prefix.includes("?")) {
+                            void submit(prefix);
+                          } else if (prefix.startsWith("Show ")) {
+                            void submit(prefix);
+                          } else {
+                            ask(prefix + " ");
+                            inputRef.current?.focus();
+                          }
+                        }}
+                      >
+                        {prefix}
+                      </button>
                     ))}
                   </div>
                 )}
@@ -2028,7 +2115,9 @@ export function Assistant({
           {permitted && privateSearch && (
             <div className="guide-private">
               <Shield size={14} />
-              <span>{files.length ? "Attached PDFs" : "Patient search"} · No cloud or chat history</span>
+              <span>
+                {files.length ? "Attached PDFs" : "IP Report AI · AOSTA HIS / Lab / Discharge"} · No APIMAN cloud/memory
+              </span>
               <button type="button" disabled={busy} onClick={exitPatientSearch}>
                 Exit
               </button>

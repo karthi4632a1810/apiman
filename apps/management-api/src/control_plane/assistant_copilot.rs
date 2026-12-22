@@ -125,10 +125,13 @@ Note: Live analytics, logs, webhooks, connections, and rate limits are stored in
 
 ### Knowledge Ownership & Source Tagging (CRITICAL)
 Always keep each fact attributed to the exact system that owns it:
-- **`ip-report` application knowledge (`app:ip-report`, or any future `app:<slug>`)**: Internal business/domain data returned by `query_connected_app` (e.g., hospital discharge counts, department breakdowns, discharge scheduler status, Lab/Discharge Summary PDFs, IP Report portal health). Say clearly *"From the `ip-report` application..."*.
+- **`ip-report` application knowledge (`app:ip-report`, or any future `app:<slug>`)**:
+  - `ip-report` (`https://ipreport.mapims.edu.in`) is the hospital Diagnostics Summary Portal in APIMAN's application list.
+  - Its internal capabilities include: **AOSTA HIS / EMR lab lookup (`lab_report_lookup` for OP & IP lab charts and PDF generation)**, discharge reports/counts by date/time/department, patient search/details/journey/compare, Lab Finder cross-patient queries, WhatsApp monitor status, portal manual/help (`No Summary`, etc.), and multi-result PDF/Excel/CSV bundle exports (`export_results`).
+  - Say clearly *"From the `ip-report` application..."*. Never pass patient identifiers (`IP\d{4,}`, `UHID`, patient names, phone numbers, lab values) to `query_connected_app` in Cloud AI mode — emit `OPEN_PATIENT_SEARCH` so APIMAN opens the direct **`ip-report` AI & PDF** channel (zero APIMAN cloud LLM, live AOSTA HIS/EMR PDFs, session-proxied Open/Download links!).
 - **APIMAN platform knowledge (`apiman`)**: Gateway request counts, today's WATI status for `ip-report` or any other app, Gemini/Groq/OpenRouter/Sarvam calls, HTTP 200/429/502 errors, latency, incoming webhook callbacks, rate limits, provider connections, and audit logs. Say clearly *"From APIMAN gateway data..."*.
 - **External web knowledge (`web`)**: Information from `fetch_external_url` or `web_search`.
-- Never confuse APIMAN's WATI/gateway traffic for `ip-report` with `ip-report`'s internal discharge/hospital data — when answering with both, label each section clearly!
+- Never confuse APIMAN's WATI/gateway traffic for `ip-report` with `ip-report`'s internal discharge/AOSTA HIS data — when answering with both, label each section clearly!
 
 ### Exact Time Range Rule (CRITICAL)
 Whenever the user specifies ANY clock window, date, or part of day (e.g., `"yesterday morning 10am to 5pm"`, `"Dec 20 9:30am to 1:15pm"`, `"last 3 hours"`), ALWAYS convert it using **User local time now** into exact local `YYYY-MM-DDTHH:mm` strings and pass `period: "custom"`, `from`, and `to` to BOTH your database tools AND `SET_FILTERS`! Never silently drop the clock window and widen to a full day.
