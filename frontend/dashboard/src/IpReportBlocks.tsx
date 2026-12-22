@@ -28,18 +28,40 @@ function isoToDmy(iso: string): string {
   return m ? `${m[3]}-${m[2]}-${m[1]}` : iso;
 }
 
+function toProxiedReportUrl(
+  orgId: string,
+  rawUrl: string | null | undefined,
+  fileName: string,
+  download = false,
+): string | null {
+  if (!rawUrl || !isSafeHttpsUrl(rawUrl, IP_REPORT_ORIGIN)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    return connectedAppFileUrl(orgId, "ip-report", `${parsed.pathname}${parsed.search}`, {
+      download,
+      name: fileName,
+    });
+  } catch {
+    return null;
+  }
+}
+
 function ReportFetchLinks({
   orgId,
   csrf,
   ipNo,
   uhid,
   date,
+  labState,
+  summaryState,
 }: {
   orgId: string;
   csrf: string;
   ipNo?: string;
   uhid?: string;
   date?: string;
+  labState?: string;
+  summaryState?: string;
 }) {
   const [loading, setLoading] = useState(false);
   const [links, setLinks] = useState<{
@@ -58,58 +80,58 @@ function ReportFetchLinks({
         uhid: !ipNo ? uhid || undefined : undefined,
       });
       if (!res.ok) {
-        setErr("Report PDFs unavailable.");
+        setErr("No lab or summary PDF available via API yet.");
       } else {
-        setLinks({
-          lab: res.reports?.lab?.available ? res.reports.lab.downloadUrl : null,
-          summary: res.reports?.summary?.available ? res.reports.summary.downloadUrl : null,
-          zip: res.reports?.zip?.available ? res.reports.zip.downloadUrl : null,
-        });
+        const lab = res.reports?.lab?.available ? res.reports.lab.downloadUrl : null;
+        const summary = res.reports?.summary?.available ? res.reports.summary.downloadUrl : null;
+        const zip = res.reports?.zip?.available ? res.reports.zip.downloadUrl : null;
+        if (!lab && !summary && !zip) {
+          setErr("Checked Report API — no PDF ready for this patient yet.");
+        }
+        setLinks({ lab, summary, zip });
       }
     } catch {
-      setErr("Could not fetch report links.");
+      setErr("Could not check report API.");
     } finally {
       setLoading(false);
     }
   }
 
-  const directLab =
-    ipNo && date
-      ? connectedAppFileUrl(
-          orgId,
-          "ip-report",
-          `/api/reports/${encodeURIComponent(date)}/${encodeURIComponent(ipNo)}/pdf`,
-          { name: `Lab-Report-${ipNo}.pdf` },
-        )
-      : null;
-  const directSummary =
-    ipNo && date
-      ? connectedAppFileUrl(
-          orgId,
-          "ip-report",
-          `/api/reports/${encodeURIComponent(date)}/${encodeURIComponent(ipNo)}/summary-pdf`,
-          { name: `Discharge-Summary-${ipNo}.pdf` },
-        )
-      : null;
-
   if (!ipNo && !uhid) return null;
-  if (!links && !directLab) {
-    return (
-      <div className="guide-exports">
-        <button type="button" disabled={loading} onClick={() => void load()}>
-          {loading ? "Loading PDFs…" : "Get Lab / Summary PDFs"}
-        </button>
-        <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
-          Open IP Report ↗
-        </a>
-        {err && <small role="alert">{err}</small>}
-      </div>
+
+  const idLabel = ipNo || uhid || "Patient";
+  const makeDownloadUrl = (type: "lab" | "summary" | "zip", name: string) =>
+    connectedAppFileUrl(
+      orgId,
+      "ip-report",
+      `/api/reports/download?${buildExportQueryString({
+        type,
+        ipnumber: ipNo || undefined,
+        uhid: !ipNo ? uhid || undefined : undefined,
+        date: date || undefined,
+      })}`,
+      { download: type === "zip", name },
     );
-  }
-  const labUrl = links?.lab && isSafeHttpsUrl(links.lab, IP_REPORT_ORIGIN) ? links.lab : directLab;
-  const sumUrl =
-    links?.summary && isSafeHttpsUrl(links.summary, IP_REPORT_ORIGIN) ? links.summary : directSummary;
-  const zipUrl = links?.zip && isSafeHttpsUrl(links.zip, IP_REPORT_ORIGIN) ? links.zip : null;
+
+  const knowsAvailability = labState !== undefined || summaryState !== undefined;
+  const labReady = labState === "ready";
+  const summaryReady = summaryState === "ready";
+
+  const labUrl = links
+    ? toProxiedReportUrl(orgId, links.lab, `Lab-Report-${idLabel}.pdf`)
+    : !knowsAvailability || labReady
+      ? makeDownloadUrl("lab", `Lab-Report-${idLabel}.pdf`)
+      : null;
+  const sumUrl = links
+    ? toProxiedReportUrl(orgId, links.summary, `Discharge-Summary-${idLabel}.pdf`)
+    : !knowsAvailability || summaryReady
+      ? makeDownloadUrl("summary", `Discharge-Summary-${idLabel}.pdf`)
+      : null;
+  const zipUrl = links
+    ? toProxiedReportUrl(orgId, links.zip, `Reports-${idLabel}.zip`, true)
+    : labReady && summaryReady
+      ? makeDownloadUrl("zip", `Reports-${idLabel}.zip`)
+      : null;
 
   return (
     <div className="guide-exports">
@@ -128,9 +150,15 @@ function ReportFetchLinks({
           Download ZIP
         </a>
       )}
+      {knowsAvailability && !labReady && !summaryReady && !links && (
+        <button type="button" disabled={loading} onClick={() => void load()}>
+          {loading ? "Checking API…" : "Check Report API"}
+        </button>
+      )}
       <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
         IP Report Site ↗
       </a>
+      {err && <small role="alert">{err}</small>}
     </div>
   );
 }
@@ -318,7 +346,14 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
                     .filter(Boolean)
                     .join(" · ")}
                 </small>
-                <ReportFetchLinks orgId={orgId} csrf={csrf} ipNo={str(r.ipNo)} date={str(r.date)} />
+                <ReportFetchLinks
+                  orgId={orgId}
+                  csrf={csrf}
+                  ipNo={str(r.ipNo)}
+                  date={str(r.date)}
+                  labState={str(r.lab) || undefined}
+                  summaryState={str(r.summary) || undefined}
+                />
               </article>
             ))}
             {rows.length > 10 && <small>Showing 10 of {rows.length}. Download below for all rows.</small>}

@@ -223,7 +223,7 @@ export async function fetchConnectedAppReports(
         lab: params.lab ?? true,
         summary: params.summary ?? true,
       }),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(45000),
     },
   );
   if (!resp.ok) {

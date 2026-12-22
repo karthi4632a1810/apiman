@@ -200,6 +200,13 @@ pub(super) fn is_public_ip(ip: IpAddr) -> bool {
 }
 
 pub(super) async fn build_pinned_public_client(url: &Url) -> Result<reqwest::Client, String> {
+    build_pinned_public_client_with_timeout(url, Duration::from_secs(18)).await
+}
+
+async fn build_pinned_public_client_with_timeout(
+    url: &Url,
+    req_timeout: Duration,
+) -> Result<reqwest::Client, String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Only http:// and https:// URLs are allowed.".into());
     }
@@ -226,7 +233,7 @@ pub(super) async fn build_pinned_public_client(url: &Url) -> Result<reqwest::Cli
 
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(18))
+        .timeout(req_timeout)
         .user_agent("APIMAN-CoPilot/1.0 (+https://apiman.mapims.edu.in)")
         .resolve_to_addrs(host, &addrs)
         .build()
@@ -573,7 +580,8 @@ pub(super) async fn check_app_health(slug: &str) -> Value {
         Ok(u) => u,
         Err(m) => return json!({ "ok": false, "app": app.slug, "error": m }),
     };
-    let client = match build_pinned_public_client(&url).await {
+    let client = match build_pinned_public_client_with_timeout(&url, Duration::from_secs(45)).await
+    {
         Ok(c) => c,
         Err(m) => return json!({ "ok": false, "app": app.slug, "error": m }),
     };
@@ -668,7 +676,8 @@ pub(super) async fn query_app_assistant_with_context(
         Ok(u) => u,
         Err(m) => return json!({ "ok": false, "app": app.slug, "error": m }),
     };
-    let client = match build_pinned_public_client(&url).await {
+    let client = match build_pinned_public_client_with_timeout(&url, Duration::from_secs(45)).await
+    {
         Ok(c) => c,
         Err(m) => return json!({ "ok": false, "app": app.slug, "error": m }),
     };
@@ -862,7 +871,8 @@ async fn handle_proxy_app_file(
     }
     let url =
         join_app_url(&app, query.path.trim()).map_err(|_| ApiError::BadRequest.response(ids))?;
-    let client = build_pinned_public_client(&url)
+    // Allow extra time for on-demand EMR PDF generation via /api/reports/download.
+    let client = build_pinned_public_client_with_timeout(&url, Duration::from_secs(45))
         .await
         .map_err(|_| ApiError::ServiceUnavailable.response(ids))?;
 
@@ -1029,7 +1039,8 @@ pub(super) async fn fetch_patient_reports(slug: &str, params: &PatientReportsReq
         }
     }
 
-    let client = match build_pinned_public_client(&url).await {
+    let client = match build_pinned_public_client_with_timeout(&url, Duration::from_secs(45)).await
+    {
         Ok(c) => c,
         Err(m) => return json!({ "ok": false, "error": m }),
     };
