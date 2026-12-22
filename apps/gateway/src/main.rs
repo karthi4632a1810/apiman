@@ -20,8 +20,8 @@ use config::GatewayConfig;
 use database::{Database, DatabaseConfig};
 use dragonfly::DragonflyClient;
 use proxy::{
-    ConcurrencyLimiter, GatewayState, transparent_proxy_app_path, transparent_proxy_app_root,
-    transparent_proxy_path, transparent_proxy_root,
+    ConcurrencyLimiter, GatewayState, UpstreamClientPool, transparent_proxy_app_path,
+    transparent_proxy_app_root, transparent_proxy_path, transparent_proxy_root,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -120,6 +120,7 @@ async fn serve(
         config: Arc::new(config),
         limiter: limiter.clone(),
         dragonfly,
+        upstream_clients: UpstreamClientPool::default(),
         wati_template_cache: WatiTemplateCache::default(),
     };
 
@@ -194,6 +195,7 @@ mod tests {
                 config.max_concurrent_per_org,
             )),
             dragonfly: None,
+            upstream_clients: UpstreamClientPool::default(),
             wati_template_cache: WatiTemplateCache::default(),
         };
         let app = router(state);

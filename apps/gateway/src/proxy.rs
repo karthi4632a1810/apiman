@@ -48,6 +48,65 @@ pub(crate) const DB_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const STREAM_CHANNEL_CAPACITY: usize = 8;
 const MAX_FORWARDED_HEADER_BYTES: usize = 4096;
 const PROXY_ALLOWED_METHODS_HEADER: &str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
+const UPSTREAM_DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+const UPSTREAM_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+const UPSTREAM_POOL_MAX_IDLE_PER_HOST: usize = 32;
+const UPSTREAM_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+const UPSTREAM_CLIENT_CACHE_MAX_ENTRIES: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct UpstreamClientKey {
+    scheme: String,
+    host: String,
+    port: u16,
+    allow_loopback: bool,
+}
+
+struct CachedUpstreamClient {
+    client: reqwest::Client,
+    expires_at: Instant,
+}
+
+/// Reuses SSRF-verified, DNS-pinned `reqwest::Client` instances per upstream
+/// origin so warm calls keep TCP/TLS connections alive instead of paying a
+/// fresh DNS lookup + handshake on every request.
+#[derive(Clone, Default)]
+pub struct UpstreamClientPool {
+    entries: Arc<Mutex<HashMap<UpstreamClientKey, CachedUpstreamClient>>>,
+}
+
+impl UpstreamClientPool {
+    fn get_fresh(&self, key: &UpstreamClientKey, now: Instant) -> Option<reqwest::Client> {
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get(key)
+            .filter(|entry| now < entry.expires_at)
+            .map(|entry| entry.client.clone())
+    }
+
+    fn insert(&self, key: UpstreamClientKey, client: reqwest::Client, now: Instant) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() >= UPSTREAM_CLIENT_CACHE_MAX_ENTRIES {
+            guard.retain(|_, entry| now < entry.expires_at);
+            if guard.len() >= UPSTREAM_CLIENT_CACHE_MAX_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(
+            key,
+            CachedUpstreamClient {
+                client,
+                expires_at: now + UPSTREAM_DNS_CACHE_TTL,
+            },
+        );
+    }
+}
 
 #[derive(Clone)]
 pub struct GatewayState {
@@ -56,6 +115,7 @@ pub struct GatewayState {
     pub config: Arc<GatewayConfig>,
     pub limiter: Arc<ConcurrencyLimiter>,
     pub dragonfly: Option<Arc<DragonflyClient>>,
+    pub upstream_clients: UpstreamClientPool,
     pub(crate) wati_template_cache: WatiTemplateCache,
 }
 
@@ -1513,27 +1573,49 @@ pub(crate) async fn build_pinned_client(
     upstream_url: &url::Url,
     allow_loopback: bool,
 ) -> Result<reqwest::Client, Response> {
-    let Ok(addrs) = resolve_and_check_ssrf(upstream_url, allow_loopback).await else {
+    let Some(host) = upstream_url.host_str() else {
         return Err(ApiError::ProviderDisabled.response(ids));
     };
-    let Some(host) = upstream_url.host_str() else {
+    let Some(port) = upstream_url.port_or_known_default() else {
         return Err(ApiError::ProviderDisabled.response(ids));
     };
     let normalized_host = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
+        .unwrap_or(host)
+        .to_ascii_lowercase();
+    let cache_key = UpstreamClientKey {
+        scheme: upstream_url.scheme().to_ascii_lowercase(),
+        host: normalized_host.clone(),
+        port,
+        allow_loopback,
+    };
+    if let Some(cached) = state.upstream_clients.get_fresh(&cache_key, Instant::now()) {
+        return Ok(cached);
+    }
+
+    let Ok(addrs) = resolve_and_check_ssrf(upstream_url, allow_loopback).await else {
+        return Err(ApiError::ProviderDisabled.response(ids));
+    };
 
     let mut client_builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(Policy::none())
-        .connect_timeout(state.config.connect_timeout);
+        .connect_timeout(state.config.connect_timeout)
+        .pool_max_idle_per_host(UPSTREAM_POOL_MAX_IDLE_PER_HOST)
+        .pool_idle_timeout(UPSTREAM_POOL_IDLE_TIMEOUT)
+        .tcp_keepalive(UPSTREAM_TCP_KEEPALIVE)
+        .tcp_nodelay(true);
     if normalized_host.parse::<IpAddr>().is_err() {
-        client_builder = client_builder.resolve_to_addrs(normalized_host, &addrs);
+        client_builder = client_builder.resolve_to_addrs(&normalized_host, &addrs);
     }
-    client_builder
+    let client = client_builder
         .build()
-        .map_err(|_| ApiError::UpstreamUnavailable.response(ids))
+        .map_err(|_| ApiError::UpstreamUnavailable.response(ids))?;
+    state
+        .upstream_clients
+        .insert(cache_key, client.clone(), Instant::now());
+    Ok(client)
 }
 
 pub(crate) fn apply_provider_auth(
@@ -1947,6 +2029,42 @@ mod tests {
         assert_eq!(
             strip_app_proxy_prefix("wati", "api/v1/sendTemplateMessage".to_owned()),
             "api/v1/sendTemplateMessage"
+        );
+    }
+
+    #[test]
+    fn upstream_client_pool_caches_by_origin_and_expires() {
+        let pool = UpstreamClientPool::default();
+        let now = Instant::now();
+        let key_a = UpstreamClientKey {
+            scheme: "https".into(),
+            host: "api.groq.com".into(),
+            port: 443,
+            allow_loopback: false,
+        };
+        let key_b = UpstreamClientKey {
+            scheme: "https".into(),
+            host: "live-mt-server.wati.io".into(),
+            port: 443,
+            allow_loopback: false,
+        };
+        let client = reqwest::Client::new();
+        assert!(pool.get_fresh(&key_a, now).is_none());
+        pool.insert(key_a.clone(), client, now);
+        assert!(
+            pool.get_fresh(&key_a, now + Duration::from_secs(10))
+                .is_some()
+        );
+        assert!(
+            pool.get_fresh(&key_b, now + Duration::from_secs(10))
+                .is_none()
+        );
+        assert!(
+            pool.get_fresh(
+                &key_a,
+                now + UPSTREAM_DNS_CACHE_TTL + Duration::from_secs(1)
+            )
+            .is_none()
         );
     }
 }
