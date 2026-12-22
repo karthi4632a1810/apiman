@@ -1,0 +1,97 @@
+.apiman-tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 20000;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-solid) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--teal) 42%, var(--border-strong));
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.36),
+    0 0 18px color-mix(in srgb, var(--teal) 14%, transparent);
+  color: var(--text, #eef4f7);
+  font:
+    550 12px/1.38 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+    Roboto, system-ui, sans-serif;
+  letter-spacing: 0.005em;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  will-change: transform, opacity;
+  animation: apiman-tip-in 130ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.apiman-tooltip::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: color-mix(in srgb, var(--panel-solid) 94%, transparent);
+  border: 1px solid color-mix(in srgb, var(--teal) 42%, var(--border-strong));
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.apiman-tooltip[data-placement="top"]::after {
+  left: var(--tip-arrow, 50%);
+  bottom: -5px;
+  margin-left: -4px;
+  border-top: 0;
+  border-left: 0;
+}
+
+.apiman-tooltip[data-placement="bottom"]::after {
+  left: var(--tip-arrow, 50%);
+  top: -5px;
+  margin-left: -4px;
+  border-bottom: 0;
+  border-right: 0;
+}
+
+.apiman-tooltip[data-placement="left"]::after {
+  right: -5px;
+  top: var(--tip-arrow, 50%);
+  margin-top: -4px;
+  border-bottom: 0;
+  border-left: 0;
+}
+
+.apiman-tooltip[data-placement="right"]::after {
+  left: -5px;
+  top: var(--tip-arrow, 50%);
+  margin-top: -4px;
+  border-top: 0;
+  border-right: 0;
+}
+
+html[data-theme="light"] .apiman-tooltip {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: color-mix(in srgb, var(--teal) 36%, rgba(15, 23, 42, 0.14));
+  color: #0f172a;
+  box-shadow:
+    0 10px 26px rgba(15, 23, 42, 0.14),
+    0 0 14px color-mix(in srgb, var(--teal) 10%, transparent);
+}
+
+html[data-theme="light"] .apiman-tooltip::after {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: color-mix(in srgb, var(--teal) 36%, rgba(15, 23, 42, 0.14));
+}
+
+@keyframes apiman-tip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apiman-tooltip {
+    animation: none;
+  }
+}

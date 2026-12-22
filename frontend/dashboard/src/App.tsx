@@ -1,4 +1,5 @@
 import { Assistant } from "./Assistant";
+import { GlobalTooltip } from "./GlobalTooltip";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -355,6 +356,7 @@ export default function App() {
         </div>
       </main>
       {session && activeOrg && canViewAnalytics && <Assistant key={session.user.id+activeOrg.organizationId} user={session.user.id} org={activeOrg} csrf={session.csrfToken} screen={currentTab} />}
+      <GlobalTooltip />
     </>
   );
 }
