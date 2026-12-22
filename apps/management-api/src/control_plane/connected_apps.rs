@@ -1219,15 +1219,23 @@ mod tests {
                 "rows": [{ "ipNo": "IP07034897", "name": "Secret", "mobile": "9999999999" }]
             },
             { "type": "offerWhatsappShare", "title": "Share on WhatsApp" },
-            { "type": "patientDetails", "title": "Patient IP07034897", "mobile": "9999999999" }
+            { "type": "patientDetails", "title": "Patient IP07034897", "mobile": "9999999999" },
+            {
+                "type": "opReport",
+                "title": "OP Lab Report · 22-12-2026",
+                "totals": { "patients": 8, "labReady": 5, "labPending": 3 },
+                "rows": [{ "regNo": "6213746", "name": "Secret OP", "mobile": "8888888888" }]
+            }
         ]);
         let sanitized = sanitize_blocks(&blocks, &["offerWhatsappShare".into()], true);
         let arr = sanitized.as_array().unwrap();
-        assert_eq!(arr.len(), 2);
+        assert_eq!(arr.len(), 3);
         assert_eq!(arr[0]["totals"]["patients"], 12);
         assert!(arr[0].get("rows").is_none());
         assert!(arr[1].get("mobile").is_none());
         assert!(arr[1].get("redacted").is_some());
+        assert_eq!(arr[2]["totals"]["patients"], 8);
+        assert!(arr[2].get("rows").is_none());
     }
 
     #[test]
@@ -1252,9 +1260,14 @@ mod tests {
             "/api/assistant/lookup/".into(),
             "/api/assistant/export/".into(),
             "/api/discharges/export".into(),
+            "/api/op-reports/export".into(),
             "/api/admin/whatsapp/export".into(),
             "/api/reports/".into(),
         ];
+        assert!(is_allowed_proxy_path(
+            "/api/op-reports/export?format=pdf&from=2026-12-22&to=2026-12-22",
+            &prefixes
+        ));
         assert!(is_allowed_proxy_path(
             "/api/assistant/lookup/2026-12-22/abc123def456.pdf?name=Lab.pdf&download=1",
             &prefixes

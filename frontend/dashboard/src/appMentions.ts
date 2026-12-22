@@ -222,7 +222,11 @@ export function isGatewayMetricQuery(raw: string): boolean {
 
 export function buildNoAppInfoLine(app: MentionableApp): string {
   if (app.connected && app.hasAssistant && !app.credentialsConfigured) {
-    return `No live info right now — credentials aren't configured for ${app.slug} yet.`;
+    const envHint =
+      app.slug === "op-report"
+        ? " (set OPREPORT_AI_USER and OPREPORT_AI_PASS on the APIMAN server)"
+        : "";
+    return `No live AI info right now — credentials aren't configured for ${app.slug} yet${envHint}. Public health & UHID PDF checks still work.`;
   }
   return `No info right now — ${app.name} doesn't have a connected app AI yet (only APIMAN gateway traffic is tracked).`;
 }
@@ -261,14 +265,19 @@ export function appStatusMeta(app: MentionableApp): {
       hint:
         app.slug === "ip-report"
           ? "Discharges, labs & AOSTA HIS"
-          : "Connected app assistant",
+          : app.slug === "op-report"
+            ? "OP lab orders, pending & reports"
+            : "Connected app assistant",
     };
   }
   if (app.connected && app.hasAssistant) {
     return {
       kind: "no_creds",
-      label: "No AI creds",
-      hint: "Connected, waiting on credentials",
+      label: "Creds needed",
+      hint:
+        app.slug === "op-report"
+          ? "OP Lab AI ready — add OPREPORT_AI creds"
+          : "Connected, waiting on credentials",
     };
   }
   return {

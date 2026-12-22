@@ -28,6 +28,16 @@ test("detectConnectedAppLocalQuery routes discharge, AOSTA HIS/EMR, and portal q
     mode: "health",
     question: "is ip report online?",
   });
+  assert.deepEqual(detectConnectedAppLocalQuery("is op report online?"), {
+    app: "op-report",
+    mode: "health",
+    question: "is op report online?",
+  });
+  assert.deepEqual(detectConnectedAppLocalQuery("how many OP reports are pending approval today?"), {
+    app: "op-report",
+    mode: "assistant",
+    question: "how many OP reports are pending approval today?",
+  });
   assert.deepEqual(detectConnectedAppLocalQuery("export #1 as pdf"), {
     app: "ip-report",
     mode: "assistant",
@@ -35,6 +45,7 @@ test("detectConnectedAppLocalQuery routes discharge, AOSTA HIS/EMR, and portal q
   });
   assert.equal(detectConnectedAppLocalQuery("yesterday 10am to 5pm ip report wati status"), undefined);
   assert.equal(detectConnectedAppLocalQuery("compare ip-report and op-report gemini calls"), undefined);
+  assert.equal(detectConnectedAppLocalQuery("op-report gateway latency"), undefined);
 });
 
 test("connectedAppFileUrl and isSafeHttpsUrl encode proxy paths and enforce origin", () => {

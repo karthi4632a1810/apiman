@@ -89,6 +89,14 @@ export function detectConnectedAppLocalQuery(
   const lower = q.toLowerCase();
   if (!q) return undefined;
 
+  const isOpReportHealth =
+    /\b(op[\s_-]*report|opreport)\b/.test(lower) &&
+    /\b(health|online|alive|ping|up|working|status)\b/.test(lower) &&
+    !/\b(wati|gemini|groq|openrouter|sarvam|calls?|traffic|latency|429|502|webhook)\b/.test(lower);
+  if (isOpReportHealth) {
+    return { app: "op-report", mode: "health", question: q };
+  }
+
   const isIpReportHealth =
     /\b(ip[\s_-]*report|ipreport)\b/.test(lower) &&
     /\b(health|online|alive|ping|up|working|status)\b/.test(lower) &&
@@ -103,6 +111,15 @@ export function detectConnectedAppLocalQuery(
       lower,
     );
   if (isGatewayMetric) return undefined;
+
+  const isOpReportAppQuery =
+    /\b(op[\s_-]*report|opreport|op[\s_-]*visits?|op[\s_-]*lab|outpatient|pending approval|lab pending|token\s*(?:no|number)|visit\s*type)\b/.test(
+      lower,
+    ) ||
+    /\bpending\s+\d+\s*\/\s*\d+/i.test(q);
+  if (isOpReportAppQuery) {
+    return { app: "op-report", mode: "assistant", question: q };
+  }
 
   const isIpReportAppQuery =
     /\bdischarg(?:e|es|ed)\b/.test(lower) ||

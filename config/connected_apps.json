@@ -82,6 +82,91 @@
         "What does the red No Summary button mean?",
         "Export #1 as PDF"
       ]
+    },
+    {
+      "slug": "op-report",
+      "name": "OP Report (Adhiparasakthi Hospitals OP Lab Reports Portal)",
+      "base_url": "https://opreport.mapims.edu.in",
+      "timezone": "Asia/Kolkata",
+      "description": "Hospital outpatient (OP) laboratory orders and reports portal. Tracks EMR OP visits by UHID (no IP numbers, no discharge summaries), approval progress (RESULT APPROVED vs Pending A/B ready), token numbers, visit types, ordering department, consulting doctor, Lab Finder cross-patient queries, WhatsApp delivery monitor, portal manual/help, multi-result PDF/Excel/CSV bundle exports, and direct OP Lab Report PDF streaming. All data from this portal belongs strictly under op-report application knowledge (app:op-report). APIMAN gateway API usage, HTTP errors, webhooks, and AI provider traffic for op-report belong under APIMAN platform knowledge (apiman).",
+      "auth": {
+        "type": "cookie_login",
+        "login_path": "/api/login",
+        "cookie_name": "inv_session",
+        "username_env": "OPREPORT_AI_USER",
+        "password_env": "OPREPORT_AI_PASS"
+      },
+      "endpoints": {
+        "health": {
+          "method": "GET",
+          "path": "/api/health",
+          "public": true
+        },
+        "assistant": {
+          "method": "POST",
+          "path": "/api/assistant",
+          "public": false,
+          "read_only": true,
+          "description": "Full read-only 18-tool Ask AI backend for OP Lab Reports (op_report, list_op_patients, find_patient, patient_details, patient_journey, compare_patients, search_lab_results, list_lab_tests, lab_report_lookup, whatsapp_report, app_status, app_help, export_results). Supports multi-turn messages, context, and chatId."
+        },
+        "patient_reports": {
+          "method": "GET",
+          "path": "/api/reports",
+          "public": true,
+          "read_only": true,
+          "contains_phi": true,
+          "download_path": "/api/reports/download",
+          "id_params": ["uhid"],
+          "description": "Direct outpatient OP Lab Report PDF lookup by UHID / Register Number (local-only private mode; never sent to APIMAN cloud LLMs; no discharge summaries)."
+        },
+        "proxy_file_prefixes": [
+          "/api/assistant/lookup/",
+          "/api/assistant/export/",
+          "/api/op-reports/export",
+          "/api/admin/whatsapp/export",
+          "/api/reports/download",
+          "/api/reports/"
+        ]
+      },
+      "capabilities": [
+        "health_check",
+        "op_lab_counts",
+        "pending_approval_tracking",
+        "department_breakdown",
+        "patient_search_and_details",
+        "patient_journey_timeline",
+        "compare_patients",
+        "lab_finder_cross_patient",
+        "aosta_his_emr_lab_lookup",
+        "whatsapp_monitor_status",
+        "portal_manual_help",
+        "bundle_export_pdf_xlsx_csv",
+        "op_lab_pdf_streaming"
+      ],
+      "blocked_block_types": [
+        "offerWhatsappShare",
+        "offerLookupWhatsapp",
+        "sendTestWhatsapp",
+        "testWhatsapp",
+        "whatsappConfirmation",
+        "testMessage",
+        "lookupShare",
+        "testDraft",
+        "share"
+      ],
+      "privacy": {
+        "strip_patient_rows_for_cloud_llm": true,
+        "patient_lookup_local_only": true
+      },
+      "sample_questions": [
+        "Show today's OP lab reports",
+        "How many OP reports are pending approval today?",
+        "Yesterday OP lab count by department",
+        "Is WhatsApp sending working right now?",
+        "Today's WhatsApp report, patient and message wise",
+        "What does Pending 2/3 ready mean?",
+        "Export #1 as PDF"
+      ]
     }
   ]
 }

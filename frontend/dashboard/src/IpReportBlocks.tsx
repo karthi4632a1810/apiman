@@ -6,7 +6,30 @@ import {
   isSafeHttpsUrl,
 } from "./connectedApps";
 
-const IP_REPORT_ORIGIN = "https://ipreport.mapims.edu.in";
+const APP_ORIGINS: Record<string, string> = {
+  "ip-report": "https://ipreport.mapims.edu.in",
+  "op-report": "https://opreport.mapims.edu.in",
+};
+
+const APP_TITLES: Record<string, string> = {
+  "ip-report": "IP Report · Lab, Discharge & AOSTA HIS",
+  "op-report": "OP Report · Lab Orders & Reports",
+};
+
+const OP_LAB_TEXT: Record<string, string> = {
+  ready: "Lab ready",
+  pending: "Pending approval",
+  no_data: "No lab data",
+  failed: "Failed",
+};
+
+function originForApp(appSlug: string): string {
+  return APP_ORIGINS[appSlug] || "https://ipreport.mapims.edu.in";
+}
+
+function siteLabelForApp(appSlug: string): string {
+  return appSlug === "op-report" ? "OP Report Site ↗" : "IP Report Site ↗";
+}
 
 function str(v: unknown): string {
   if (v === null || v === undefined) return "";
@@ -30,14 +53,16 @@ function isoToDmy(iso: string): string {
 
 function toProxiedReportUrl(
   orgId: string,
+  appSlug: string,
+  origin: string,
   rawUrl: string | null | undefined,
   fileName: string,
   download = false,
 ): string | null {
-  if (!rawUrl || !isSafeHttpsUrl(rawUrl, IP_REPORT_ORIGIN)) return null;
+  if (!rawUrl || !isSafeHttpsUrl(rawUrl, origin)) return null;
   try {
     const parsed = new URL(rawUrl);
-    return connectedAppFileUrl(orgId, "ip-report", `${parsed.pathname}${parsed.search}`, {
+    return connectedAppFileUrl(orgId, appSlug, `${parsed.pathname}${parsed.search}`, {
       download,
       name: fileName,
     });
@@ -49,6 +74,7 @@ function toProxiedReportUrl(
 function ReportFetchLinks({
   orgId,
   csrf,
+  appSlug = "ip-report",
   ipNo,
   uhid,
   date,
@@ -57,12 +83,15 @@ function ReportFetchLinks({
 }: {
   orgId: string;
   csrf: string;
+  appSlug?: string;
   ipNo?: string;
   uhid?: string;
   date?: string;
   labState?: string;
   summaryState?: string;
 }) {
+  const origin = originForApp(appSlug);
+  const isOp = appSlug === "op-report";
   const [loading, setLoading] = useState(false);
   const [links, setLinks] = useState<{
     lab?: string | null;
@@ -75,16 +104,24 @@ function ReportFetchLinks({
     setLoading(true);
     setErr("");
     try {
-      const res = await fetchConnectedAppReports(orgId, csrf, "ip-report", {
-        ipnumber: ipNo || undefined,
-        uhid: !ipNo ? uhid || undefined : undefined,
+      const res = await fetchConnectedAppReports(orgId, csrf, appSlug, {
+        ipnumber: !isOp ? ipNo || undefined : undefined,
+        uhid: isOp || !ipNo ? uhid || undefined : undefined,
+        lab: true,
+        summary: !isOp,
       });
       if (!res.ok) {
-        setErr("No lab or summary PDF available via API yet.");
+        setErr(
+          isOp
+            ? "No OP Lab PDF available via API yet."
+            : "No lab or summary PDF available via API yet.",
+        );
       } else {
         const lab = res.reports?.lab?.available ? res.reports.lab.downloadUrl : null;
-        const summary = res.reports?.summary?.available ? res.reports.summary.downloadUrl : null;
-        const zip = res.reports?.zip?.available ? res.reports.zip.downloadUrl : null;
+        const summary =
+          !isOp && res.reports?.summary?.available ? res.reports.summary.downloadUrl : null;
+        const zip =
+          !isOp && res.reports?.zip?.available ? res.reports.zip.downloadUrl : null;
         if (!lab && !summary && !zip) {
           setErr("Checked Report API — no PDF ready for this patient yet.");
         }
@@ -98,16 +135,17 @@ function ReportFetchLinks({
   }
 
   if (!ipNo && !uhid) return null;
+  if (isOp && !uhid) return null;
 
-  const idLabel = ipNo || uhid || "Patient";
+  const idLabel = isOp ? uhid || "Patient" : ipNo || uhid || "Patient";
   const makeDownloadUrl = (type: "lab" | "summary" | "zip", name: string) =>
     connectedAppFileUrl(
       orgId,
-      "ip-report",
+      appSlug,
       `/api/reports/download?${buildExportQueryString({
         type,
-        ipnumber: ipNo || undefined,
-        uhid: !ipNo ? uhid || undefined : undefined,
+        ipnumber: !isOp ? ipNo || undefined : undefined,
+        uhid: isOp || !ipNo ? uhid || undefined : undefined,
         date: date || undefined,
       })}`,
       { download: type === "zip", name },
@@ -115,23 +153,27 @@ function ReportFetchLinks({
 
   const knowsAvailability = labState !== undefined || summaryState !== undefined;
   const labReady = labState === "ready";
-  const summaryReady = summaryState === "ready";
+  const summaryReady = !isOp && summaryState === "ready";
 
   const labUrl = links
-    ? toProxiedReportUrl(orgId, links.lab, `Lab-Report-${idLabel}.pdf`)
+    ? toProxiedReportUrl(orgId, appSlug, origin, links.lab, `Lab-Report-${idLabel}.pdf`)
     : !knowsAvailability || labReady
       ? makeDownloadUrl("lab", `Lab-Report-${idLabel}.pdf`)
       : null;
-  const sumUrl = links
-    ? toProxiedReportUrl(orgId, links.summary, `Discharge-Summary-${idLabel}.pdf`)
-    : !knowsAvailability || summaryReady
-      ? makeDownloadUrl("summary", `Discharge-Summary-${idLabel}.pdf`)
-      : null;
-  const zipUrl = links
-    ? toProxiedReportUrl(orgId, links.zip, `Reports-${idLabel}.zip`, true)
-    : labReady && summaryReady
-      ? makeDownloadUrl("zip", `Reports-${idLabel}.zip`)
-      : null;
+  const sumUrl = isOp
+    ? null
+    : links
+      ? toProxiedReportUrl(orgId, appSlug, origin, links.summary, `Discharge-Summary-${idLabel}.pdf`)
+      : !knowsAvailability || summaryReady
+        ? makeDownloadUrl("summary", `Discharge-Summary-${idLabel}.pdf`)
+        : null;
+  const zipUrl = isOp
+    ? null
+    : links
+      ? toProxiedReportUrl(orgId, appSlug, origin, links.zip, `Reports-${idLabel}.zip`, true)
+      : labReady && summaryReady
+        ? makeDownloadUrl("zip", `Reports-${idLabel}.zip`)
+        : null;
 
   return (
     <div className="guide-exports">
@@ -155,8 +197,8 @@ function ReportFetchLinks({
           {loading ? "Checking API…" : "Check Report API"}
         </button>
       )}
-      <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
-        IP Report Site ↗
+      <a className="guide-link-btn" href={origin} target="_blank" rel="noopener noreferrer">
+        {siteLabelForApp(appSlug)}
       </a>
       {err && <small role="alert">{err}</small>}
     </div>
@@ -165,12 +207,14 @@ function ReportFetchLinks({
 
 function ProxyExportLinks({
   orgId,
+  appSlug = "ip-report",
   basePath,
   query,
   formats,
   extra,
 }: {
   orgId: string;
+  appSlug?: string;
   basePath: string;
   query: Record<string, unknown> | null;
   formats: { ext: string; label: string }[];
@@ -181,9 +225,9 @@ function ProxyExportLinks({
     <div className="guide-exports">
       {formats.map(({ ext, label }) => {
         const qs = buildExportQueryString(query, { ...(extra ?? {}), format: ext });
-        const href = connectedAppFileUrl(orgId, "ip-report", `${basePath}?${qs}`, {
+        const href = connectedAppFileUrl(orgId, appSlug, `${basePath}?${qs}`, {
           download: ext !== "pdf",
-          name: `ip-report.${ext}`,
+          name: `${appSlug}.${ext}`,
         });
         return (
           <a key={ext} className="guide-link-btn" href={href} target="_blank" rel="noopener noreferrer">
@@ -195,7 +239,14 @@ function ProxyExportLinks({
   );
 }
 
-function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: string, idx: number) {
+function renderSingleBlock(
+  block: Record<string, unknown>,
+  orgId: string,
+  csrf: string,
+  appSlug: string,
+  idx: number,
+) {
+  const origin = originForApp(appSlug);
   const btype = str(block.type);
   const title = str(block.title) || btype;
 
@@ -214,8 +265,8 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
     const fileName = str(block.fileName) || `Lab-Report-${str(block.id)}.pdf`;
     const p = obj(block.patient);
     const upstreamPath = `/api/assistant/lookup/${encodeURIComponent(day)}/${encodeURIComponent(lookupId)}.pdf?name=${encodeURIComponent(fileName)}`;
-    const openUrl = connectedAppFileUrl(orgId, "ip-report", upstreamPath, { name: fileName });
-    const dlUrl = connectedAppFileUrl(orgId, "ip-report", `${upstreamPath}&download=1`, {
+    const openUrl = connectedAppFileUrl(orgId, appSlug, upstreamPath, { name: fileName });
+    const dlUrl = connectedAppFileUrl(orgId, appSlug, `${upstreamPath}&download=1`, {
       download: true,
       name: fileName,
     });
@@ -244,8 +295,8 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
           <a className="guide-link-btn" href={dlUrl} target="_blank" rel="noopener noreferrer">
             Download PDF
           </a>
-          <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
-            IP Report Site ↗
+          <a className="guide-link-btn" href={origin} target="_blank" rel="noopener noreferrer">
+            {siteLabelForApp(appSlug)}
           </a>
         </div>
       </div>
@@ -259,8 +310,8 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
     const fmt = str(block.format) || "pdf";
     const filename = str(block.filename) || `ask-ai-results.${fmt}`;
     const upstreamPath = `/api/assistant/export/${encodeURIComponent(day)}/${encodeURIComponent(id)}.${encodeURIComponent(fmt)}?name=${encodeURIComponent(filename)}`;
-    const openUrl = connectedAppFileUrl(orgId, "ip-report", upstreamPath, { name: filename });
-    const dlUrl = connectedAppFileUrl(orgId, "ip-report", `${upstreamPath}&download=1`, {
+    const openUrl = connectedAppFileUrl(orgId, appSlug, upstreamPath, { name: filename });
+    const dlUrl = connectedAppFileUrl(orgId, appSlug, `${upstreamPath}&download=1`, {
       download: true,
       name: filename,
     });
@@ -373,6 +424,87 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
     );
   }
 
+  // 4b) OP Lab Report (`opReport` from op-report branch)
+  if (btype === "opReport") {
+    const totals = obj(block.totals);
+    const wa = obj(totals?.whatsapp);
+    const depts = arr(block.byDepartment).length
+      ? arr(block.byDepartment)
+      : arr(totals?.byDepartment);
+    const rows = arr(block.rows);
+    return (
+      <div key={idx} className="ip-report-block">
+        <strong>{title}</strong>
+        {totals && (
+          <div className="ip-report-kv">
+            <span>Patients: <b>{str(totals.patients)}</b></span>
+            <span>Lab ready: <b>{str(totals.labReady)}</b></span>
+            {Number(totals.labPending ?? 0) > 0 && (
+              <span>Pending approval: <b>{str(totals.labPending)}</b></span>
+            )}
+            {Number(totals.noLabData ?? 0) > 0 && (
+              <span>No lab data: <b>{str(totals.noLabData)}</b></span>
+            )}
+            {wa && (
+              <>
+                <span>Read: <b>{str(wa.read)}</b></span>
+                <span>Delivered: <b>{str(wa.delivered)}</b></span>
+                <span>Failed: <b>{str(wa.failed)}</b></span>
+                <span>Not sent: <b>{str(wa.notSent)}</b></span>
+              </>
+            )}
+          </div>
+        )}
+        {depts.length > 0 && (
+          <small>{depts.slice(0, 6).map((d) => `${str(d.department)}: ${str(d.patients)}`).join(" · ")}</small>
+        )}
+        {rows.length > 0 && (
+          <div className="guide-results">
+            {rows.slice(0, 10).map((r, rIdx) => (
+              <article key={rIdx}>
+                <strong>
+                  {str(r.name)} {str(r.regNo) ? `(UHID ${str(r.regNo)})` : ""}
+                </strong>
+                <small>
+                  {[
+                    str(r.tokenNo) && `Token ${str(r.tokenNo)}`,
+                    str(r.department),
+                    str(r.doctor),
+                    str(r.visitType),
+                    OP_LAB_TEXT[str(r.lab)] || str(r.lab),
+                    str(r.whatsapp),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+                <ReportFetchLinks
+                  orgId={orgId}
+                  csrf={csrf}
+                  appSlug={appSlug}
+                  uhid={str(r.regNo)}
+                  date={str(r.date)}
+                  labState={str(r.lab) || undefined}
+                />
+              </article>
+            ))}
+            {rows.length > 10 && <small>Showing 10 of {rows.length}. Download below for all rows.</small>}
+          </div>
+        )}
+        <ProxyExportLinks
+          orgId={orgId}
+          appSlug={appSlug}
+          basePath="/api/op-reports/export"
+          query={obj(block.query)}
+          formats={[
+            { ext: "xlsx", label: "Excel" },
+            { ext: "pdf", label: "PDF" },
+            { ext: "csv", label: "CSV" },
+          ]}
+        />
+      </div>
+    );
+  }
+
   // 5) WhatsApp monitor report (patient-wise & message-wise + exports!)
   if (btype === "whatsappReport") {
     const t = obj(block.totals);
@@ -407,6 +539,7 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
         )}
         <ProxyExportLinks
           orgId={orgId}
+          appSlug={appSlug}
           basePath="/api/admin/whatsapp/export"
           query={obj(block.query)}
           extra={{ view: str(block.view) === "messages" ? "messages" : "patients" }}
@@ -439,7 +572,8 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
               <ReportFetchLinks
                 orgId={orgId}
                 csrf={csrf}
-                ipNo={str(p.ipNo)}
+                appSlug={appSlug}
+                ipNo={appSlug === "op-report" ? undefined : str(p.ipNo)}
                 uhid={str(p.regNo)}
                 date={str(p.date)}
               />
@@ -470,7 +604,14 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
                   .filter(Boolean)
                   .join(" · ")}
               </small>
-              <ReportFetchLinks orgId={orgId} csrf={csrf} ipNo={str(r.ipNo)} date={str(r.dischargeDate)} />
+              <ReportFetchLinks
+                orgId={orgId}
+                csrf={csrf}
+                appSlug={appSlug}
+                ipNo={appSlug === "op-report" ? undefined : str(r.ipNo)}
+                uhid={str(r.regNo)}
+                date={str(r.dischargeDate) || str(r.date)}
+              />
             </article>
           ))}
         </div>
@@ -501,7 +642,8 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
         <ReportFetchLinks
           orgId={orgId}
           csrf={csrf}
-          ipNo={str(record?.ipNo)}
+          appSlug={appSlug}
+          ipNo={appSlug === "op-report" ? undefined : str(record?.ipNo)}
           uhid={str(record?.regNo)}
           date={str(record?.date)}
         />
@@ -561,8 +703,8 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
   if (btype === "navigate") {
     return (
       <div key={idx} className="ip-report-block">
-        <a className="guide-link-btn" href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
-          Open on IP Report Website ↗
+        <a className="guide-link-btn" href={origin} target="_blank" rel="noopener noreferrer">
+          Open on {appSlug === "op-report" ? "OP Report" : "IP Report"} Website ↗
         </a>
       </div>
     );
@@ -576,7 +718,8 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
         <ReportFetchLinks
           orgId={orgId}
           csrf={csrf}
-          ipNo={str(p?.ipNo)}
+          appSlug={appSlug}
+          ipNo={appSlug === "op-report" ? undefined : str(p?.ipNo)}
           uhid={str(p?.regNo)}
           date={str(p?.date)}
         />
@@ -592,33 +735,44 @@ function renderSingleBlock(block: Record<string, unknown>, orgId: string, csrf: 
 }
 
 export function IpReportBlocks({
+  appSlug = "ip-report",
   reply,
   blocks,
   orgId,
   csrf,
 }: {
+  appSlug?: string;
   reply?: string;
   blocks: Record<string, unknown>[];
   orgId: string;
   csrf: string;
 }) {
+  const origin = originForApp(appSlug);
+  const host = origin.replace(/^https?:\/\//, "");
   return (
-    <section className="archive-report ip-report-blocks" aria-label="IP Report results">
+    <section
+      className="archive-report ip-report-blocks"
+      aria-label={`${appSlug} results`}
+    >
       <div className="ip-report-blocks-head">
-        <b>IP Report · Lab, Discharge &amp; AOSTA HIS</b>
+        <b>{APP_TITLES[appSlug] || `${appSlug} results`}</b>
         <span className="copilot-source-badge" data-source="app">
-          ip-report app
+          {appSlug} app
         </span>
       </div>
       {reply && <p className="ip-report-reply">{reply}</p>}
       <small>
-        Powered directly by ip-report (includes AOSTA HIS / EMR lookups). PDFs open securely via APIMAN proxy or on{" "}
-        <a href={IP_REPORT_ORIGIN} target="_blank" rel="noopener noreferrer">
-          ipreport.mapims.edu.in
+        Powered directly by {appSlug}
+        {appSlug === "op-report"
+          ? " (OP lab orders, pending approval & UHID Lab PDFs)"
+          : " (includes AOSTA HIS / EMR lookups)"}
+        . PDFs open securely via APIMAN proxy or on{" "}
+        <a href={origin} target="_blank" rel="noopener noreferrer">
+          {host}
         </a>
         .
       </small>
-      {blocks.map((block, idx) => renderSingleBlock(block, orgId, csrf, idx))}
+      {blocks.map((block, idx) => renderSingleBlock(block, orgId, csrf, appSlug, idx))}
     </section>
   );
 }

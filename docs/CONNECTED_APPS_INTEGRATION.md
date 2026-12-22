@@ -70,3 +70,7 @@ APIMAN's AI Co-Pilot can read live data from **external MAPIMS applications** th
    docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate management-api
    ```
 4. JARVIS immediately discovers the new app via `list_connected_apps` and can query it with `query_connected_app`!
+
+## Currently Connected Applications
+- **`ip-report`** (`https://ipreport.mapims.edu.in`) — Inpatient Diagnostics Summary Portal (`IPREPORT_AI_USER` / `IPREPORT_AI_PASS`, `discharge_report`, `lab_report_lookup`, `/api/discharges/export`, Lab + Discharge Summary PDFs).
+- **`op-report`** (`https://opreport.mapims.edu.in`, trained from `investigation-chart` branch `op-report`) — Outpatient (OP) Lab Reports Portal (`OPREPORT_AI_USER` / `OPREPORT_AI_PASS`, `op_report`, `list_op_patients`, `lab_report_lookup`, `/api/op-reports/export`, OP Lab PDFs by `uhid` only; no IP numbers or discharge summaries). Public `/api/health` and `/api/reports?uhid=...` work immediately; add a least-privilege read-only user (`OPREPORT_AI_USER` / `OPREPORT_AI_PASS`) to `/opt/apiman/.env` and recreate `management-api` to enable authenticated `@op-report` Ask AI queries.

@@ -253,11 +253,10 @@ export function Assistant({
   }
   const [patientQuery, setPatientQuery] = useState<ArchiveQuery>();
   const [result, setResult] = useState<PatientResult>();
-  const [externalReport, setExternalReport] = useState<ExternalPatientReport | null>(null);
-  const [externalBlocks, setExternalBlocks] = useState<{
-    reply: string;
-    blocks: Record<string, unknown>[];
-  } | null>(null);
+  const [externalReports, setExternalReports] = useState<ExternalPatientReport[]>([]);
+  const [externalBlocksList, setExternalBlocksList] = useState<
+    Array<{ appSlug: string; reply: string; blocks: Record<string, unknown>[] }>
+  >([]);
   const [mentionNotes, setMentionNotes] = useState<
     Array<{ slug: string; name: string; status: string; text: string }>
   >([]);
@@ -326,25 +325,39 @@ export function Assistant({
       inputRef.current?.setSelectionRange(next.cursor, next.cursor);
     });
   }
-  const ipChatIdRef = useRef(newIpChatId());
-  const ipMessagesRef = useRef<ConnectedAppChatTurn[]>([]);
-  const ipContextRef = useRef<Record<string, unknown>>({});
-  function resetIpChat() {
-    ipChatIdRef.current = newIpChatId();
-    ipMessagesRef.current = [];
-    ipContextRef.current = {};
+  const appChatsRef = useRef<
+    Record<
+      string,
+      { chatId: string; messages: ConnectedAppChatTurn[]; context: Record<string, unknown> }
+    >
+  >({});
+  function getAppChat(slug: string) {
+    if (!appChatsRef.current[slug]) {
+      appChatsRef.current[slug] = {
+        chatId: newIpChatId(),
+        messages: [],
+        context: {},
+      };
+    }
+    return appChatsRef.current[slug];
   }
-  function updateIpContextFromBlocks(blocks: Record<string, unknown>[]) {
+  function resetAppChats() {
+    appChatsRef.current = {};
+  }
+  function updateAppContextFromBlocks(slug: string, blocks: Record<string, unknown>[]) {
+    const sess = getAppChat(slug);
     for (const b of blocks) {
       if (b.type === "labResults" && b.query) {
-        ipContextRef.current.lastLabQuery = b.query;
+        sess.context.lastLabQuery = b.query;
       }
       if (b.type === "patientDetails" && b.record && typeof b.record === "object") {
         const rec = b.record as Record<string, unknown>;
-        if (rec.ipNo) ipContextRef.current.lastPatient = { ipNo: rec.ipNo, date: rec.date };
+        if (rec.ipNo || rec.regNo) {
+          sess.context.lastPatient = { ipNo: rec.ipNo, regNo: rec.regNo, date: rec.date };
+        }
       }
       if (b.type === "labLookup" && b.found) {
-        ipContextRef.current.lastLookup = {
+        sess.context.lastLookup = {
           day: b.day,
           lookupId: b.lookupId,
           id: b.id,
@@ -358,10 +371,10 @@ export function Assistant({
     ask("");
     setPatientQuery(undefined);
     setResult(undefined);
-    setExternalReport(null);
-    setExternalBlocks(null);
+    setExternalReports([]);
+    setExternalBlocksList([]);
     setMentionNotes([]);
-    resetIpChat();
+    resetAppChats();
     setRows([]);
     setFiles([]);
     inputRef.current?.focus();
@@ -552,8 +565,8 @@ export function Assistant({
     setRows([]);
     setCopilotTrace(null);
     setCustomReport(null);
-    setExternalReport(null);
-    setExternalBlocks(null);
+    setExternalReports([]);
+    setExternalBlocksList([]);
     setMentionNotes([]);
     setResult(undefined);
     ask("");
@@ -611,7 +624,17 @@ export function Assistant({
         const offlineTargetedApps = nonPlatformMentions.filter(
           (a) => !(a.connected && a.hasAssistant && a.credentialsConfigured),
         );
-        if (nonPlatformMentions.length > 0 && liveTargetedApps.length === 0) {
+        // OP Report exposes public UHID PDF lookup even before Ask AI creds are set.
+        const publicPdfOnlyOpTarget =
+          nonPlatformMentions.length > 0 &&
+          liveTargetedApps.length === 0 &&
+          lookup.query.op === "uhid" &&
+          nonPlatformMentions.some((a) => a.slug === "op-report");
+        if (
+          nonPlatformMentions.length > 0 &&
+          liveTargetedApps.length === 0 &&
+          !publicPdfOnlyOpTarget
+        ) {
           const notes = offlineTargetedApps.map((a) => ({
             slug: a.slug,
             name: a.name,
@@ -635,70 +658,108 @@ export function Assistant({
           setResult(report);
           let extSummary = "";
           const allowConnectedLookup = !onlyPlatformMention;
-          const otherOfflineApps = nonPlatformMentions.length === 0
-            ? mentionableApps.filter(
-                (a) => !a.isPlatform && !(a.connected && a.hasAssistant && a.credentialsConfigured),
-              )
-            : offlineTargetedApps;
+          const lookupApps =
+            nonPlatformMentions.length > 0
+              ? nonPlatformMentions
+              : mentionableApps.filter((a) => !a.isPlatform);
+          const foundReports: ExternalPatientReport[] = [];
+          const foundBlocks: Array<{
+            appSlug: string;
+            reply: string;
+            blocks: Record<string, unknown>[];
+          }> = [];
+          const notes: Array<{
+            slug: string;
+            name: string;
+            status: string;
+            text: string;
+          }> = [];
           if (allowConnectedLookup && !lookup.local && lookup.query.op !== "clarify") {
             if (lookup.query.op === "ip" || lookup.query.op === "uhid") {
-              setStep("Checking IP Report PDFs…");
-              const ext = await fetchConnectedAppReports(
-                org.organizationId,
-                csrf,
-                "ip-report",
-                lookup.query.op === "ip"
-                  ? { ipnumber: lookup.query.term }
-                  : { uhid: lookup.query.term },
-              ).catch(() => null);
-              check();
-              if (ext?.ok && ext.patient) {
-                setExternalReport(ext);
-                extSummary += ` @ip-report: Found Lab/Discharge Summary PDFs for ${ext.patient.ipNo || ext.patient.uhid || lookup.query.term}.`;
+              for (const app of lookupApps) {
+                if (lookup.query.op === "ip" && app.slug === "op-report") {
+                  continue;
+                }
+                if (!app.connected) continue;
+                setStep(`Checking @${app.slug} PDFs…`);
+                const ext = await fetchConnectedAppReports(
+                  org.organizationId,
+                  csrf,
+                  app.slug,
+                  lookup.query.op === "ip"
+                    ? { ipnumber: lookup.query.term }
+                    : { uhid: lookup.query.term, lab: true, summary: app.slug !== "op-report" },
+                ).catch(() => null);
+                check();
+                if (ext?.ok && ext.patient) {
+                  foundReports.push({ ...ext, app: ext.app || app.slug });
+                  extSummary += ` @${app.slug}: Found ${app.slug === "op-report" ? "OP Lab PDF" : "Lab/Discharge Summary PDFs"} for ${ext.patient.ipNo || ext.patient.uhid || lookup.query.term}.`;
+                }
               }
+              if (foundReports.length) setExternalReports(foundReports);
             }
             if (!report.archive?.items.length) {
-              setStep("Querying @ip-report AI (Lab, Discharge & AOSTA HIS)…");
-              const nextTurns: ConnectedAppChatTurn[] = [
-                ...ipMessagesRef.current,
-                { role: "user" as const, content: q },
-              ].slice(-16);
-              const ipRes = await queryConnectedApp(
-                org.organizationId,
-                csrf,
-                "ip-report",
-                "assistant",
-                q,
-                {
-                  messages: nextTurns,
-                  chatId: ipChatIdRef.current,
-                  context: ipContextRef.current,
-                },
-              ).catch(() => null);
-              check();
-              if (ipRes?.ok && (ipRes.reply || (ipRes.blocks && ipRes.blocks.length > 0))) {
-                const blocks = Array.isArray(ipRes.blocks) ? ipRes.blocks : [];
-                updateIpContextFromBlocks(blocks);
-                ipMessagesRef.current = [
-                  ...nextTurns,
-                  { role: "assistant" as const, content: (ipRes.reply || "").slice(0, 2000) },
+              for (const app of lookupApps) {
+                if (lookup.query.op === "ip" && app.slug === "op-report") {
+                  if (nonPlatformMentions.length === 0) {
+                    notes.push({
+                      slug: app.slug,
+                      name: app.name,
+                      status: "OP only",
+                      text: "OP Report only tracks outpatient UHID lab orders (no IP numbers or discharge summaries).",
+                    });
+                  }
+                  continue;
+                }
+                const isLive =
+                  app.connected && app.hasAssistant && app.credentialsConfigured;
+                if (!isLive) {
+                  notes.push({
+                    slug: app.slug,
+                    name: app.name,
+                    status: appStatusMeta(app).label,
+                    text: buildNoAppInfoLine(app),
+                  });
+                  continue;
+                }
+                setStep(`Querying @${app.slug} AI…`);
+                const sess = getAppChat(app.slug);
+                const nextTurns: ConnectedAppChatTurn[] = [
+                  ...sess.messages,
+                  { role: "user" as const, content: q },
                 ].slice(-16);
-                setExternalBlocks({
-                  reply: ipRes.reply || "",
-                  blocks,
-                });
-                extSummary +=
-                  " Loaded results directly from @ip-report (AOSTA HIS / Lab / Discharge) below.";
+                const appRes = await queryConnectedApp(
+                  org.organizationId,
+                  csrf,
+                  app.slug,
+                  "assistant",
+                  q,
+                  {
+                    messages: nextTurns,
+                    chatId: sess.chatId,
+                    context: sess.context,
+                  },
+                ).catch(() => null);
+                check();
+                if (appRes?.ok && (appRes.reply || (appRes.blocks && appRes.blocks.length > 0))) {
+                  const blocks = Array.isArray(appRes.blocks) ? appRes.blocks : [];
+                  updateAppContextFromBlocks(app.slug, blocks);
+                  sess.messages = [
+                    ...nextTurns,
+                    { role: "assistant" as const, content: (appRes.reply || "").slice(0, 2000) },
+                  ].slice(-16);
+                  foundBlocks.push({
+                    appSlug: app.slug,
+                    reply: appRes.reply || "",
+                    blocks,
+                  });
+                  extSummary += ` Loaded results from @${app.slug} below.`;
+                }
               }
+              if (foundBlocks.length) setExternalBlocksList(foundBlocks);
             }
           }
-          if (allowConnectedLookup && otherOfflineApps.length > 0) {
-            const notes = otherOfflineApps.map((a) => ({
-              slug: a.slug,
-              name: a.name,
-              status: appStatusMeta(a).label,
-              text: buildNoAppInfoLine(a),
-            }));
+          if (allowConnectedLookup && notes.length > 0) {
             setMentionNotes(notes);
             extSummary +=
               "\n" + notes.map((n) => `@${n.slug}: ${n.text}`).join("\n");
@@ -899,12 +960,33 @@ export function Assistant({
         }> = [];
         const sources: string[] = [];
         const tools: CopilotToolCall[] = [];
+        const blockResults: Array<{
+          appSlug: string;
+          reply: string;
+          blocks: Record<string, unknown>[];
+        }> = [];
+        const isDischargeOnlyCommon =
+          !explicitAppTargets &&
+          /\bdischarg(?:e|es|ed)\b|\bno summary\b/i.test(q) &&
+          !/\b(op[\s_-]*report|opreport|outpatient)\b/i.test(q);
         for (const app of targets) {
+          if (isDischargeOnlyCommon && app.slug === "op-report") {
+            const text =
+              "No discharge summaries in OP Report — it tracks outpatient lab orders and OP Lab Report PDFs only.";
+            replyItems.push({ slug: app.slug, text });
+            notes.push({
+              slug: app.slug,
+              name: app.name,
+              status: "OP only",
+              text,
+            });
+            continue;
+          }
           const isLive =
             app.connected && app.hasAssistant && app.credentialsConfigured;
           const isHealthAsk =
             /\b(health|online|alive|ping|up|working|status)\b/i.test(q) &&
-            !/\b(discharge|discharges|lab|aosta|his|emr|whatsapp|patient|export|summary|button|red|blue|help|manual)\b/i.test(
+            !/\b(discharge|discharges|lab|aosta|his|emr|whatsapp|patient|export|summary|button|red|blue|help|manual|pending|token|op[\s_-]*visit)\b/i.test(
               q,
             );
           if (!isLive && !(app.connected && app.hasHealth && isHealthAsk)) {
@@ -930,9 +1012,10 @@ export function Assistant({
               ? `Checking @${app.slug} health…`
               : `Querying @${app.slug} directly…`,
           );
+          const sess = getAppChat(app.slug);
           const nextTurns: ConnectedAppChatTurn[] =
-            mode === "assistant" && app.slug === "ip-report"
-              ? [...ipMessagesRef.current, { role: "user" as const, content: q }].slice(-16)
+            mode === "assistant"
+              ? [...sess.messages, { role: "user" as const, content: q }].slice(-16)
               : [];
           const appRes = await queryConnectedApp(
             org.organizationId,
@@ -940,11 +1023,11 @@ export function Assistant({
             app.slug,
             mode,
             q,
-            mode === "assistant" && app.slug === "ip-report"
+            mode === "assistant"
               ? {
                   messages: nextTurns,
-                  chatId: ipChatIdRef.current,
-                  context: ipContextRef.current,
+                  chatId: sess.chatId,
+                  context: sess.context,
                 }
               : undefined,
           ).catch(() => null);
@@ -977,17 +1060,19 @@ export function Assistant({
             (appRes.reply || (appRes.blocks && appRes.blocks.length > 0))
           ) {
             const blocks = Array.isArray(appRes.blocks) ? appRes.blocks : [];
-            if (app.slug === "ip-report") {
-              updateIpContextFromBlocks(blocks);
-              ipMessagesRef.current = [
-                ...nextTurns,
-                {
-                  role: "assistant" as const,
-                  content: (appRes.reply || "").slice(0, 2000),
-                },
-              ].slice(-16);
-              setExternalBlocks({ reply: appRes.reply || "", blocks });
-            }
+            updateAppContextFromBlocks(app.slug, blocks);
+            sess.messages = [
+              ...nextTurns,
+              {
+                role: "assistant" as const,
+                content: (appRes.reply || "").slice(0, 2000),
+              },
+            ].slice(-16);
+            blockResults.push({
+              appSlug: app.slug,
+              reply: appRes.reply || "",
+              blocks,
+            });
             replyItems.push({
               slug: app.slug,
               text: appRes.reply || "Done — see cards below.",
@@ -1001,6 +1086,7 @@ export function Assistant({
             });
           }
         }
+        if (blockResults.length) setExternalBlocksList(blockResults);
         if (explicitAppTargets && mentionedApps.some((a) => a.isPlatform)) {
           replyItems.push({
             slug: "apiman",
@@ -1851,7 +1937,7 @@ export function Assistant({
                     {permitted && (
                       <>
                         <button onClick={() => void submit("Check patient data")}>
-                          IP Report AI (Lab, Discharge &amp; AOSTA)
+                          IP &amp; OP Report AI (Lab, Discharge &amp; AOSTA)
                         </button>
                         <button onClick={() => void submit("Show today's discharges")}>
                           Today&apos;s discharges (ip-report)
@@ -1919,77 +2005,98 @@ export function Assistant({
                     {step || "Working…"}
                   </div>
                 )}
-                {permitted && externalReport?.ok && externalReport.patient && (
-                  <section className="archive-report" aria-label="IP Report portal files">
-                    <b>
-                      IP Report · {externalReport.patient.name || "Patient"}{" "}
-                      {externalReport.patient.ipNo ? `(${externalReport.patient.ipNo})` : ""}
-                    </b>
-                    <small>
-                      {[
-                        externalReport.patient.uhid ? `UHID ${externalReport.patient.uhid}` : "",
-                        externalReport.patient.department || "",
-                        externalReport.patient.dischargeDate
-                          ? `Discharged ${externalReport.patient.dischargeDate}`
-                          : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </small>
-                    <div className="guide-exports">
-                      {externalReport.reports?.lab?.available &&
-                        isSafeHttpsUrl(
-                          externalReport.reports.lab.downloadUrl,
-                          "https://ipreport.mapims.edu.in",
-                        ) && (
-                          <a
-                            className="guide-link-btn"
-                            href={externalReport.reports.lab.downloadUrl!}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            Lab PDF
-                          </a>
-                        )}
-                      {externalReport.reports?.summary?.available &&
-                        isSafeHttpsUrl(
-                          externalReport.reports.summary.downloadUrl,
-                          "https://ipreport.mapims.edu.in",
-                        ) && (
-                          <a
-                            className="guide-link-btn"
-                            href={externalReport.reports.summary.downloadUrl!}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            Discharge Summary PDF
-                          </a>
-                        )}
-                      {externalReport.reports?.zip?.available &&
-                        isSafeHttpsUrl(
-                          externalReport.reports.zip.downloadUrl,
-                          "https://ipreport.mapims.edu.in",
-                        ) && (
-                          <a
-                            className="guide-link-btn"
-                            href={externalReport.reports.zip.downloadUrl!}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            Download ZIP
-                          </a>
-                        )}
-                    </div>
-                  </section>
-                )}
-                {permitted && externalBlocks && (
-                  <IpReportBlocks
-                    reply={externalBlocks.reply}
-                    blocks={externalBlocks.blocks}
-                    orgId={org.organizationId}
-                    csrf={csrf}
-                  />
-                )}
+                {permitted &&
+                  externalReports.map((rep, rIdx) => {
+                    if (!rep.ok || !rep.patient) return null;
+                    const slug = rep.app || "ip-report";
+                    const origin =
+                      slug === "op-report"
+                        ? "https://opreport.mapims.edu.in"
+                        : "https://ipreport.mapims.edu.in";
+                    const label = slug === "op-report" ? "OP Report" : "IP Report";
+                    return (
+                      <section
+                        key={`${slug}-${rIdx}`}
+                        className="archive-report"
+                        aria-label={`${label} portal files`}
+                      >
+                        <div className="ip-report-blocks-head">
+                          <b>
+                            {label} · {rep.patient.name || "Patient"}{" "}
+                            {rep.patient.ipNo
+                              ? `(${rep.patient.ipNo})`
+                              : rep.patient.uhid
+                                ? `(UHID ${rep.patient.uhid})`
+                                : ""}
+                          </b>
+                          <span className="copilot-source-badge" data-source="app">
+                            {slug} app
+                          </span>
+                        </div>
+                        <small>
+                          {[
+                            rep.patient.uhid ? `UHID ${rep.patient.uhid}` : "",
+                            rep.patient.department || "",
+                            rep.patient.dischargeDate
+                              ? `Discharged ${rep.patient.dischargeDate}`
+                              : rep.patient.date
+                                ? `Date ${rep.patient.date}`
+                                : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                        <div className="guide-exports">
+                          {rep.reports?.lab?.available &&
+                            isSafeHttpsUrl(rep.reports.lab.downloadUrl, origin) && (
+                              <a
+                                className="guide-link-btn"
+                                href={rep.reports.lab.downloadUrl!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Lab PDF
+                              </a>
+                            )}
+                          {slug !== "op-report" &&
+                            rep.reports?.summary?.available &&
+                            isSafeHttpsUrl(rep.reports.summary.downloadUrl, origin) && (
+                              <a
+                                className="guide-link-btn"
+                                href={rep.reports.summary.downloadUrl!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Discharge Summary PDF
+                              </a>
+                            )}
+                          {slug !== "op-report" &&
+                            rep.reports?.zip?.available &&
+                            isSafeHttpsUrl(rep.reports.zip.downloadUrl, origin) && (
+                              <a
+                                className="guide-link-btn"
+                                href={rep.reports.zip.downloadUrl!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Download ZIP
+                              </a>
+                            )}
+                        </div>
+                      </section>
+                    );
+                  })}
+                {permitted &&
+                  externalBlocksList.map((entry, idx) => (
+                    <IpReportBlocks
+                      key={`${entry.appSlug}-${idx}`}
+                      appSlug={entry.appSlug}
+                      reply={entry.reply}
+                      blocks={entry.blocks}
+                      orgId={org.organizationId}
+                      csrf={csrf}
+                    />
+                  ))}
                 {mentionNotes.length > 0 && (
                   <section className="archive-report guide-mention-notes" aria-label="Other application availability">
                     {mentionNotes.map((note) => (
