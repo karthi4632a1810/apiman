@@ -263,6 +263,8 @@ type Props = {
   application?: { applicationId: string; name: string };
   initial?: WindowSelection;
   initialProvider?: string;
+  initialWatiSent?: boolean;
+  initialWatiWebhook?: boolean;
   watiCatalog?: Operation[];
   apps?: ApplicationSummary[];
   shared?: boolean;
@@ -277,6 +279,8 @@ export function CallAnalytics({
   application,
   initial,
   initialProvider,
+  initialWatiSent = true,
+  initialWatiWebhook = true,
   watiCatalog,
   apps,
   shared,
@@ -288,8 +292,8 @@ export function CallAnalytics({
   const [app, setApp] = useState(application?.applicationId ?? "");
   const [provider, setProvider] = useState(wati ? "wati" : (initialProvider ?? ""));
   const [operation, setOperation] = useState<Operation>();
-  const [watiSent, setWatiSent] = useState(true);
-  const [watiWebhook, setWatiWebhook] = useState(true);
+  const [watiSent, setWatiSent] = useState(initialWatiSent);
+  const [watiWebhook, setWatiWebhook] = useState(initialWatiWebhook);
   const [selection, select] = useState<WindowSelection>(
     () => initial ?? { period: "today", range: preset("today") },
   );

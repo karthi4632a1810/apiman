@@ -72,18 +72,24 @@ export function Sparkline({
   interval = "day",
   series,
   serviceSeries,
+  seriesKeys,
 }: {
   interval?: Interval;
   series: CallBucket[];
   serviceSeries?: ServiceSeriesPoint[];
+  seriesKeys?: ServiceSeriesKey[];
 }) {
   const id = useId();
   const [hover, setHover] = useState<number>();
-  const lines = useMemo(() => buildPlottedLines(series, serviceSeries), [series, serviceSeries]);
-  const multi = lines.length > 0;
+  const lines = useMemo(
+    () => buildPlottedLines(series, serviceSeries, seriesKeys),
+    [series, serviceSeries, seriesKeys],
+  );
+  const filteredMode = seriesKeys !== undefined;
+  const multi = filteredMode || lines.length > 0;
   const peak = Math.max(
     1,
-    ...series.map((item) => item.totalCalls),
+    ...(filteredMode ? [] : series.map((item) => item.totalCalls)),
     ...(multi ? lines.flatMap((l) => l.counts) : []),
   );
   const denom = Math.max(1, series.length - 1);
@@ -104,6 +110,12 @@ export function Sparkline({
   );
   const path = curve(points);
   const active = hover !== undefined ? series[hover] : undefined;
+  const activeCount =
+    hover !== undefined
+      ? filteredMode
+        ? lines.reduce((acc, l) => acc + (l.counts[hover] ?? 0), 0)
+        : (active?.totalCalls ?? 0)
+      : 0;
   const point = points[hover ?? -1] ?? points.at(-1);
   const activeIndex = hover ?? series.length - 1;
   return (
@@ -173,7 +185,7 @@ export function Sparkline({
       {active && (
         <span className="traffic-spark-tip">
           <span>
-            {label(active.bucket, interval, true)} · {active.totalCalls.toLocaleString()}
+            {label(active.bucket, interval, true)} · {activeCount.toLocaleString()}
           </span>
           {multi &&
             multiPaths

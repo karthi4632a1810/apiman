@@ -1,9 +1,16 @@
 import { useLiveRefresh } from "./LiveSync";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ChartSpline, ChevronRight, History, Search, Table2 } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { ArrowLeft, ChartSpline, ChevronRight, History, Search, Send, Table2, Webhook } from "lucide-react";
 import { changeView, SharedElement } from "./viewTransition";
+import { ProviderMark } from "./CallButton";
 import { Sparkline } from "./CallCharts";
-import { SERVICE_LINE_META, SERVICE_SERIES_ORDER } from "./providers";
+import {
+  providerNames,
+  SERVICE_LINE_META,
+  SERVICE_SERIES_ORDER,
+  type ProviderSlug,
+  type ServiceSeriesKey,
+} from "./providers";
 import { fillSeries, preset, successRate, sumCalls } from "./analyticsTime";
 import {
   fetchApplicationTraffic,
@@ -11,6 +18,7 @@ import {
   prefetchAnalyticsSummary,
   type ApplicationTraffic as AppTraffic,
   type TimeRange,
+  type WatiChannelFilter,
 } from "./watiAnalytics";
 import { CallAnalytics } from "./WatiAnalyticsViews";
 import { LoadError } from "./AnalyticsBreakdown";
@@ -30,7 +38,18 @@ type Detail = {
   app: AppTraffic;
   range: TimeRange;
   period: TrafficPeriod;
+  providerSlug?: string;
+  watiSent?: boolean;
+  watiWebhook?: boolean;
 };
+
+const RAIL_SERVICES: readonly { slug: ProviderSlug; colorVar: string }[] = [
+  { slug: "wati", colorVar: "var(--svc-wati-sent)" },
+  { slug: "gemini", colorVar: "var(--svc-gemini)" },
+  { slug: "groq", colorVar: "var(--svc-groq)" },
+  { slug: "openrouter", colorVar: "var(--svc-openrouter)" },
+  { slug: "sarvam", colorVar: "var(--svc-sarvam)" },
+];
 
 type DetailSection = "trend" | "breakdown" | "calls";
 
@@ -130,6 +149,9 @@ function AppDetailPage({
                 onServiceThemeChange={onServiceThemeChange}
                 application={detail.app}
                 initial={detail}
+                initialProvider={detail.providerSlug}
+                initialWatiSent={detail.watiSent}
+                initialWatiWebhook={detail.watiWebhook}
                 shared
                 section={section}
               />
@@ -166,12 +188,36 @@ export function ApplicationTraffic({
 }: Props) {
   const [period, setPeriod] = useState<TrafficPeriod>("today");
   const [search, setSearch] = useState("");
+  const [serviceFilter, setServiceFilter] = useState<ProviderSlug | "">("");
+  const [watiSent, setWatiSent] = useState(true);
+  const [watiWebhook, setWatiWebhook] = useState(true);
   const [selected, setSelected] = useState<Detail>();
+  const activeWatiChannel: WatiChannelFilter | undefined =
+    serviceFilter === "wati"
+      ? watiSent && watiWebhook
+        ? "sent_webhook"
+        : watiSent
+          ? "sent"
+          : watiWebhook
+            ? "webhook"
+            : "all"
+      : undefined;
+  const activeSeriesKeys: ServiceSeriesKey[] | undefined = useMemo(() => {
+    if (!serviceFilter) return undefined;
+    if (serviceFilter === "wati") {
+      if (watiSent && watiWebhook) return ["wati_sent", "wati_webhook", "wati_events"];
+      if (watiSent) return ["wati_sent"];
+      if (watiWebhook) return ["wati_webhook", "wati_events"];
+      return [];
+    }
+    return [serviceFilter];
+  }, [serviceFilter, watiSent, watiWebhook]);
+  const visibleLegendKeys = activeSeriesKeys ?? SERVICE_SERIES_ORDER;
   useEffect(() => {
     if (active && !selected) {
-      onServiceThemeChange?.("");
+      onServiceThemeChange?.(serviceFilter);
     }
-  }, [active, selected, onServiceThemeChange]);
+  }, [active, selected, serviceFilter, onServiceThemeChange]);
   const returnScroll = useRef<number | null>(null);
   const load = useCallback(async () => {
     // Each completed health check refreshes traffic. Use the current time when
@@ -188,7 +234,14 @@ export function ApplicationTraffic({
       const {report,overviewPeriod}=(e as CustomEvent).detail;
       if(!report){setSelected(undefined);setPeriod(overviewPeriod??"today");return}
       const app=data?.items.find(a=>a.applicationId===report.applicationId);
-      if(app)setSelected({app,range:report.range,period});
+      if(app)setSelected({
+        app,
+        range:report.range,
+        period,
+        providerSlug:report.providerSlug,
+        watiSent:report.watiSent,
+        watiWebhook:report.watiWebhook,
+      });
     }
     window.addEventListener("apiman-restore-overview",restore);
     return ()=>window.removeEventListener("apiman-restore-overview",restore);
@@ -202,9 +255,25 @@ export function ApplicationTraffic({
   // Warm only the row being opened, not every application on each event.
   function warm(applicationId: string) {
     if (!data || period !== data.period) return;
-    const filters = { applicationId, range: data.range };
+    const filters = {
+      applicationId,
+      providerSlug: serviceFilter || undefined,
+      watiChannel: activeWatiChannel,
+      range: data.range,
+    };
     prefetchAnalyticsSummary(org, filters);
     prefetchAnalyticsRequests(org, { ...filters, outcome: "all", limit: 21 });
+  }
+  function selectService(slug: ProviderSlug) {
+    if (serviceFilter === slug) {
+      setServiceFilter("");
+      return;
+    }
+    setServiceFilter(slug);
+    if (slug === "wati") {
+      setWatiSent(true);
+      setWatiWebhook(true);
+    }
   }
   useLayoutEffect(() => {
     if (selected) {
@@ -268,136 +337,223 @@ export function ApplicationTraffic({
           </div>
         </div>
       </div>
-      <div className="traffic-panel" aria-busy={loading || (data && period !== data.period)}>
-        {error && <LoadError error={error} retry={reload} />}
-        {(loading || (data && period !== data.period)) && (
-          <p className="traffic-message" role="status">
-            Loading daily calls…
-          </p>
-        )}
-        {data &&
-          period === data.period &&
-          (!rows?.length ? (
-            <p className="traffic-message">
-              {data.items.length
-                ? "No applications match your search."
-                : "Create an application to track its gateway calls here."}
-            </p>
-          ) : (
-            <>
-              <div className="traffic-service-bar" aria-label="Service line colors">
-                {SERVICE_SERIES_ORDER.map((key) => {
-                  const spec = SERVICE_LINE_META[key];
-                  return (
-                    <span key={spec.key} className="traffic-service-chip">
-                      <i style={{ background: spec.cssVar }} aria-hidden />
-                      {spec.label}
-                    </span>
-                  );
-                })}
-              </div>
-              <div className="traffic-row traffic-columns" aria-hidden>
-                <span>Application</span>
-                <SharedElement name="traffic-label-daily" when="traffic" motion="shared-label">
-                  <span>Daily calls</span>
-                </SharedElement>
-                <SharedElement name="traffic-label-total" when="traffic" motion="shared-label">
-                  <span>Total calls</span>
-                </SharedElement>
-                <SharedElement name="traffic-label-success" when="traffic" motion="shared-label">
-                  <span>Succeeded</span>
-                </SharedElement>
-                <SharedElement name="traffic-label-failed" when="traffic" motion="shared-label">
-                  <span>Failed</span>
-                </SharedElement>
-                <SharedElement name="traffic-label-rate" when="traffic" motion="shared-label">
-                  <span>Success rate</span>
-                </SharedElement>
-              </div>
-              <div className="traffic-apps">
-                {rows.map((app) => {
-                  const totals = sumCalls(app.series);
-                  return (
-                    <SharedElement
-                      key={app.applicationId}
-                      name={`traffic-box-${app.applicationId}`}
-                      when="traffic"
-                      motion="shared-box"
-                    >
-                    <button
-                      className="traffic-row"
-                      onMouseEnter={() => warm(app.applicationId)}
-                      onFocus={() => warm(app.applicationId)}
-                      aria-label={`${app.name}, ${totals.totalCalls} calls, ${totals.successCalls} succeeded, ${totals.failedCalls} failed. Open analytics`}
-                      onClick={() =>
-                        changeView("traffic", () =>
-                          setSelected({ app, range: data.range, period }),
-                        )
-                      }
-                    >
-                      <AppName app={app} />
-                      {totals.totalCalls || app.serviceSeries.some((s) => s.totalCalls > 0) ? (
-                        <SharedElement
-                          name={`traffic-graph-${app.applicationId}`}
-                          when="traffic"
-                          motion="shared-graph"
-                        >
-                          <Sparkline interval={data.range.interval}
-                            series={fillSeries(app.series, data.range)}
-                            serviceSeries={app.serviceSeries}
-                          />
-                        </SharedElement>
-                      ) : (
-                        <span className="traffic-idle">No calls</span>
-                      )}
-                      <span>
-                        <small>Total calls</small>
-                        <SharedElement
-                          name={`traffic-total-${app.applicationId}`}
-                          when="traffic"
-                          motion="shared-count"
-                        >
-                          <b>{totals.totalCalls.toLocaleString()}</b>
-                        </SharedElement>
+      <div className="traffic-overview-layout">
+        <div className="traffic-detail-body">
+          <div className="traffic-panel" aria-busy={loading || (data && period !== data.period)}>
+            {error && <LoadError error={error} retry={reload} />}
+            {(loading || (data && period !== data.period)) && (
+              <p className="traffic-message" role="status">
+                Loading daily calls…
+              </p>
+            )}
+            {data &&
+              period === data.period &&
+              (!rows?.length ? (
+                <p className="traffic-message">
+                  {data.items.length
+                    ? "No applications match your search."
+                    : "Create an application to track its gateway calls here."}
+                </p>
+              ) : (
+                <>
+                  <div className="traffic-service-bar" aria-label="Service line colors">
+                    {visibleLegendKeys.length > 0 ? (
+                      visibleLegendKeys.map((key) => {
+                        const spec = SERVICE_LINE_META[key];
+                        return (
+                          <span key={spec.key} className="traffic-service-chip">
+                            <i style={{ background: spec.cssVar }} aria-hidden />
+                            {spec.label}
+                          </span>
+                        );
+                      })
+                    ) : (
+                      <span className="traffic-service-chip">
+                        WATI · Turn on Send or Webhook icons to display traffic
                       </span>
-                      <span className="traffic-green">
-                        <small>Succeeded</small>
-                        <SharedElement
-                          name={`traffic-success-${app.applicationId}`}
-                          when="traffic"
-                          motion="shared-count"
-                        >
-                          <span className="traffic-count-value">{totals.successCalls.toLocaleString()}</span>
-                        </SharedElement>
-                      </span>
-                      <span className={totals.failedCalls ? "traffic-red" : ""}>
-                        <small>Failed</small>
-                        <SharedElement
-                          name={`traffic-failed-${app.applicationId}`}
-                          when="traffic"
-                          motion="shared-count"
-                        >
-                          <span className="traffic-count-value">{totals.failedCalls.toLocaleString()}</span>
-                        </SharedElement>
-                      </span>
-                      <span>
-                        <small>Success rate</small>
-                        <SharedElement
-                          name={`traffic-rate-${app.applicationId}`}
-                          when="traffic"
-                          motion="shared-count"
-                        >
-                          <span className="traffic-count-value">{successRate(totals)}</span>
-                        </SharedElement>
-                      </span>
-                      <ChevronRight size={17} aria-hidden />
-                    </button>
+                    )}
+                  </div>
+                  <div className="traffic-row traffic-columns" aria-hidden>
+                    <span>Application</span>
+                    <SharedElement name="traffic-label-daily" when="traffic" motion="shared-label">
+                      <span>Daily calls</span>
                     </SharedElement>
-                  );
-                })}
-              </div>
-            </>
-          ))}
+                    <SharedElement name="traffic-label-total" when="traffic" motion="shared-label">
+                      <span>Total calls</span>
+                    </SharedElement>
+                    <SharedElement name="traffic-label-success" when="traffic" motion="shared-label">
+                      <span>Succeeded</span>
+                    </SharedElement>
+                    <SharedElement name="traffic-label-failed" when="traffic" motion="shared-label">
+                      <span>Failed</span>
+                    </SharedElement>
+                    <SharedElement name="traffic-label-rate" when="traffic" motion="shared-label">
+                      <span>Success rate</span>
+                    </SharedElement>
+                  </div>
+                  <div className="traffic-apps">
+                    {rows.map((app) => {
+                      const activePoints = activeSeriesKeys
+                        ? app.serviceSeries.filter((pt) =>
+                            activeSeriesKeys.includes(pt.seriesKey as ServiceSeriesKey),
+                          )
+                        : app.serviceSeries;
+                      // Exclude incoming webhook callbacks (wati_events) from API call totals,
+                      // matching the Overview table definition while still plotting their line.
+                      const callPoints = activePoints.filter((pt) => pt.seriesKey !== "wati_events");
+                      const totals = activeSeriesKeys
+                        ? callPoints.reduce(
+                            (acc, pt) => ({
+                              totalCalls: acc.totalCalls + pt.totalCalls,
+                              successCalls: acc.successCalls + pt.successCalls,
+                              failedCalls: acc.failedCalls + pt.failedCalls,
+                            }),
+                            { totalCalls: 0, successCalls: 0, failedCalls: 0 },
+                          )
+                        : sumCalls(app.series);
+                      const hasPlot =
+                        totals.totalCalls > 0 || activePoints.some((s) => s.totalCalls > 0);
+                      return (
+                        <SharedElement
+                          key={app.applicationId}
+                          name={`traffic-box-${app.applicationId}`}
+                          when="traffic"
+                          motion="shared-box"
+                        >
+                        <button
+                          className="traffic-row"
+                          onMouseEnter={() => warm(app.applicationId)}
+                          onFocus={() => warm(app.applicationId)}
+                          aria-label={`${app.name}, ${totals.totalCalls} calls, ${totals.successCalls} succeeded, ${totals.failedCalls} failed. Open analytics`}
+                          onClick={() =>
+                            changeView("traffic", () =>
+                              setSelected({
+                                app,
+                                range: data.range,
+                                period,
+                                providerSlug: serviceFilter || undefined,
+                                watiSent,
+                                watiWebhook,
+                              }),
+                            )
+                          }
+                        >
+                          <AppName app={app} />
+                          {hasPlot ? (
+                            <SharedElement
+                              name={`traffic-graph-${app.applicationId}`}
+                              when="traffic"
+                              motion="shared-graph"
+                            >
+                              <Sparkline
+                                interval={data.range.interval}
+                                series={fillSeries(app.series, data.range)}
+                                serviceSeries={app.serviceSeries}
+                                seriesKeys={activeSeriesKeys}
+                              />
+                            </SharedElement>
+                          ) : (
+                            <span className="traffic-idle">No calls</span>
+                          )}
+                          <span>
+                            <small>Total calls</small>
+                            <SharedElement
+                              name={`traffic-total-${app.applicationId}`}
+                              when="traffic"
+                              motion="shared-count"
+                            >
+                              <b>{totals.totalCalls.toLocaleString()}</b>
+                            </SharedElement>
+                          </span>
+                          <span className="traffic-green">
+                            <small>Succeeded</small>
+                            <SharedElement
+                              name={`traffic-success-${app.applicationId}`}
+                              when="traffic"
+                              motion="shared-count"
+                            >
+                              <span className="traffic-count-value">{totals.successCalls.toLocaleString()}</span>
+                            </SharedElement>
+                          </span>
+                          <span className={totals.failedCalls ? "traffic-red" : ""}>
+                            <small>Failed</small>
+                            <SharedElement
+                              name={`traffic-failed-${app.applicationId}`}
+                              when="traffic"
+                              motion="shared-count"
+                            >
+                              <span className="traffic-count-value">{totals.failedCalls.toLocaleString()}</span>
+                            </SharedElement>
+                          </span>
+                          <span>
+                            <small>Success rate</small>
+                            <SharedElement
+                              name={`traffic-rate-${app.applicationId}`}
+                              when="traffic"
+                              motion="shared-count"
+                            >
+                              <span className="traffic-count-value">{successRate(totals)}</span>
+                            </SharedElement>
+                          </span>
+                          <ChevronRight size={17} aria-hidden />
+                        </button>
+                        </SharedElement>
+                      );
+                    })}
+                  </div>
+                </>
+              ))}
+          </div>
+        </div>
+        <aside className="traffic-service-rail" aria-label="Filter applications by service">
+          {serviceFilter === "wati" && (
+            <div className="traffic-wati-rail-toggles" role="group" aria-label="WATI traffic channels">
+              <button
+                type="button"
+                className="traffic-wati-rail-btn"
+                style={{ "--rail-color": "var(--svc-wati-sent)" } as CSSProperties}
+                aria-label="WATI Send messages"
+                aria-pressed={watiSent}
+                title={watiSent ? "Send active — click to hide" : "Send inactive — click to show"}
+                onClick={() => setWatiSent((v) => !v)}
+              >
+                <Send size={15} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className="traffic-wati-rail-btn"
+                style={{ "--rail-color": "var(--svc-wati-webhook)" } as CSSProperties}
+                aria-label="WATI Webhooks"
+                aria-pressed={watiWebhook}
+                title={watiWebhook ? "Webhook active — click to hide" : "Webhook inactive — click to show"}
+                onClick={() => setWatiWebhook((v) => !v)}
+              >
+                <Webhook size={15} aria-hidden />
+              </button>
+              <span className="traffic-service-rail-sep" aria-hidden />
+            </div>
+          )}
+          <div className="traffic-service-rail-list" role="group" aria-label="Services">
+            {RAIL_SERVICES.map(({ slug, colorVar }) => {
+              const activeSvc = serviceFilter === slug;
+              const label = providerNames[slug] ?? slug;
+              return (
+                <button
+                  key={slug}
+                  type="button"
+                  className={"traffic-service-rail-btn" + (activeSvc ? " active" : "")}
+                  style={{ "--rail-color": colorVar } as CSSProperties}
+                  aria-label={label}
+                  aria-pressed={activeSvc}
+                  title={activeSvc ? `${label} (click to show all services)` : `Filter by ${label}`}
+                  onClick={() => selectService(slug)}
+                >
+                  <ProviderMark slug={slug} />
+                </button>
+              );
+            })}
+          </div>
+        </aside>
       </div>
     </section>
   );
