@@ -3,6 +3,36 @@ export type ConnectedAppChatTurn = {
   content: string;
 };
 
+export type ConnectedAppListItem = {
+  slug: string;
+  name: string;
+  base_url?: string;
+  description?: string;
+  capabilities?: string[];
+  sample_questions?: string[];
+  credentials_configured?: boolean;
+  has_health_endpoint?: boolean;
+  has_assistant_endpoint?: boolean;
+  has_patient_reports_endpoint?: boolean;
+  patient_lookup_local_only?: boolean;
+};
+
+export async function listConnectedApps(
+  orgId: string,
+): Promise<ConnectedAppListItem[]> {
+  try {
+    const resp = await fetch(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/connected-apps`,
+      { method: "GET", signal: AbortSignal.timeout(10000) },
+    );
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { apps?: unknown };
+    return Array.isArray(data?.apps) ? (data.apps as ConnectedAppListItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export type ConnectedAppQueryResult = {
   ok: boolean;
   app?: string;

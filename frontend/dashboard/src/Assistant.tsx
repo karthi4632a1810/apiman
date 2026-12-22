@@ -20,10 +20,29 @@ import {
   detectConnectedAppLocalQuery,
   fetchConnectedAppReports,
   isSafeHttpsUrl,
+  listConnectedApps,
   queryConnectedApp,
   type ConnectedAppChatTurn,
+  type ConnectedAppListItem,
   type ExternalPatientReport,
 } from "./connectedApps";
+import {
+  appStatusMeta,
+  buildMentionableApps,
+  buildNoAppInfoLine,
+  filterMentionableApps,
+  findActiveMention,
+  formatGatewayAppBreakdown,
+  formatPerAppMentionReply,
+  insertMention,
+  isGatewayMetricQuery,
+  monogramForApp,
+  parseMentions,
+  removeMentionFromText,
+  type MentionableApp,
+  type OrgAppEntry,
+} from "./appMentions";
+import { listApplications } from "./controlPlane";
 
 const newIpChatId = () =>
   `apiman${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -36,7 +55,7 @@ import {
   type ReportSpec,
 } from "./customReport";
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Brain,
@@ -239,6 +258,74 @@ export function Assistant({
     reply: string;
     blocks: Record<string, unknown>[];
   } | null>(null);
+  const [mentionNotes, setMentionNotes] = useState<
+    Array<{ slug: string; name: string; status: string; text: string }>
+  >([]);
+  const [orgApps, setOrgApps] = useState<OrgAppEntry[]>([]);
+  const [connectedAppList, setConnectedAppList] = useState<ConnectedAppListItem[]>([]);
+  const appsLoadedRef = useRef("");
+  const [cursorPos, setCursorPos] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const mentionableApps = useMemo(
+    () => buildMentionableApps(orgApps, connectedAppList),
+    [orgApps, connectedAppList],
+  );
+  const activeMention = mentionDismissed
+    ? null
+    : findActiveMention(question, cursorPos);
+  const filteredMentions = useMemo(
+    () =>
+      activeMention
+        ? filterMentionableApps(mentionableApps, activeMention.query)
+        : [],
+    [activeMention, mentionableApps],
+  );
+  const inputMentions = useMemo(
+    () => parseMentions(question, mentionableApps).mentions,
+    [question, mentionableApps],
+  );
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [activeMention?.query, filteredMentions.length]);
+  const permitted = org.role === "owner" || org.role === "admin";
+  useEffect(() => {
+    if (!open || !permitted) return;
+    if (appsLoadedRef.current === org.organizationId) return;
+    appsLoadedRef.current = org.organizationId;
+    let alive = true;
+    void Promise.all([
+      listApplications(org.organizationId).catch(() => null),
+      listConnectedApps(org.organizationId).catch(() => []),
+    ]).then(([appsRes, connList]) => {
+      if (!alive) return;
+      if (appsRes && appsRes.ok) {
+        setOrgApps(
+          appsRes.data.map((a) => ({
+            slug: a.slug,
+            name: a.name,
+            status: a.status,
+            isBuiltin: a.isBuiltin,
+          })),
+        );
+      }
+      if (Array.isArray(connList)) setConnectedAppList(connList);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [open, permitted, org.organizationId]);
+  function pickMention(app: MentionableApp) {
+    if (!activeMention) return;
+    const next = insertMention(question, activeMention, app.slug);
+    ask(next.value);
+    setCursorPos(next.cursor);
+    setMentionDismissed(false);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(next.cursor, next.cursor);
+    });
+  }
   const ipChatIdRef = useRef(newIpChatId());
   const ipMessagesRef = useRef<ConnectedAppChatTurn[]>([]);
   const ipContextRef = useRef<Record<string, unknown>>({});
@@ -273,6 +360,7 @@ export function Assistant({
     setResult(undefined);
     setExternalReport(null);
     setExternalBlocks(null);
+    setMentionNotes([]);
     resetIpChat();
     setRows([]);
     setFiles([]);
@@ -281,7 +369,6 @@ export function Assistant({
   const [rows, setRows] = useState<RequestLogItem[]>([]);
   const [spot, move] = useState<{ left: number; top: number }>();
   const run = useRef(0);
-  const permitted = org.role === "owner" || org.role === "admin";
   useEffect(
     () => () => {
       run.current++;
@@ -313,8 +400,14 @@ export function Assistant({
     const check = () => {
       if (id !== run.current) throw Error("Stopped");
     };
-    const q = input.trim(),
-      lower = q.toLowerCase(),
+    const rawInput = input.trim();
+    const parsedMentions = parseMentions(rawInput, mentionableApps);
+    const mentionedApps = parsedMentions.mentions;
+    const nonPlatformMentions = mentionedApps.filter((a) => !a.isPlatform);
+    const onlyPlatformMention =
+      mentionedApps.length === 1 && mentionedApps[0].isPlatform;
+    const q = parsedMentions.strippedQuery || rawInput;
+    const lower = q.toLowerCase(),
       terms = searchTerms(q);
     const lookup = documentLookup(q, patientQuery, !!files.length);
     const modelQuestion = asksForTopModel(q);
@@ -461,22 +554,76 @@ export function Assistant({
     setCustomReport(null);
     setExternalReport(null);
     setExternalBlocks(null);
+    setMentionNotes([]);
     setResult(undefined);
     ask("");
+    setCursorPos(0);
+    setMentionDismissed(false);
     setEngaged(true);
     setConfirmClear(false);
-    add(lookup?.label ?? (files.length ? "Search with attached PDFs" : q), true);
+    add(lookup?.label ?? (files.length ? "Search with attached PDFs" : rawInput), true);
     setStep("Thinking…");
     const history = guide.history.current;
     const here = guide.live.current;
     const last = here.report;
     try {
+      if (mentionedApps.length > 0 && !parsedMentions.strippedQuery) {
+        const items = mentionedApps.map((app) => {
+          if (app.isPlatform) {
+            return {
+              slug: app.slug,
+              text: 'Platform selected. Ask about gateway traffic, WATI delivery, AI usage, errors, or webhooks — e.g. "@apiman today status".',
+            };
+          }
+          if (app.connected && app.hasAssistant && app.credentialsConfigured) {
+            const sample =
+              app.sampleQuestions?.[0] ?? "show today's discharges";
+            return {
+              slug: app.slug,
+              text: `Selected (Live AI). Ask anything directly — e.g. "@${app.slug} ${sample}".`,
+            };
+          }
+          return { slug: app.slug, text: buildNoAppInfoLine(app) };
+        });
+        const unavailableNotes = mentionedApps
+          .filter((a) => !a.isPlatform && !(a.connected && a.hasAssistant && a.credentialsConfigured))
+          .map((a) => ({
+            slug: a.slug,
+            name: a.name,
+            status: appStatusMeta(a).label,
+            text: buildNoAppInfoLine(a),
+          }));
+        setMentionNotes(unavailableNotes);
+        say(formatPerAppMentionReply(items));
+        return;
+      }
       if (lookup) {
         // add() displays only the safe summary in this tab. say() can also
         // save a turn and send its text to a browser voice.
         pendingQuestion.current = "";
         if (!permitted) {
           add("Only an organization owner or admin can search patient reports.");
+          return;
+        }
+        const liveTargetedApps = nonPlatformMentions.filter(
+          (a) => a.connected && a.hasAssistant && a.credentialsConfigured,
+        );
+        const offlineTargetedApps = nonPlatformMentions.filter(
+          (a) => !(a.connected && a.hasAssistant && a.credentialsConfigured),
+        );
+        if (nonPlatformMentions.length > 0 && liveTargetedApps.length === 0) {
+          const notes = offlineTargetedApps.map((a) => ({
+            slug: a.slug,
+            name: a.name,
+            status: appStatusMeta(a).label,
+            text: buildNoAppInfoLine(a),
+          }));
+          setMentionNotes(notes);
+          add(
+            formatPerAppMentionReply(
+              notes.map((n) => ({ slug: n.slug, text: n.text })),
+            ),
+          );
           return;
         }
         setPatientQuery(lookup.query);
@@ -487,7 +634,13 @@ export function Assistant({
           check();
           setResult(report);
           let extSummary = "";
-          if (!lookup.local && lookup.query.op !== "clarify") {
+          const allowConnectedLookup = !onlyPlatformMention;
+          const otherOfflineApps = nonPlatformMentions.length === 0
+            ? mentionableApps.filter(
+                (a) => !a.isPlatform && !(a.connected && a.hasAssistant && a.credentialsConfigured),
+              )
+            : offlineTargetedApps;
+          if (allowConnectedLookup && !lookup.local && lookup.query.op !== "clarify") {
             if (lookup.query.op === "ip" || lookup.query.op === "uhid") {
               setStep("Checking IP Report PDFs…");
               const ext = await fetchConnectedAppReports(
@@ -501,11 +654,11 @@ export function Assistant({
               check();
               if (ext?.ok && ext.patient) {
                 setExternalReport(ext);
-                extSummary += ` Found Lab/Discharge Summary PDFs in ip-report for ${ext.patient.ipNo || ext.patient.uhid || lookup.query.term}.`;
+                extSummary += ` @ip-report: Found Lab/Discharge Summary PDFs for ${ext.patient.ipNo || ext.patient.uhid || lookup.query.term}.`;
               }
             }
             if (!report.archive?.items.length) {
-              setStep("Querying ip-report AI (Lab, Discharge & AOSTA HIS)…");
+              setStep("Querying @ip-report AI (Lab, Discharge & AOSTA HIS)…");
               const nextTurns: ConnectedAppChatTurn[] = [
                 ...ipMessagesRef.current,
                 { role: "user" as const, content: q },
@@ -535,9 +688,20 @@ export function Assistant({
                   blocks,
                 });
                 extSummary +=
-                  " Loaded results directly from the ip-report application (AOSTA HIS / Lab / Discharge) below.";
+                  " Loaded results directly from @ip-report (AOSTA HIS / Lab / Discharge) below.";
               }
             }
+          }
+          if (allowConnectedLookup && otherOfflineApps.length > 0) {
+            const notes = otherOfflineApps.map((a) => ({
+              slug: a.slug,
+              name: a.name,
+              status: appStatusMeta(a).label,
+              text: buildNoAppInfoLine(a),
+            }));
+            setMentionNotes(notes);
+            extSummary +=
+              "\n" + notes.map((n) => `@${n.slug}: ${n.text}`).join("\n");
           }
           add(
             extSummary && report.archive?.checked === 0
@@ -704,29 +868,79 @@ export function Assistant({
         say("Take care! I'll be right here when you get back.");
         return;
       }
-      if (!cloud && !modelQuestion && !localSearch && !files.length) {
-        const appCall = detectConnectedAppLocalQuery(q);
-        if (appCall) {
-          if (!permitted) {
-            say("Only an organization owner or admin can query connected application data.");
-            return;
+      const explicitAppTargets =
+        nonPlatformMentions.length > 0 &&
+        !isGatewayMetricQuery(q) &&
+        !modelQuestion &&
+        !localSearch &&
+        !files.length;
+      const commonAppCall =
+        !cloud &&
+        mentionedApps.length === 0 &&
+        !modelQuestion &&
+        !localSearch &&
+        !files.length
+          ? detectConnectedAppLocalQuery(q)
+          : undefined;
+      if (explicitAppTargets || commonAppCall) {
+        if (!permitted) {
+          say("Only an organization owner or admin can query connected application data.");
+          return;
+        }
+        const targets = explicitAppTargets
+          ? nonPlatformMentions
+          : mentionableApps.filter((a) => !a.isPlatform);
+        const replyItems: Array<{ slug: string; text: string }> = [];
+        const notes: Array<{
+          slug: string;
+          name: string;
+          status: string;
+          text: string;
+        }> = [];
+        const sources: string[] = [];
+        const tools: CopilotToolCall[] = [];
+        for (const app of targets) {
+          const isLive =
+            app.connected && app.hasAssistant && app.credentialsConfigured;
+          const isHealthAsk =
+            /\b(health|online|alive|ping|up|working|status)\b/i.test(q) &&
+            !/\b(discharge|discharges|lab|aosta|his|emr|whatsapp|patient|export|summary|button|red|blue|help|manual)\b/i.test(
+              q,
+            );
+          if (!isLive && !(app.connected && app.hasHealth && isHealthAsk)) {
+            const text = buildNoAppInfoLine(app);
+            replyItems.push({ slug: app.slug, text });
+            notes.push({
+              slug: app.slug,
+              name: app.name,
+              status: appStatusMeta(app).label,
+              text,
+            });
+            if (!sources.includes("apiman")) sources.push("apiman");
+            continue;
           }
+          const mode =
+            commonAppCall?.app === app.slug
+              ? commonAppCall.mode
+              : isHealthAsk
+                ? "health"
+                : "assistant";
           setStep(
-            appCall.mode === "health"
-              ? `Checking ${appCall.app} health…`
-              : `Querying ${appCall.app} directly (local mode)…`,
+            mode === "health"
+              ? `Checking @${app.slug} health…`
+              : `Querying @${app.slug} directly…`,
           );
           const nextTurns: ConnectedAppChatTurn[] =
-            appCall.mode === "assistant"
+            mode === "assistant" && app.slug === "ip-report"
               ? [...ipMessagesRef.current, { role: "user" as const, content: q }].slice(-16)
               : [];
           const appRes = await queryConnectedApp(
             org.organizationId,
             csrf,
-            appCall.app,
-            appCall.mode,
-            appCall.question,
-            appCall.mode === "assistant"
+            app.slug,
+            mode,
+            q,
+            mode === "assistant" && app.slug === "ip-report"
               ? {
                   messages: nextTurns,
                   chatId: ipChatIdRef.current,
@@ -735,45 +949,75 @@ export function Assistant({
               : undefined,
           ).catch(() => null);
           check();
+          tools.push({
+            tool: "query_connected_app",
+            args: { app: app.slug, mode },
+          });
+          if (!sources.includes(`app:${app.slug}`)) {
+            sources.push(`app:${app.slug}`);
+          }
           if (!appRes) {
-            say(`I couldn't reach ${appCall.app} just now.`);
-            return;
-          }
-          if (appCall.mode === "health") {
-            setCopilotTrace({
-              thought: `Checked ${appCall.app} application health directly (not APIMAN gateway logs).`,
-              tools: [{ tool: "query_connected_app", args: { app: appCall.app, mode: "health" } }],
-              sources: [`app:${appCall.app}`],
+            replyItems.push({
+              slug: app.slug,
+              text: `I couldn't reach @${app.slug} just now.`,
             });
-            say(
-              appRes.ok
-                ? `[${appCall.app} app] Online and healthy (HTTP ${appRes.http_status ?? 200}, ${appRes.latency_ms ?? 0} ms).`
-                : `[${appCall.app} app] Health check returned ${appRes.http_status ? `HTTP ${appRes.http_status}` : appRes.error || "unreachable"}.`,
-            );
-            return;
+            continue;
           }
-          if (appRes.ok && (appRes.reply || (appRes.blocks && appRes.blocks.length > 0))) {
+          if (mode === "health") {
+            replyItems.push({
+              slug: app.slug,
+              text: appRes.ok
+                ? `Online and healthy (HTTP ${appRes.http_status ?? 200}, ${appRes.latency_ms ?? 0} ms).`
+                : `Health check returned ${appRes.http_status ? `HTTP ${appRes.http_status}` : appRes.error || "unreachable"}.`,
+            });
+            continue;
+          }
+          if (
+            appRes.ok &&
+            (appRes.reply || (appRes.blocks && appRes.blocks.length > 0))
+          ) {
             const blocks = Array.isArray(appRes.blocks) ? appRes.blocks : [];
-            updateIpContextFromBlocks(blocks);
-            ipMessagesRef.current = [
-              ...nextTurns,
-              { role: "assistant" as const, content: (appRes.reply || "").slice(0, 2000) },
-            ].slice(-16);
-            setExternalBlocks({ reply: appRes.reply || "", blocks });
-            setCopilotTrace({
-              thought: `Answered directly by the ${appCall.app} application Ask AI (supports AOSTA HIS / EMR, Lab & Discharge, and PDF/Excel/CSV exports).`,
-              tools: [{ tool: "query_connected_app", args: { app: appCall.app, mode: "assistant" } }],
-              sources: [`app:${appCall.app}`],
+            if (app.slug === "ip-report") {
+              updateIpContextFromBlocks(blocks);
+              ipMessagesRef.current = [
+                ...nextTurns,
+                {
+                  role: "assistant" as const,
+                  content: (appRes.reply || "").slice(0, 2000),
+                },
+              ].slice(-16);
+              setExternalBlocks({ reply: appRes.reply || "", blocks });
+            }
+            replyItems.push({
+              slug: app.slug,
+              text: appRes.reply || "Done — see cards below.",
             });
-            say(appRes.reply ? `[${appCall.app} app] ${appRes.reply}` : `[${appCall.app} app] Done — see cards below.`);
-            return;
+          } else {
+            replyItems.push({
+              slug: app.slug,
+              text:
+                appRes.message ||
+                `No info right now (${appRes.error || "unavailable"}).`,
+            });
           }
-          say(
-            appRes.message ||
-              `Couldn't query ${appCall.app} assistant right now (${appRes.error || "unavailable"}).`,
-          );
-          return;
         }
+        if (explicitAppTargets && mentionedApps.some((a) => a.isPlatform)) {
+          replyItems.push({
+            slug: "apiman",
+            text: 'For gateway metrics, include a gateway keyword (e.g. "wati calls today", "gemini errors", or switch on Cloud AI).',
+          });
+          if (!sources.includes("apiman")) sources.push("apiman");
+        }
+        setMentionNotes(notes);
+        setCopilotTrace({
+          thought: explicitAppTargets
+            ? `Answered specifically for ${mentionedApps.map((a) => `@${a.slug}`).join(", ")}.`
+            : `Common question checked across all registered apps (${targets.map((a) => `@${a.slug}`).join(", ")}).`,
+          tools,
+          sources,
+        });
+        say(formatPerAppMentionReply(replyItems));
+        return;
       }
       let plan: Record<string, string> = {};
       if (cloud && !modelQuestion && !localSearch && !files.length) {
@@ -787,10 +1031,14 @@ export function Assistant({
               "X-CSRF-Token": csrf,
             },
             body: JSON.stringify({
-              question: q,
+              question: rawInput,
               screen,
               timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
               tz_offset_minutes: new Date().getTimezoneOffset(),
+              target_apps:
+                mentionedApps.length > 0
+                  ? mentionedApps.map((a) => a.slug)
+                  : undefined,
               focus: Object.entries(focusRef.current)
                 .filter(([, v]) => !!v)
                 .map(([k, v]) => `${k}=${v}`)
@@ -1259,25 +1507,28 @@ export function Assistant({
       const app = document.querySelector<HTMLSelectElement>(
         root + ' [aria-label="Filter application"]',
       );
+      const forcedAppSlug = nonPlatformMentions[0]?.slug;
+      const appMatchLower = forcedAppSlug ? forcedAppSlug : lower;
       const applicationId =
         Array.from(app?.options ?? [])
           .filter(
             (o) =>
               o.value &&
               o.text.length > 2 &&
-              (lower.includes(o.text.toLowerCase()) ||
-                lower.includes(o.text.toLowerCase().replace(/\s+/g, "-")) ||
+              (appMatchLower.includes(o.text.toLowerCase()) ||
+                appMatchLower.includes(o.text.toLowerCase().replace(/\s+/g, "-")) ||
                 (webhook &&
+                  !forcedAppSlug &&
                   o.text.toLowerCase() === "apiman" &&
                   !/all app/i.test(q))),
           )
           .sort(
             (a, b) =>
-              Number(lower.includes(b.text.toLowerCase())) -
-                Number(lower.includes(a.text.toLowerCase())) ||
+              Number(appMatchLower.includes(b.text.toLowerCase())) -
+                Number(appMatchLower.includes(a.text.toLowerCase())) ||
               b.text.length - a.text.length,
           )[0]?.value ??
-        (followUp && !/all app/i.test(q) && !webhook
+        (!forcedAppSlug && followUp && !/all app/i.test(q) && !webhook
           ? last?.applicationId
           : undefined);
       if (period !== "custom") {
@@ -1413,6 +1664,10 @@ export function Assistant({
         tools: [],
         sources: ["apiman"],
       });
+      const appBreakdownLine =
+        !applicationId && summary?.ok
+          ? formatGatewayAppBreakdown(summary.data.byApplication, mentionableApps)
+          : "";
       say(
         prefix +
           (naturalWindow && period === "custom" ? `Window: ${naturalWindow.label}. ` : "") +
@@ -1421,6 +1676,7 @@ export function Assistant({
               (providerSlug === "wati"
                 ? ` WATI delivery: ${summary.data.watiDelivery.delivered} delivered, ${summary.data.watiDelivery.read} read, ${summary.data.watiDelivery.failed} delivery failed, ${summary.data.watiDelivery.webhookEvents} webhook events.`
                 : "") +
+              (appBreakdownLine ? ` ${appBreakdownLine}` : "") +
               (partial
                 ? " That only covers the latest 1,000 calls."
                 : "")
@@ -1590,7 +1846,7 @@ export function Assistant({
                       {memory.enabled
                         ? "Chats are saved privately to your account."
                         : "Memory is paused."}{" "}
-                      Try “What did I ask this morning?”
+                      Type <strong>@</strong> to pick an app, or ask across all apps.
                     </small>
                     {permitted && (
                       <>
@@ -1733,6 +1989,21 @@ export function Assistant({
                     orgId={org.organizationId}
                     csrf={csrf}
                   />
+                )}
+                {mentionNotes.length > 0 && (
+                  <section className="archive-report guide-mention-notes" aria-label="Other application availability">
+                    {mentionNotes.map((note) => (
+                      <div key={note.slug} className="guide-mention-note-row">
+                        <div className="guide-mention-note-head">
+                          <strong>@{note.slug}</strong>
+                          <span className="guide-mention-badge" data-kind="gateway_only">
+                            {note.status}
+                          </span>
+                        </div>
+                        <small>{note.text}</small>
+                      </div>
+                    ))}
+                  </section>
                 )}
                 {permitted && result?.archive && result.archive.items.length > 0 && (
                   <ArchiveResults report={result.archive} org={org.organizationId} csrf={csrf} />
@@ -2123,6 +2394,89 @@ export function Assistant({
               </button>
             </div>
           )}
+          {activeMention && filteredMentions.length > 0 && (
+            <div
+              className="guide-mentions"
+              role="listbox"
+              aria-label="Mention an application"
+            >
+              <div className="guide-mentions-head">
+                <span>Applications</span>
+                <small>↑↓ to move · Enter to select</small>
+              </div>
+              {filteredMentions.map((app, idx) => {
+                const meta = appStatusMeta(app);
+                return (
+                  <button
+                    key={app.slug}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === mentionIndex}
+                    className={
+                      "guide-mention-item" +
+                      (idx === mentionIndex ? " is-active" : "")
+                    }
+                    onMouseEnter={() => setMentionIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      pickMention(app);
+                    }}
+                  >
+                    <span
+                      className="guide-mention-avatar"
+                      data-kind={meta.kind}
+                      aria-hidden
+                    >
+                      {monogramForApp(app)}
+                    </span>
+                    <span className="guide-mention-text">
+                      <span className="guide-mention-top">
+                        <strong>@{app.slug}</strong>
+                        <span
+                          className="guide-mention-badge"
+                          data-kind={meta.kind}
+                        >
+                          {meta.label}
+                        </span>
+                      </span>
+                      <small>
+                        {app.name} · {meta.hint}
+                      </small>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {inputMentions.length > 0 && (
+            <div className="guide-target-chips" aria-label="Target applications">
+              {inputMentions.map((app) => {
+                const meta = appStatusMeta(app);
+                return (
+                  <span
+                    key={app.slug}
+                    className="guide-target-chip"
+                    data-kind={meta.kind}
+                  >
+                    <span>@{app.slug}</span>
+                    <small>{meta.label}</small>
+                    <button
+                      type="button"
+                      aria-label={`Remove @${app.slug}`}
+                      onClick={() => {
+                        const updated = removeMentionFromText(question, app.slug);
+                        ask(updated);
+                        setCursorPos(updated.length);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
           <form
             className="guide-composer"
             onSubmit={(e) => {
@@ -2151,11 +2505,48 @@ export function Assistant({
             <input
               ref={inputRef}
               aria-label="Ask APIMAN"
-              placeholder={privateSearch ? "IP, UHID, patient name or lab test…" : "Ask about this screen…"}
+              placeholder={
+                privateSearch
+                  ? "IP, UHID, patient name or lab test…"
+                  : "Ask anything, or type @ to pick an app…"
+              }
               autoComplete="off"
               spellCheck={false}
               value={question}
-              onChange={(e) => ask(e.target.value)}
+              onChange={(e) => {
+                ask(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                setMentionDismissed(false);
+              }}
+              onClick={(e) => {
+                const el = e.currentTarget;
+                setCursorPos(el.selectionStart ?? el.value.length);
+              }}
+              onKeyUp={(e) => {
+                const el = e.currentTarget;
+                setCursorPos(el.selectionStart ?? el.value.length);
+              }}
+              onKeyDown={(e) => {
+                if (activeMention && filteredMentions.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setMentionIndex((i) => (i + 1) % filteredMentions.length);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setMentionIndex(
+                      (i) =>
+                        (i - 1 + filteredMentions.length) %
+                        filteredMentions.length,
+                    );
+                  } else if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    pickMention(filteredMentions[mentionIndex] ?? filteredMentions[0]);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setMentionDismissed(true);
+                  }
+                }
+              }}
               maxLength={3000}
             />
             <button disabled={busy} aria-label="Send question" className="guide-send">

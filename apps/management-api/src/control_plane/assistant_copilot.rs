@@ -123,8 +123,16 @@ Note: Live analytics, logs, webhooks, connections, and rate limits are stored in
     - **Combine both** when asked to compare app business metrics against APIMAN gateway usage (e.g., today's discharge count vs WATI sends!).
     - **Privacy rule:** Never pass individual patient identifiers (`IP\d{4,}`, `UHID`, patient names, phone numbers, lab values) to `query_connected_app` in Cloud AI mode — emit `OPEN_PATIENT_SEARCH` so APIMAN fetches Lab/Discharge Summary PDFs directly via `ip-report`'s `/api/reports` in private local mode!
 
-### Knowledge Ownership & Source Tagging (CRITICAL)
-Always keep each fact attributed to the exact system that owns it:
+### Knowledge Ownership, `@app` Mentions & Source Tagging (CRITICAL)
+Always keep each fact attributed to the exact system that owns it and mention applications by `@slug`:
+- **When the user explicitly mentions `@<slug>`** (e.g. `@ip-report`, `@op-report`, `@apiman`):
+  - Scope your answer specifically to the mentioned app(s).
+  - For `@apiman`, focus strictly on APIMAN gateway/platform telemetry (API calls, HTTP errors, latency, WATI webhooks, AI usage, rate limits, connections, audit logs).
+  - For a connected app like `@ip-report`, query `query_connected_app` (non-PHI) or emit `OPEN_PATIENT_SEARCH` for patient-level lookups.
+  - For any registered app with NO connected app AI (e.g. `@op-report`), explicitly say: `"@op-report: No info right now (not connected to app AI yet; only APIMAN gateway traffic is tracked)."`
+- **When the user asks a common question without mentioning an app**:
+  - Check **Registered applications (live)** provided in the prompt alongside `list_connected_apps`.
+  - Organize your answer by mentioning each relevant application with `@<slug>` — give live info for apps that have it (e.g. `@ip-report`), and explicitly state `"no info right now"` for apps that do not have connected app AI yet (e.g. `@op-report`).
 - **`ip-report` application knowledge (`app:ip-report`, or any future `app:<slug>`)**:
   - `ip-report` (`https://ipreport.mapims.edu.in`) is the hospital Diagnostics Summary Portal in APIMAN's application list.
   - Its internal capabilities include: **AOSTA HIS / EMR lab lookup (`lab_report_lookup` for OP & IP lab charts and PDF generation)**, discharge reports/counts by date/time/department, patient search/details/journey/compare, Lab Finder cross-patient queries, WhatsApp monitor status, portal manual/help (`No Summary`, etc.), and multi-result PDF/Excel/CSV bundle exports (`export_results`).
@@ -182,6 +190,8 @@ pub(super) struct Question {
     timezone: Option<String>,
     #[serde(default)]
     tz_offset_minutes: Option<i32>,
+    #[serde(default)]
+    target_apps: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,6 +241,9 @@ pub(super) async fn handle_assistant(
         || q.screen.len() > 80
         || q.context.len() > 1500
         || q.focus.len() > 800
+        || q.target_apps
+            .as_ref()
+            .is_some_and(|apps| apps.len() > 10 || apps.iter().any(|s| s.len() > 64))
     {
         return Err(ApiError::BadRequest.response(ids));
     }
@@ -327,12 +340,14 @@ async fn run_provider_loop(
 ) -> Option<CopilotResponse> {
     let tz_offset_min = q.tz_offset_minutes.unwrap_or(0).clamp(-840, 840);
     let local_now = now - Duration::minutes(i64::from(tz_offset_min));
+    let app_registry = load_org_app_mention_context(pool, org).await;
+    let target_label = format_target_apps_label(q.target_apps.as_deref());
     let mut messages = vec![
         json!({ "role": "system", "content": SYSTEM_PROMPT }),
         json!({
             "role": "user",
             "content": format!(
-                "Current UTC time: {}. User local time now: {} (tz: {}, js_offset_min: {}). Current screen: {}. Recent dashboard selections: {}. Focus state: {}. User message: {}",
+                "Current UTC time: {}. User local time now: {} (tz: {}, js_offset_min: {}). Current screen: {}. Recent dashboard selections: {}. Focus state: {}. Registered applications (live): {}. User @mentioned target apps: {}. User message: {}",
                 now.format(&Rfc3339).unwrap_or_default(),
                 format_local_minute(local_now),
                 tz_label,
@@ -340,6 +355,8 @@ async fn run_provider_loop(
                 q.screen,
                 q.context,
                 q.focus,
+                app_registry,
+                target_label,
                 q.question
             )
         }),
@@ -1863,6 +1880,84 @@ async fn tool_query_connected_app(args: &Value) -> Value {
     query_app_assistant(app, question, true).await
 }
 
+fn format_target_apps_label(target_apps: Option<&[String]>) -> String {
+    let Some(list) = target_apps else {
+        return "none (common question — mention each relevant @app and state \"no info right now\" for apps without connected app AI)".into();
+    };
+    let cleaned: Vec<String> = list
+        .iter()
+        .map(|s| s.trim().to_lowercase().replace([' ', '_'], "-"))
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 48
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .map(|s| format!("@{s}"))
+        .collect();
+    if cleaned.is_empty() {
+        "none (common question — mention each relevant @app and state \"no info right now\" for apps without connected app AI)".into()
+    } else {
+        cleaned.join(", ")
+    }
+}
+
+async fn load_org_app_mention_context(pool: &PgPool, org: Uuid) -> String {
+    let rows: Vec<(String, String, bool)> = timeout(
+        DB_QUERY_TIMEOUT,
+        sqlx::query_as(
+            "SELECT slug, name, is_builtin
+             FROM applications
+             WHERE organization_id = $1 AND deleted_at IS NULL AND status = 'active'
+             ORDER BY is_builtin ASC, slug ASC
+             LIMIT 40",
+        )
+        .bind(org)
+        .fetch_all(pool),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+
+    let connected = list_connected_apps_summary();
+    let conn_map: std::collections::HashMap<String, (bool, bool)> = connected
+        .get("apps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let slug = item.get("slug")?.as_str()?.trim().to_lowercase();
+            let has_ai = item
+                .get("has_assistant_endpoint")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let creds = item
+                .get("credentials_configured")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some((slug, (has_ai, creds)))
+        })
+        .collect();
+
+    let mut entries = Vec::new();
+    for (slug, name, is_builtin) in rows {
+        if is_builtin || slug.eq_ignore_ascii_case("apiman") {
+            continue;
+        }
+        let low = slug.to_lowercase();
+        let status = match conn_map.get(&low) {
+            Some((true, true)) => "live connected app AI",
+            Some((true, false)) => "connected app AI (credentials missing)",
+            _ => {
+                "gateway only (no connected app AI yet — no info right now for internal app queries)"
+            }
+        };
+        entries.push(format!("@{low} ({name}: {status})"));
+    }
+    entries.push("@apiman (APIMAN gateway/platform telemetry)".into());
+    entries.join("; ")
+}
+
 // ------------------------------------------------ SSRF-Hardened Web & URL Tools --
 
 fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
@@ -2656,5 +2751,18 @@ mod tests {
         let (f, t, lbl) = period_bounds(now, Some("lastMonth"));
         assert_eq!(lbl, "lastMonth");
         assert!(f < t);
+    }
+
+    #[test]
+    fn formats_target_apps_label_safely() {
+        assert!(format_target_apps_label(None).contains("common question"));
+        assert_eq!(
+            format_target_apps_label(Some(&[
+                "IP_Report".into(),
+                "bad/slug!".into(),
+                "op-report".into()
+            ])),
+            "@ip-report, @op-report"
+        );
     }
 }

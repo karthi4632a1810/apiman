@@ -1061,3 +1061,218 @@ html[data-theme="light"] .guide-caption {
   font-size: 11.5px;
   color: var(--text-dim);
 }
+
+/* WhatsApp-style @mention autocomplete popover & active target chips */
+.guide-mentions {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel-solid) 94%, transparent);
+  border: 1px solid color-mix(in srgb, var(--teal) 32%, var(--border-strong));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+}
+.guide-mentions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px 5px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 3px;
+}
+.guide-mentions-head small {
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  opacity: 0.8;
+}
+.apiman-guide button.guide-mention-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+}
+.apiman-guide button.guide-mention-item.is-active,
+.apiman-guide button.guide-mention-item:hover {
+  background: color-mix(in srgb, var(--teal) 18%, transparent);
+}
+.guide-mention-avatar {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, #64748b 24%, transparent);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, #64748b 40%, transparent);
+}
+.guide-mention-avatar[data-kind="live"] {
+  background: color-mix(in srgb, #38bdf8 20%, transparent);
+  color: #bae6fd;
+  border-color: color-mix(in srgb, #38bdf8 48%, transparent);
+}
+.guide-mention-avatar[data-kind="platform"] {
+  background: color-mix(in srgb, #818cf8 20%, transparent);
+  color: #c7d2fe;
+  border-color: color-mix(in srgb, #818cf8 48%, transparent);
+}
+.guide-mention-avatar[data-kind="no_creds"] {
+  background: color-mix(in srgb, #f59e0b 20%, transparent);
+  color: #fde68a;
+  border-color: color-mix(in srgb, #f59e0b 48%, transparent);
+}
+.guide-mention-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.guide-mention-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.guide-mention-top strong {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.guide-mention-text small {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guide-mention-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, #94a3b8 38%, transparent);
+  background: color-mix(in srgb, #94a3b8 14%, transparent);
+  color: var(--text-dim);
+}
+.guide-mention-badge[data-kind="live"] {
+  border-color: color-mix(in srgb, #38bdf8 50%, transparent);
+  background: color-mix(in srgb, #38bdf8 18%, transparent);
+  color: #bae6fd;
+}
+.guide-mention-badge[data-kind="platform"] {
+  border-color: color-mix(in srgb, #818cf8 50%, transparent);
+  background: color-mix(in srgb, #818cf8 18%, transparent);
+  color: #c7d2fe;
+}
+.guide-mention-badge[data-kind="no_creds"] {
+  border-color: color-mix(in srgb, #f59e0b 50%, transparent);
+  background: color-mix(in srgb, #f59e0b 18%, transparent);
+  color: #fde68a;
+}
+
+.guide-target-chips {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 6px;
+}
+.guide-target-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel-solid) 80%, transparent);
+  border: 1px solid color-mix(in srgb, #94a3b8 38%, transparent);
+}
+.guide-target-chip[data-kind="live"] {
+  border-color: color-mix(in srgb, #38bdf8 52%, transparent);
+  background: color-mix(in srgb, #38bdf8 14%, var(--panel-solid));
+}
+.guide-target-chip[data-kind="platform"] {
+  border-color: color-mix(in srgb, #818cf8 52%, transparent);
+  background: color-mix(in srgb, #818cf8 14%, var(--panel-solid));
+}
+.guide-target-chip small {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.apiman-guide .guide-target-chip button {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+.apiman-guide .guide-target-chip button:hover {
+  background: color-mix(in srgb, var(--bad) 20%, transparent);
+  color: var(--bad);
+}
+
+.guide-mention-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.guide-mention-note-row + .guide-mention-note-row {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.guide-mention-note-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.guide-mention-note-head strong {
+  font-size: 12px;
+  color: var(--text);
+}
+
+html[data-theme="light"] .guide-mentions {
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .guide-mention-avatar[data-kind="live"],
+html[data-theme="light"] .guide-mention-badge[data-kind="live"] {
+  color: #0369a1;
+}
+html[data-theme="light"] .guide-mention-avatar[data-kind="platform"],
+html[data-theme="light"] .guide-mention-badge[data-kind="platform"] {
+  color: #3730a3;
+}
+html[data-theme="light"] .guide-mention-avatar[data-kind="no_creds"],
+html[data-theme="light"] .guide-mention-badge[data-kind="no_creds"] {
+  color: #b45309;
+}
+html[data-theme="light"] .guide-target-chip {
+  background: rgba(255, 255, 255, 0.92);
+}
